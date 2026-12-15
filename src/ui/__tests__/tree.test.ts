@@ -5,6 +5,7 @@ import type { DirEntry } from "../../fs";
 /** A fake file system: folder path → entries. */
 let fsTree: Record<string, DirEntry[]>;
 const dir = (path: string, ignored = false): DirEntry => ({ name: path.split("/").pop()!, path, is_dir: true, ignored });
+const fileEntry = (path: string): DirEntry => ({ name: path.split("/").pop()!, path, is_dir: false, ignored: false });
 const file = (path: string, ignored = false): DirEntry => ({ name: path.split("/").pop()!, path, is_dir: false, ignored });
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -22,6 +23,9 @@ const { FileTree } = await import("../tree");
 
 let el: HTMLElement;
 let openFile: ReturnType<typeof vi.fn<(path: string) => void>>;
+let create: ReturnType<typeof vi.fn<(kind: string, dir: string, name: string) => Promise<string>>>;
+let reportError: ReturnType<typeof vi.fn<(message: string) => void>>;
+const callbacks = () => ({ openFile, openFolder: vi.fn(), create, error: reportError });
 let tree: InstanceType<typeof FileTree>;
 
 const rows = () => [...el.querySelectorAll<HTMLElement>(".tree-row")].map((r) => r.dataset.path);
@@ -41,7 +45,15 @@ beforeEach(async () => {
   document.body.innerHTML = "<nav id=nav tabindex=0></nav>";
   el = document.getElementById("nav")!;
   openFile = vi.fn<(path: string) => void>();
-  tree = new FileTree(el, { openFile, openFolder: vi.fn() });
+  reportError = vi.fn<(message: string) => void>();
+  // A fake create: adds the entry to the fake file system.
+  create = vi.fn(async (kind: string, dir: string, name: string) => {
+    const path = `${dir}/${name}`;
+    fsTree[dir] = [...fsTree[dir], kind === "folder" ? { ...fileEntry(path), is_dir: true } : fileEntry(path)];
+    if (kind === "folder") fsTree[path] = [];
+    return path;
+  });
+  tree = new FileTree(el, callbacks());
   await tree.setRoot("/p");
 });
 
@@ -78,7 +90,7 @@ describe("FileTree", () => {
     tree.setActive("/p/src");
     await key("ArrowRight");
     const otherEl = document.createElement("nav");
-    const again = new FileTree(otherEl, { openFile, openFolder: vi.fn() });
+    const again = new FileTree(otherEl, callbacks());
     await again.setRoot("/p");
     const shown = [...otherEl.querySelectorAll<HTMLElement>(".tree-row")].map((r) => r.dataset.path);
     expect(shown).toContain("/p/src/main.ts");
@@ -100,5 +112,80 @@ describe("FileTree", () => {
   it("follows the active tab", () => {
     tree.setActive("/p/README.md");
     expect(selected()).toBe("/p/README.md");
+  });
+
+  describe("new file / folder", () => {
+    const input = () => el.querySelector<HTMLInputElement>(".tree-input")!;
+    const type = (text: string) => {
+      input().value = text;
+      input().dispatchEvent(new Event("input"));
+    };
+    const press = async (key: string) => {
+      input().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    const error = () => el.querySelector<HTMLElement>(".tree-error");
+
+    it("creates a file in the selected folder and opens it", async () => {
+      tree.setActive("/p/src");
+      await tree.startCreate("file");
+      expect(rows()).toContain("/p/src/main.ts"); // the folder was expanded
+      expect(document.activeElement).toBe(input());
+      type("new.ts");
+      await press("Enter");
+      expect(create).toHaveBeenCalledWith("file", "/p/src", "new.ts");
+      expect(openFile).toHaveBeenCalledWith("/p/src/new.ts");
+      expect(selected()).toBe("/p/src/new.ts");
+      expect(el.querySelector(".tree-input")).toBeNull();
+    });
+
+    it("uses the selected file's folder, or the root", async () => {
+      tree.setActive("/p/README.md");
+      await tree.startCreate("folder");
+      type("docs");
+      await press("Enter");
+      expect(create).toHaveBeenCalledWith("folder", "/p", "docs");
+      expect(openFile).not.toHaveBeenCalled();
+    });
+
+    it("flags existing names and slashes while typing, without creating", async () => {
+      await tree.startCreate("file");
+      type("README.md");
+      expect(error()?.hidden).toBe(false);
+      expect(error()?.textContent).toContain("already exists");
+      await press("Enter");
+      expect(create).not.toHaveBeenCalled();
+      type("a/b");
+      expect(error()?.textContent).toContain("slashes");
+      type("ok.md");
+      expect(error()?.hidden).toBe(true);
+    });
+
+    it("shows errors from the file system inline and keeps the field", async () => {
+      create.mockRejectedValueOnce("Permission denied");
+      await tree.startCreate("file");
+      type("x.txt");
+      await press("Enter");
+      expect(error()?.textContent).toBe("Permission denied");
+      expect(input()).toBeTruthy();
+    });
+
+    it("Escape cancels and arrow keys in the field don't move the tree selection", async () => {
+      tree.setActive("/p/README.md");
+      await tree.startCreate("file");
+      await press("ArrowUp");
+      expect(selected()).toBe("/p/README.md");
+      await press("Escape");
+      expect(el.querySelector(".tree-input")).toBeNull();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("keeps the field focused when the tree re-renders", async () => {
+      await tree.startCreate("file");
+      type("partial");
+      await tree.refresh("all");
+      expect(document.activeElement).toBe(input());
+      expect(input().value).toBe("partial");
+    });
   });
 });

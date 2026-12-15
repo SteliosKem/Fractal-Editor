@@ -1,0 +1,62 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+/** Mirrors `Settings` in src-tauri/src/settings.rs (settings.json). */
+export interface Settings {
+  theme: "system" | "light" | "dark";
+  fontFamily: string;
+  fontSize: number;
+  lineHeight: number;
+  tabSize: number;
+  insertSpaces: boolean;
+  wordWrap: boolean;
+  lineNumbers: boolean;
+  highlightActiveLine: boolean;
+  autoCloseBrackets: boolean;
+  codeFolding: boolean;
+  trimTrailingWhitespace: boolean;
+  insertFinalNewline: boolean;
+  largeFileMb: number;
+}
+
+export const defaultSettings: Settings = {
+  theme: "system",
+  fontFamily: "",
+  fontSize: 13,
+  lineHeight: 1.55,
+  tabSize: 4,
+  insertSpaces: true,
+  wordWrap: false,
+  lineNumbers: true,
+  highlightActiveLine: true,
+  autoCloseBrackets: true,
+  codeFolding: true,
+  trimTrailingWhitespace: false,
+  insertFinalNewline: false,
+  largeFileMb: 5,
+};
+
+interface SettingsInfo {
+  settings: Settings;
+  path: string;
+  error: string | null;
+}
+
+/**
+ * Load settings, apply them, and re-apply whenever settings.json changes.
+ * Returns the file's path (opened by Settings…).
+ */
+export async function watchSettings(
+  apply: (settings: Settings) => void,
+  onError: (message: string) => void,
+): Promise<string> {
+  void listen<Settings>("settings-changed", (e) => apply(e.payload));
+  void listen<string>("settings-error", (e) => onError(e.payload));
+  const info = await invoke<SettingsInfo>("get_settings");
+  apply(info.settings);
+  if (info.error) onError(info.error);
+  return info.path;
+}
+
+/** Change and save some settings (e.g. View › Increase Font Size). */
+export const updateSettings = (patch: Partial<Settings>) => invoke<Settings>("update_settings", { patch });

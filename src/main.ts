@@ -1,5 +1,15 @@
-import { redo, undo } from "@codemirror/commands";
+import {
+  indentLess,
+  indentMore,
+  moveLineDown,
+  moveLineUp,
+  redo,
+  toggleComment,
+  undo,
+} from "@codemirror/commands";
+import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
 import { findNext, findPrevious, gotoLine, openSearchPanel } from "@codemirror/search";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { message } from "@tauri-apps/plugin-dialog";
@@ -7,8 +17,11 @@ import { baseName, type Buffer } from "./editor/buffer";
 import { TabbedEditor } from "./editor/tabbed";
 import {
   encodingLabel,
+  fileSize,
   pickFileToOpen,
   pickFolder,
+  createFile,
+  createFolder,
   readFile,
   setWorkspace,
   takePendingOpens,
@@ -25,6 +38,8 @@ import {
   saveSession,
   syncRecentMenu,
 } from "./session";
+import { defaultSettings, updateSettings, watchSettings, type Settings } from "./settings";
+import { applyAppearance } from "./theme";
 import { FileTree } from "./ui/tree";
 import { FindNavigator, type MatchLocation } from "./ui/find";
 import { QuickOpen, type QuickOpenItem } from "./ui/quickopen";
@@ -45,10 +60,13 @@ const ui = {
   activityStatus: $("activity-status"),
   jumpbar: $("jumpbar"),
   statusPos: $("status-pos"),
+  statusLarge: $("status-large"),
   statusEncoding: $("status-encoding"),
   statusLineEnding: $("status-line-ending"),
   toggleSidebar: $("toggle-sidebar"),
   resizer: $("sidebar-resizer"),
+  newFile: $("new-file") as HTMLButtonElement,
+  newFolder: $("new-folder") as HTMLButtonElement,
 };
 
 /** Show errors from any async action in a native dialog instead of losing them. */
@@ -70,6 +88,8 @@ const tabBar = new TabBar($("tabbar"), editor, (buffer) => void guard(() => edit
 const tree = new FileTree($("navigator"), {
   openFile: (path) => void guard(() => openPath(path)),
   openFolder: () => void guard(openFolderDialog),
+  create: (kind, dir, name) => (kind === "file" ? createFile(dir, name) : createFolder(dir, name)),
+  error: (text) => void message(text, { title: "Fractal Editor", kind: "error" }),
 });
 const find = new FindNavigator($("find-navigator"), (location) => void guard(() => openMatch(location)));
 const quickOpen = new QuickOpen(
@@ -86,6 +106,7 @@ function refresh() {
   const buffer = editor.active;
   const workspace = tree.rootPath;
   ui.main.classList.toggle("no-editor", !buffer);
+  ui.newFile.disabled = ui.newFolder.disabled = !workspace;
 
   const title = buffer ? `${buffer.name}${buffer.dirty ? " — Edited" : ""}` : "Fractal Editor";
   if (title !== lastTitle) {
@@ -104,6 +125,7 @@ function refresh() {
         ? "Edited"
         : (buffer.note ?? "Ready");
 
+  ui.statusLarge.hidden = !buffer?.large;
   if (buffer) {
     const head = buffer.state.selection.main.head;
     const line = buffer.state.doc.lineAt(head);
@@ -155,9 +177,32 @@ function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
   });
 }
 
+// ---------- Settings ----------
+
+let settings: Settings = defaultSettings;
+
+function applySettings(next: Settings) {
+  settings = next;
+  applyAppearance(next);
+  editor.applySettings(next);
+}
+
+const changeSettings = (patch: Partial<Settings>) => guard(() => updateSettings(patch));
+
 // ---------- File actions ----------
 
 const opening = new Set<string>();
+const megabytes = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
+const isLarge = (bytes: number) => bytes > settings.largeFileMb * 1024 * 1024;
+
+/** Ask before opening a file above the large-file threshold. */
+async function confirmLargeFile(path: string, bytes: number) {
+  const choice = await message(
+    `"${baseName(path)}" is ${megabytes(bytes)} MB.\n\nTo keep editing responsive, syntax highlighting, folding, line wrapping and match highlighting will be turned off for this file.`,
+    { title: "Large File", kind: "warning", buttons: { ok: "Open", cancel: "Cancel" } },
+  );
+  return choice === "Open" || choice === "Ok";
+}
 
 /** Show `path` in a tab: switch to it if already open, otherwise load it. */
 async function openPath(path: string) {
@@ -166,7 +211,10 @@ async function openPath(path: string) {
   if (opening.has(path)) return; // e.g. a double click while the first read is in flight
   opening.add(path);
   try {
-    editor.open(path, await readFile(path));
+    const bytes = await fileSize(path);
+    const large = isLarge(bytes);
+    if (large && !(await confirmLargeFile(path, bytes))) return;
+    editor.open(path, await readFile(path), large);
     addRecent(path);
   } finally {
     opening.delete(path);
@@ -289,6 +337,11 @@ function focusPane(pane: Pane) {
 
 for (const tab of navTabs) tab.addEventListener("click", () => showPane(tab.dataset.pane as Pane));
 
+ui.newFile.append(icon("newFile"));
+ui.newFolder.append(icon("newFolder"));
+ui.newFile.addEventListener("click", () => void guard(() => tree.startCreate("file")));
+ui.newFolder.addEventListener("click", () => void guard(() => tree.startCreate("folder")));
+
 function toggleSidebar() {
   const hidden = ui.app.classList.toggle("sidebar-hidden");
   localStorage.setItem("sidebarHidden", String(hidden));
@@ -337,6 +390,20 @@ const menuActions: Record<string, () => unknown> = {
   "find-next": () => editor.run(findNext),
   "find-previous": () => editor.run(findPrevious),
   "goto-line": () => editor.run(gotoLine),
+  settings: () => invoke("open_settings_window"),
+  "toggle-comment": () => editor.run(toggleComment),
+  "shift-left": () => editor.run(indentLess),
+  "shift-right": () => editor.run(indentMore),
+  "move-line-up": () => editor.run(moveLineUp),
+  "move-line-down": () => editor.run(moveLineDown),
+  fold: () => editor.run(foldCode),
+  unfold: () => editor.run(unfoldCode),
+  "fold-all": () => editor.run(foldAll),
+  "unfold-all": () => editor.run(unfoldAll),
+  "toggle-word-wrap": () => changeSettings({ wordWrap: !settings.wordWrap }),
+  "font-bigger": () => changeSettings({ fontSize: settings.fontSize + 1 }),
+  "font-smaller": () => changeSettings({ fontSize: settings.fontSize - 1 }),
+  "font-reset": () => changeSettings({ fontSize: defaultSettings.fontSize }),
   "toggle-sidebar": toggleSidebar,
   "show-project-navigator": () => focusPane("project"),
   "show-find-navigator": () => focusPane("find"),
@@ -352,6 +419,11 @@ void listen<string>("menu", (e) => {
   void guard(() => menuActions[id]?.());
 });
 void listen("open-requested", () => void guard(handleOpenRequests));
+// The settings window's "Open settings.json" button.
+void listen<string>("open-file", (e) => {
+  void appWindow.setFocus();
+  void guard(() => openPath(e.payload));
+});
 void listen<DiskChange>("file-changed-on-disk", (e) => void guard(() => onDiskChange(e.payload)));
 void listen<WorkspaceChange>("workspace-changed", (e) => {
   void tree.refresh(e.payload.all ? "all" : e.payload.dirs);
@@ -411,7 +483,7 @@ async function offerRecovery() {
     } else if (path) {
       const disk = await readFile(path).catch(() => null);
       missing = disk === null;
-      buffer = editor.open(path, disk);
+      buffer = editor.open(path, disk, isLarge(snapshot.text.length));
     } else {
       buffer = editor.newUntitled();
     }
@@ -427,7 +499,7 @@ async function restoreSession() {
   const session = loadSession();
   for (const path of session.tabs) {
     const file = await readFile(path).catch(() => null);
-    if (file) editor.open(path, file);
+    if (file) editor.open(path, file, isLarge(file.text.length));
   }
   const active = session.active ? editor.find(session.active) : undefined;
   if (active) editor.activate(active);
@@ -438,6 +510,8 @@ async function start() {
   showPane(localStorage.getItem("navigatorPane") === "find" ? "find" : "project");
   setSidebarWidth(Number(localStorage.getItem("sidebarWidth")) || 260);
   syncRecentMenu();
+  applyAppearance(settings);
+  await watchSettings(applySettings, (error) => void message(error, { title: "Settings", kind: "error" }));
   refresh();
 
   const workspace = localStorage.getItem("workspace");

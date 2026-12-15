@@ -1,0 +1,84 @@
+/* ---------- Palette (Xcode Default Light / Dark) ---------- */
+:root {
+  color-scheme: light;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  /* Editor text; overridden from settings.json. */
+  --editor-font: var(--font-mono);
+  --editor-font-size: 13px;
+  --editor-line-height: 1.55;
+
+  --sidebar-width: 260px;
+  --toolbar-height: 52px;
+  --lights-width: 0px; /* space reserved for the macOS traffic lights */
+
+  --accent: #0a84ff;
+  --label: rgba(0, 0, 0, 0.85);
+  --label-2: rgba(0, 0, 0, 0.5);
+  --label-3: rgba(0, 0, 0, 0.26);
+  --separator: rgba(0, 0, 0, 0.1);
+  --fill: rgba(0, 0, 0, 0.05);
+  --fill-strong: rgba(0, 0, 0, 0.1);
+  --folder: #3b9cf5;
+  --sidebar-solid: #e8e8e8;
+  --toolbar-bg: #f5f5f5;
+
+  --editor-bg: #ffffff;
+  --editor-fg: #262626;
+  --gutter-fg: #a6a6a6;
+  --current-line: #e8f2ff;
+  --selection: #a4cdff;
+  --cursor: #000000;
+
+  --syn-keyword: #9b2393;
+  --syn-string: #c41a16;
+  --syn-comment: #5d6c79;
+  --syn-number: #1c00cf;
+  --syn-type: #3900a0;
+  --syn-function: #326d74;
+  --syn-decl: #0f68a0;
+  --syn-property: #6c36a9;
+  --syn-preproc: #643820;
+  --syn-attribute: #815f03;
+  --syn-url: #0e0eff;
+  --syn-invalid: #ff3b30;
+}
+
+/* Applied by settings.ts from the "theme" setting (system follows the OS). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --label: rgba(255, 255, 255, 0.85);
+  --label-2: rgba(255, 255, 255, 0.55);
+  --label-3: rgba(255, 255, 255, 0.25);
+  --separator: rgba(0, 0, 0, 0.5);
+  --fill: rgba(255, 255, 255, 0.06);
+  --fill-strong: rgba(255, 255, 255, 0.12);
+  --folder: #5ab0f7;
+  --sidebar-solid: #2a2a2c;
+  --toolbar-bg: #2c2c2f;
+
+  --editor-bg: #1f1f24;
+  --editor-fg: #dfdfe0;
+  --gutter-fg: #747478;
+  --current-line: #23252b;
+  --selection: #515b70;
+  --cursor: #ffffff;
+
+  --syn-keyword: #fc5fa3;
+  --syn-string: #fc6a5d;
+  --syn-comment: #6c7986;
+  --syn-number: #d0bf69;
+  --syn-type: #d0a8ff;
+  --syn-function: #67b7a4;
+  --syn-decl: #5dd8ff;
+  --syn-property: #a167e6;
+  --syn-preproc: #fd8f3f;
+  --syn-attribute: #bf8555;
+  --syn-url: #5482ff;
+  --syn-invalid: #ff453a;
+}
+
+/* Use the user's macOS accent color where WebKit exposes it. */
+@supports (color: -apple-system-control-accent) {
+  :root { --accent: -apple-system-control-accent; }
+}

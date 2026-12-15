@@ -1,7 +1,8 @@
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, type Command, type ViewUpdate } from "@codemirror/view";
 import { message } from "@tauri-apps/plugin-dialog";
-import { coreExtensions } from "./setup";
+import { baseExtensions, configExtensions } from "./setup";
+import { defaultSettings, type Settings } from "../settings";
 import { languageFor } from "../language";
 import { watchFiles, type LoadedFile } from "../fs";
 import { Buffer, type BufferHost } from "./buffer";
@@ -21,6 +22,9 @@ interface TabbedEditorEvents {
 export class TabbedEditor implements BufferHost {
   readonly view: EditorView;
   readonly language = new Compartment();
+  /** Settings-driven extensions (see configExtensions). */
+  readonly config = new Compartment();
+  settings: Settings = defaultSettings;
   buffers: Buffer[] = [];
   active: Buffer | null = null;
 
@@ -42,11 +46,26 @@ export class TabbedEditor implements BufferHost {
     return this.active === buffer;
   }
 
-  createState(text: string, path: string | null) {
+  createState(text: string, path: string | null, large = false) {
     return EditorState.create({
       doc: text,
-      extensions: [coreExtensions(), this.language.of(languageFor(path)), this.listener],
+      extensions: [
+        baseExtensions(),
+        this.config.of(configExtensions(this.settings, large)),
+        this.language.of(large ? [] : languageFor(path)),
+        this.listener,
+      ],
     });
+  }
+
+  /** Apply new settings to every open tab (and to tabs opened later). */
+  applySettings(settings: Settings) {
+    this.settings = settings;
+    for (const buffer of this.buffers) {
+      buffer.dispatch({ effects: this.config.reconfigure(configExtensions(settings, buffer.large)) });
+    }
+    this.view.requestMeasure(); // fonts and line height may have changed
+    this.events.changed();
   }
 
   changed() {
@@ -65,15 +84,15 @@ export class TabbedEditor implements BufferHost {
   }
 
   /** Open a loaded file in a new tab after the active one, and show it. */
-  open(path: string, file: LoadedFile | null): Buffer {
-    return this.add(new Buffer(this, path, file));
+  open(path: string, file: LoadedFile | null, large = false): Buffer {
+    return this.add(new Buffer(this, path, file, { large }));
   }
 
   newUntitled(): Buffer {
     const taken = new Set(this.buffers.filter((b) => !b.path).map((b) => b.name));
     let name = "Untitled";
     for (let n = 2; taken.has(name); n++) name = `Untitled ${n}`;
-    return this.add(new Buffer(this, null, null, name));
+    return this.add(new Buffer(this, null, null, { untitledName: name }));
   }
 
   activate(buffer: Buffer | null) {

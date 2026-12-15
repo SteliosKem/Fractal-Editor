@@ -1,9 +1,24 @@
 import { listDir, type DirEntry } from "../fs";
 import { icon } from "./icons";
 
+export type NewItemKind = "file" | "folder";
+
 interface TreeCallbacks {
   openFile(path: string): void;
   openFolder(): void;
+  /** Create the item on disk; resolves to its path, rejects with a message. */
+  create(kind: NewItemKind, dir: string, name: string): Promise<string>;
+  /** Report an error that can't be shown inline. */
+  error(message: string): void;
+}
+
+/** The inline name field shown while creating a file or folder. */
+interface Creating {
+  kind: NewItemKind;
+  dir: string;
+  input: HTMLInputElement;
+  error: HTMLElement;
+  busy: boolean;
 }
 
 interface VisibleRow {
@@ -28,6 +43,9 @@ export class FileTree {
   private selected: string | null = null;
   private lastActive: string | null = null;
   private rows: VisibleRow[] = [];
+  private creating: Creating | null = null;
+  /** Set while re-rendering, so moving the name field doesn't count as leaving it. */
+  private rendering = false;
 
   constructor(
     private el: HTMLElement,
@@ -87,6 +105,114 @@ export class FileTree {
     this.el.focus();
   }
 
+  // ---------- New file / folder ----------
+
+  /**
+   * Show a name field for a new file or folder in the selected folder (or
+   * the selected file's folder, or the root). ⏎ creates it, Esc cancels.
+   */
+  async startCreate(kind: NewItemKind) {
+    if (!this.root) return;
+    this.cancelCreate(false);
+    const dir = this.targetDir();
+    if (!this.expanded.has(dir)) {
+      this.children.set(dir, await listDir(dir));
+      this.expanded.add(dir);
+      this.saveExpanded();
+    }
+
+    const input = document.createElement("input");
+    input.className = "tree-input";
+    input.spellcheck = false;
+    input.placeholder = kind === "file" ? "File name" : "Folder name";
+    const error = document.createElement("div");
+    error.className = "tree-error";
+    const creating: Creating = { kind, dir, input, error, busy: false };
+    this.creating = creating;
+
+    input.addEventListener("input", () => this.showCreateError(this.nameProblem(input.value)));
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // not tree navigation
+      if (e.key === "Enter") void this.submitCreate(false);
+      if (e.key === "Escape") this.cancelCreate();
+    });
+    input.addEventListener("blur", () => {
+      if (this.rendering || this.creating !== creating) return;
+      // Clicking away keeps a typed name (like Finder), drops an empty one.
+      if (input.value.trim()) void this.submitCreate(true);
+      else this.cancelCreate(false);
+    });
+
+    this.render();
+    input.focus();
+  }
+
+  private targetDir(): string {
+    const row = this.rows.find((r) => r.entry.path === this.selected);
+    if (!row) return this.root!;
+    return row.entry.is_dir ? row.entry.path : (row.parent ?? this.root!);
+  }
+
+  /** Problems we can tell without asking the file system. */
+  private nameProblem(raw: string): string | null {
+    const name = raw.trim();
+    if (!name) return null; // nothing typed yet: no complaint
+    if (name === "." || name === "..") return "That name is reserved.";
+    if (/[\\/]/.test(name)) return "Names can't contain slashes.";
+    const siblings = this.children.get(this.creating?.dir ?? "") ?? [];
+    if (siblings.some((e) => e.name === name)) return `“${name}” already exists.`;
+    return null;
+  }
+
+  private showCreateError(message: string | null) {
+    if (!this.creating) return;
+    this.creating.error.textContent = message ?? "";
+    this.creating.error.hidden = !message;
+    this.creating.input.classList.toggle("invalid", Boolean(message));
+  }
+
+  private async submitCreate(fromBlur: boolean) {
+    const creating = this.creating;
+    if (!creating || creating.busy) return;
+    const name = creating.input.value.trim();
+    const problem = name ? this.nameProblem(name) : "A name is required.";
+    if (problem) {
+      if (fromBlur) {
+        this.cancelCreate(false);
+        this.callbacks.error(problem);
+      } else this.showCreateError(problem);
+      return;
+    }
+
+    creating.busy = true;
+    try {
+      const path = await this.callbacks.create(creating.kind, creating.dir, name);
+      this.creating = null;
+      this.children.set(creating.dir, await listDir(creating.dir));
+      this.selected = path;
+      this.render();
+      this.scrollSelectedIntoView();
+      if (creating.kind === "file") this.callbacks.openFile(path);
+      else this.el.focus();
+    } catch (err) {
+      creating.busy = false;
+      if (fromBlur) {
+        this.cancelCreate(false);
+        this.callbacks.error(String(err));
+      } else {
+        this.showCreateError(String(err));
+        creating.input.focus();
+      }
+    }
+  }
+
+  private cancelCreate(refocus = true) {
+    if (!this.creating) return;
+    this.creating = null;
+    this.render();
+    if (refocus) this.el.focus();
+  }
+
   // ---------- Expansion ----------
 
   private async toggle(path: string, open = !this.expanded.has(path)) {
@@ -131,7 +257,7 @@ export class FileTree {
     const target = e.target as HTMLElement;
     if (target.closest("button[data-action=open-folder]")) return this.callbacks.openFolder();
     const row = target.closest<HTMLElement>(".tree-row");
-    if (!row) return;
+    if (!row || row.classList.contains("creating")) return;
     const path = row.dataset.path!;
     this.selected = path;
     if (row.dataset.dir === "true") void this.toggle(path);
@@ -142,7 +268,7 @@ export class FileTree {
   }
 
   private onKeyDown(e: KeyboardEvent) {
-    if (!this.rows.length) return;
+    if (e.target !== this.el || !this.rows.length) return;
     let index = this.rows.findIndex((r) => r.entry.path === this.selected);
     const row = this.rows[index];
     const select = (i: number) => {
@@ -191,6 +317,22 @@ export class FileTree {
   }
 
   private render() {
+    const input = this.creating?.input;
+    const hadFocus = input !== undefined && document.activeElement === input;
+    const selection = hadFocus ? [input.selectionStart, input.selectionEnd] : null;
+    this.rendering = true;
+    try {
+      this.renderRows();
+    } finally {
+      if (hadFocus) {
+        input.focus();
+        input.setSelectionRange(selection![0], selection![1]);
+      }
+      this.rendering = false;
+    }
+  }
+
+  private renderRows() {
     this.el.replaceChildren();
     this.rows = [];
     if (!this.root) {
@@ -202,6 +344,19 @@ export class FileTree {
     }
     const root = { name: baseName(this.root), path: this.root, is_dir: true, ignored: false };
     this.renderRow(root, 0, null, false);
+  }
+
+  private renderCreateRow(depth: number) {
+    const { kind, input, error } = this.creating!;
+    const row = document.createElement("div");
+    row.className = "tree-row creating";
+    row.style.paddingLeft = `${4 + depth * 14}px`;
+    const spacer = document.createElement("span");
+    spacer.className = "chevron none";
+    row.append(spacer, icon(kind === "folder" ? "folder" : "file", kind === "folder" ? "folder" : ""), input);
+    error.style.marginLeft = `${36 + depth * 14}px`;
+    error.hidden = !error.textContent;
+    this.el.append(row, error);
   }
 
   private renderRow(entry: DirEntry, depth: number, parent: string | null, parentIgnored: boolean) {
@@ -232,6 +387,7 @@ export class FileTree {
     this.el.append(row);
 
     if (open) {
+      if (this.creating?.dir === entry.path) this.renderCreateRow(depth + 1);
       for (const child of this.children.get(entry.path) ?? []) {
         this.renderRow(child, depth + 1, entry.path, ignored);
       }

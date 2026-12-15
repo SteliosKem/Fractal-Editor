@@ -16,6 +16,10 @@
           <button class="nav-tab" data-pane="find" title="Find Navigator (⌘3)"></button>
         </div>
         <nav id="navigator" class="nav-pane" data-pane="project" tabindex="0" aria-label="Files"></nav>
+        <div id="navigator-footer" class="nav-pane" data-pane="project">
+          <button id="new-file" class="footer-button" title="New File in the Selected Folder"></button>
+          <button id="new-folder" class="footer-button" title="New Folder in the Selected Folder"></button>
+        </div>
         <section id="find-navigator" class="nav-pane" data-pane="find" hidden>
           <div class="find-field">
             <input id="find-input" type="text" placeholder="Find in Workspace" spellcheck="false" autocomplete="off" />
@@ -51,6 +55,7 @@
           <div id="no-editor">No Editor</div>
         </div>
         <footer id="statusbar">
+          <span id="status-large" title="Large file: syntax highlighting, folding, wrapping and match highlighting are off" hidden>Large File</span>
           <span id="status-pos"></span>
           <span id="status-encoding"></span>
           <button id="status-line-ending" class="status-item" title="Toggle line endings (LF / CRLF)"></button>

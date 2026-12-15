@@ -25,6 +25,10 @@ src/                 frontend (TypeScript, Vite)
   editor/tabbed.ts   the tabs: buffers swapped into one CodeMirror view
   session.ts         open tabs + recent files persistence
   recovery.ts        crash-recovery snapshots
+  settings.ts        settings client (applied to editor, theme, fonts)
+  settings-window.ts the settings window (settings.html)
+  theme.ts           theme + font variables, shared by both windows
+  palette.css        Xcode light/dark colors, shared by both windows
   ui/tabs.ts         tab bar
   ui/find.ts         Find navigator (workspace search)
   ui/quickopen.ts    Open Quickly panel
@@ -39,6 +43,7 @@ src-tauri/           backend (Rust)
   src/open.rs        queue of paths the OS asked us to open
   src/workspace.rs   open folder: gitignore-aware listing, watcher, file index
   src/search.rs      Open Quickly fuzzy matching, Find in Workspace
+  src/settings.rs    settings.json: defaults, validation, watching
   tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```
@@ -59,7 +64,19 @@ src-tauri/           backend (Rust)
 | Find    | Cmd/Ctrl+F        |
 | Find in Workspace | Cmd/Ctrl+Shift+F |
 | Go to Line | Cmd/Ctrl+L     |
+| Toggle Comment | Cmd/Ctrl+/ |
+| Fold / Unfold | Cmd/Ctrl+Alt+Left / Right |
+| Font Size | Cmd/Ctrl+= / Cmd/Ctrl+- |
+| Settings | Cmd/Ctrl+, |
 | Toggle Navigator | Cmd/Ctrl+0 |
 | Project / Find Navigator | Cmd/Ctrl+1 / Cmd/Ctrl+3 |
 
 See [PLAN.md](PLAN.md) for the roadmap.
+
+## Settings
+
+Settings… (Cmd/Ctrl+,) opens the settings window. Everything is stored in
+`settings.json` in the app config folder (on macOS,
+`~/Library/Application Support/com.fractal.editor/`), which you can also edit
+directly ("Open settings.json"); changes apply as soon as the file is saved.
+Missing keys use defaults; see `src-tauri/src/settings.rs` for every option.

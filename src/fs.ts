@@ -46,6 +46,9 @@ export interface DiskChange {
 
 export const readFile = (path: string) => invoke<LoadedFile>("read_file", { path });
 
+/** Size in bytes (to warn before opening a large file). */
+export const fileSize = (path: string) => invoke<number>("file_size", { path });
+
 export const writeFile = (path: string, contents: string, encoding: Encoding, lineEnding: LineEnding) =>
   invoke<void>("write_file", { path, contents, encoding, lineEnding });
 
@@ -53,6 +56,10 @@ export const writeFile = (path: string, contents: string, encoding: Encoding, li
 export const watchFiles = (paths: string[]) => invoke<void>("watch_files", { paths });
 
 export const listDir = (path: string) => invoke<DirEntry[]>("list_dir", { path });
+
+/** Create an empty file / a folder named `name` in `dir`. Fails if it exists. */
+export const createFile = (dir: string, name: string) => invoke<string>("create_file", { dir, name });
+export const createFolder = (dir: string, name: string) => invoke<string>("create_folder", { dir, name });
 
 /** Tell Rust which folder is open (for .gitignore, watching, indexing). */
 export const setWorkspace = (root: string | null) => invoke<void>("set_workspace", { root });

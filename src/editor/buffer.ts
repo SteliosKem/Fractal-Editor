@@ -4,6 +4,7 @@ import { message } from "@tauri-apps/plugin-dialog";
 import { languageFor } from "../language";
 import { pickFileToSave, writeFile, type Encoding, type LineEnding, type LoadedFile } from "../fs";
 import type { Snapshot } from "../recovery";
+import type { Settings } from "../settings";
 
 export const baseName = (path: string | null) =>
   path ? path.split(/[\\/]/).filter(Boolean).pop()! : "Untitled";
@@ -14,8 +15,9 @@ export const defaultLineEnding: LineEnding = navigator.userAgent.includes("Windo
 export interface BufferHost {
   readonly view: EditorView;
   readonly language: Compartment;
+  readonly settings: Settings;
   isActive(buffer: Buffer): boolean;
-  createState(text: string, path: string | null): EditorState;
+  createState(text: string, path: string | null, large: boolean): EditorState;
   /** Something visible about a buffer changed (name, dirty, status…). */
   changed(): void;
   /** A buffer's path changed (Save As). */
@@ -41,20 +43,30 @@ export class Buffer {
   /** Scroll position to restore when the tab is shown again. */
   scroll: StateEffect<unknown> | null = null;
 
+  /** Very large file: opened with expensive editor features turned off. */
+  readonly large: boolean;
+
   private saved: Text;
   private savedLineEnding: LineEnding;
+  private untitledName: string;
 
   constructor(
     private host: BufferHost,
     path: string | null,
     file: LoadedFile | null,
-    /** "Untitled", "Untitled 2"… for buffers without a path. */
-    private untitledName = "Untitled",
+    options: {
+      /** "Untitled", "Untitled 2"… for buffers without a path. */
+      untitledName?: string;
+      /** Opened with expensive features off (see configExtensions). */
+      large?: boolean;
+    } = {},
   ) {
     this.path = path;
+    this.untitledName = options.untitledName ?? "Untitled";
+    this.large = options.large ?? false;
     this.encoding = file?.encoding ?? "utf8";
     this.lineEnding = this.savedLineEnding = file?.line_ending ?? defaultLineEnding;
-    this.state = host.createState(file?.text ?? "", path);
+    this.state = host.createState(file?.text ?? "", path, this.large);
     this.saved = this.state.doc;
   }
 
@@ -145,7 +157,7 @@ export class Buffer {
     const path = await pickFileToSave(this.path ?? this.untitledName);
     if (!path) return false;
     await this.saveTo(path);
-    this.dispatch({ effects: this.host.language.reconfigure(languageFor(path)) });
+    this.dispatch({ effects: this.host.language.reconfigure(this.large ? [] : languageFor(path)) });
     return true;
   }
 
@@ -163,7 +175,26 @@ export class Buffer {
     return choice === "Don't Save" || choice === "No";
   }
 
+  /** Apply the on-save settings (trim trailing whitespace, final newline) as an edit. */
+  private prepareForSave() {
+    const { trimTrailingWhitespace, insertFinalNewline } = this.host.settings;
+    const doc = this.state.doc;
+    const changes: { from: number; to?: number; insert?: string }[] = [];
+    if (trimTrailingWhitespace) {
+      for (let n = 1; n <= doc.lines; n++) {
+        const line = doc.line(n);
+        const trailing = /[ \t]+$/.exec(line.text);
+        if (trailing) changes.push({ from: line.from + trailing.index, to: line.to });
+      }
+    }
+    if (insertFinalNewline && doc.length > 0 && doc.sliceString(doc.length - 1) !== "\n") {
+      changes.push({ from: doc.length, insert: "\n" });
+    }
+    if (changes.length) this.dispatch({ changes });
+  }
+
   private async saveTo(path: string): Promise<boolean> {
+    this.prepareForSave();
     const snapshot = this.state.doc;
     const lineEnding = this.lineEnding;
     await writeFile(path, snapshot.toString(), this.encoding, lineEnding);

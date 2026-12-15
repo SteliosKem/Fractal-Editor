@@ -3,6 +3,7 @@ mod menu;
 mod open;
 mod recovery;
 mod search;
+mod settings;
 mod text;
 mod watch;
 mod workspace;
@@ -18,10 +19,25 @@ pub fn run() {
         .manage(workspace::Workspace::default())
         .menu(menu::build)
         .on_menu_event(menu::forward)
+        .on_window_event(|window, event| {
+            // The settings window must not outlive the editor (it would keep the app running).
+            if matches!(event, tauri::WindowEvent::Destroyed)
+                && window.label() == "main"
+                && let Some(settings) = window
+                    .app_handle()
+                    .get_webview_window(settings::SETTINGS_WINDOW)
+            {
+                let _ = settings.close();
+            }
+        })
         .setup(|app| {
             app.manage(watch::FileWatcher::new(app.handle().clone())?);
             app.manage(recovery::Recovery::new(
                 app.path().app_data_dir()?.join("recovery"),
+            )?);
+            app.manage(settings::SettingsStore::new(
+                app.handle().clone(),
+                app.path().app_config_dir()?,
             )?);
             open::queue(app.handle(), open::paths_from_args());
             Ok(())
@@ -35,6 +51,12 @@ pub fn run() {
             search::quick_open,
             search::search_workspace,
             search::cancel_search,
+            settings::get_settings,
+            settings::update_settings,
+            settings::open_settings_window,
+            commands::fs::file_size,
+            commands::fs::create_file,
+            commands::fs::create_folder,
             open::take_pending_opens,
             menu::set_recent_files,
             recovery::write_snapshot,

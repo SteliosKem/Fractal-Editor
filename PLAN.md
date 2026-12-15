@@ -62,17 +62,37 @@ services) in Rust, and keep the webview thin.
 - Find navigator (⇧⌘F / ⌘3): Rust search streamed in batches, cancelled by the
   next search; match case / whole word / regex; results grouped per file;
   click selects the match. Capped at 5,000 matching lines, files > 4 MB skipped.
+- New File / New Folder buttons at the bottom of the navigator: inline name
+  field in the selected folder, live validation (exists, slashes), never
+  overwrites; new files open in a tab.
 - Not done: Windows/Linux chrome (Mica, custom window controls) — needs those
   platforms to test; moved to Step 9.
-- Later: replace in workspace; keyboard navigation in find results; reveal
+- Later: rename / delete / move in the navigator (context menu);
+  replace in workspace; keyboard navigation in find results; reveal
   the active file in the navigator; on Linux the recursive watcher also
   watches ignored folders (inotify cost on very large trees).
 
-## Step 5 — Editor polish
-- Settings file (JSON/TOML in app config dir): font, size, tab width, theme.
-- Light/dark themes via CSS variables.
-- Code folding, bracket auto-close, comment toggling, go-to-line.
-- Large-file handling (warn above a threshold, disable expensive extensions).
+## Step 5 — Editor polish ✅
+- `settings.json` in the app config dir (Settings… / ⌘, opens it in a tab):
+  theme, font family/size, line height, tab size, spaces vs tabs, word wrap,
+  line numbers, active line, auto-close brackets, code folding, trim trailing
+  whitespace / final newline on save, large-file threshold. Watched by Rust,
+  validated and clamped; edits apply on save (or from any other program).
+- Theme: system / light / dark via `data-theme`; also sets the native window
+  appearance so the sidebar vibrancy matches.
+- Editor menu: Toggle Comment (⌘/, comment syntax by file extension), Shift
+  Left/Right, Move Line Up/Down, Fold / Unfold / Fold All / Unfold All
+  (indentation folding until a grammar provides folds). View menu: Wrap Lines,
+  Increase/Decrease Font Size (⌘= / ⌘-), Actual Size — written to settings.json.
+- Large files (default > 5 MB): confirm, then open with highlighting, folding,
+  wrapping and match highlighting off; "Large File" in the status bar.
+  Files over 512 MB are refused.
+- Settings window (⌘,): General / Text Editing / Indentation / Files panes with
+  native-style controls and a live font preview; writes settings.json through
+  Rust, so every window updates live; "Open settings.json" for the raw file.
+  Menu commands go only to the focused window.
+- Later: per-language settings; detect indentation (tabs vs
+  spaces) from file contents; JSON comments in settings.json.
 
 ## Step 6 — Custom language: syntax
 - Write a Lezer grammar (`src/language/<lang>.grammar`), compiled with

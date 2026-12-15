@@ -92,6 +92,47 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .separator()
         .item(&item(app, "goto-line", "Go to Line…", "CmdOrCtrl+L")?);
+    #[cfg(not(target_os = "macos"))]
+    let edit = edit
+        .separator()
+        .item(&item(app, "settings", "Settings…", "CmdOrCtrl+,")?);
+
+    let editor = SubmenuBuilder::new(app, "Editor")
+        .item(&item(
+            app,
+            "toggle-comment",
+            "Toggle Comment",
+            "CmdOrCtrl+/",
+        )?)
+        .item(&item(app, "shift-left", "Shift Left", "CmdOrCtrl+[")?)
+        .item(&item(app, "shift-right", "Shift Right", "CmdOrCtrl+]")?)
+        .item(&item(
+            app,
+            "move-line-up",
+            "Move Line Up",
+            "CmdOrCtrl+Alt+[",
+        )?)
+        .item(&item(
+            app,
+            "move-line-down",
+            "Move Line Down",
+            "CmdOrCtrl+Alt+]",
+        )?)
+        .separator()
+        .item(&item(app, "fold", "Fold", "CmdOrCtrl+Alt+Left")?)
+        .item(&item(app, "unfold", "Unfold", "CmdOrCtrl+Alt+Right")?)
+        .item(&item(
+            app,
+            "fold-all",
+            "Fold All",
+            "CmdOrCtrl+Alt+Shift+Left",
+        )?)
+        .item(&item(
+            app,
+            "unfold-all",
+            "Unfold All",
+            "CmdOrCtrl+Alt+Shift+Right",
+        )?);
 
     let view = SubmenuBuilder::new(app, "View")
         .item(&item(
@@ -126,6 +167,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         let app_menu = SubmenuBuilder::new(app, "Fractal Editor")
             .about(None)
             .separator()
+            .item(&item(app, "settings", "Settings…", "CmdOrCtrl+,")?)
+            .separator()
             .services()
             .separator()
             .hide()
@@ -138,6 +181,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     }
     menu.item(&file.build()?)
         .item(&edit.build()?)
+        .item(&editor.build()?)
         .item(&view.build()?)
         .item(&window.build()?)
         .build()
@@ -175,6 +219,49 @@ pub fn set_recent_files<R: Runtime>(
     fill_recent(&app, &menu.0, &files).map_err(|e| e.to_string())
 }
 
+/// Commands that act on the editor's text; meaningless in the settings window.
+const EDITOR_ONLY: &[&str] = &[
+    "undo",
+    "redo",
+    "find",
+    "find-next",
+    "find-previous",
+    "find-in-workspace",
+    "goto-line",
+    "toggle-comment",
+    "shift-left",
+    "shift-right",
+    "move-line-up",
+    "move-line-down",
+    "fold",
+    "unfold",
+    "fold-all",
+    "unfold-all",
+    "save",
+    "save-as",
+    "next-tab",
+    "previous-tab",
+];
+
+/// Send a menu choice to the window it's meant for. Everything is handled by
+/// the main window, except closing while the settings window is in front.
 pub fn forward<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
-    let _ = app.emit("menu", event.id().as_ref());
+    let id = event.id().as_ref();
+    let settings = app.get_webview_window(crate::settings::SETTINGS_WINDOW);
+    if let Some(settings) = settings.filter(|w| w.is_focused().unwrap_or(false)) {
+        match id {
+            "close-tab" | "close-window" => {
+                let _ = settings.close();
+                return;
+            }
+            _ if EDITOR_ONLY.contains(&id) => return,
+            // e.g. New File, Open…: bring the editor forward to do it.
+            _ => {
+                if let Some(main) = app.get_webview_window("main") {
+                    let _ = main.set_focus();
+                }
+            }
+        }
+    }
+    let _ = app.emit_to("main", "menu", id);
 }

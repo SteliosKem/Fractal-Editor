@@ -1,0 +1,325 @@
+import { invoke } from "@tauri-apps/api/core";
+import { emitTo, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { defaultSettings, updateSettings, type Settings } from "./settings";
+import { applyAppearance } from "./theme";
+
+// ---------- Pane definitions ----------
+
+type Key = keyof Settings;
+
+type Control =
+  | { kind: "segmented"; key: Key; options: [Settings[Key], string][] }
+  | { kind: "checkbox"; key: Key; label: string }
+  | { kind: "number"; key: Key; min: number; max: number; step: number; unit?: string }
+  | { kind: "text"; key: Key; placeholder: string; suggestions?: string[] }
+  | { kind: "preview" };
+
+interface Row {
+  label: string;
+  controls: Control[];
+  note?: string;
+}
+
+interface Pane {
+  id: string;
+  title: string;
+  icon: string;
+  rows: Row[];
+}
+
+const svg = (body: string) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+
+const panes: Pane[] = [
+  {
+    id: "general",
+    title: "General",
+    icon: svg(
+      '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2.5 12h3M18.5 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+    ),
+    rows: [
+      {
+        label: "Appearance:",
+        controls: [
+          { kind: "segmented", key: "theme", options: [["system", "System"], ["light", "Light"], ["dark", "Dark"]] },
+        ],
+      },
+    ],
+  },
+  {
+    id: "text",
+    title: "Text Editing",
+    icon: svg('<path d="M4 6h16M4 10h10M4 14h16M4 18h8"/>'),
+    rows: [
+      {
+        label: "Font:",
+        controls: [
+          {
+            kind: "text",
+            key: "fontFamily",
+            placeholder: "System Monospaced",
+            suggestions: ["SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "Cascadia Code", "Consolas"],
+          },
+          { kind: "number", key: "fontSize", min: 8, max: 40, step: 1, unit: "pt" },
+        ],
+      },
+      { label: "Line height:", controls: [{ kind: "number", key: "lineHeight", min: 1, max: 3, step: 0.05 }] },
+      { label: "Preview:", controls: [{ kind: "preview" }] },
+      {
+        label: "Show:",
+        controls: [
+          { kind: "checkbox", key: "lineNumbers", label: "Line numbers" },
+          { kind: "checkbox", key: "highlightActiveLine", label: "Highlight current line" },
+          { kind: "checkbox", key: "codeFolding", label: "Code folding ribbon" },
+        ],
+      },
+      {
+        label: "Editing:",
+        controls: [
+          { kind: "checkbox", key: "wordWrap", label: "Wrap lines to editor width" },
+          { kind: "checkbox", key: "autoCloseBrackets", label: "Automatically close brackets and quotes" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "indentation",
+    title: "Indentation",
+    icon: svg('<path d="M4 5h16M10 10h10M10 14h10M4 19h16M4 9.5l3 2.5-3 2.5"/>'),
+    rows: [
+      {
+        label: "Prefer indent using:",
+        controls: [{ kind: "segmented", key: "insertSpaces", options: [[true, "Spaces"], [false, "Tabs"]] }],
+      },
+      {
+        label: "Tab width:",
+        controls: [{ kind: "number", key: "tabSize", min: 1, max: 16, step: 1, unit: "spaces" }],
+      },
+    ],
+  },
+  {
+    id: "files",
+    title: "Files",
+    icon: svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
+    rows: [
+      {
+        label: "When saving:",
+        controls: [
+          { kind: "checkbox", key: "trimTrailingWhitespace", label: "Trim trailing whitespace" },
+          { kind: "checkbox", key: "insertFinalNewline", label: "Ensure the file ends with a newline" },
+        ],
+      },
+      {
+        label: "Large files:",
+        controls: [{ kind: "number", key: "largeFileMb", min: 0.5, max: 512, step: 0.5, unit: "MB" }],
+        note: "Larger files ask before opening, then open with syntax highlighting, folding, wrapping and match highlighting turned off.",
+      },
+    ],
+  },
+];
+
+// ---------- State ----------
+
+let settings: Settings = defaultSettings;
+let settingsPath = "";
+let activePane = localStorage.getItem("settingsPane") ?? panes[0].id;
+const appWindow = getCurrentWindow();
+
+const $ = (id: string) => document.getElementById(id)!;
+const paneEl = $("pane");
+
+function showError(message: string | null) {
+  $("banner").hidden = !message;
+  $("banner-text").textContent = message ?? "";
+}
+
+async function change(patch: Partial<Settings>) {
+  try {
+    settings = await updateSettings(patch);
+    showError(null);
+  } catch (err) {
+    showError(String(err));
+  }
+  applyAppearance(settings);
+  syncControls();
+}
+
+const openJson = () => void emitTo("main", "open-file", settingsPath);
+
+// ---------- Rendering ----------
+
+/** Per control: refresh its displayed value from `settings`. */
+const syncers: (() => void)[] = [];
+
+function renderPaneBar() {
+  $("pane-bar").replaceChildren(
+    ...panes.map((pane) => {
+      const button = document.createElement("button");
+      button.className = "pane-tab" + (pane.id === activePane ? " active" : "");
+      button.innerHTML = pane.icon;
+      button.append(pane.title);
+      button.addEventListener("click", () => showPane(pane.id));
+      return button;
+    }),
+  );
+}
+
+function showPane(id: string) {
+  activePane = panes.some((p) => p.id === id) ? id : panes[0].id;
+  localStorage.setItem("settingsPane", activePane);
+  const pane = panes.find((p) => p.id === activePane)!;
+  void appWindow.setTitle(pane.title);
+  renderPaneBar();
+
+  syncers.length = 0;
+  paneEl.replaceChildren(
+    ...pane.rows.map((row) => {
+      const el = document.createElement("div");
+      el.className = "row";
+      const label = document.createElement("div");
+      label.className = "label";
+      label.textContent = row.label;
+      const controls = document.createElement("div");
+      controls.className = "controls";
+
+      // Number inputs share a line with what precedes them (e.g. font + size).
+      let line: HTMLElement | null = null;
+      for (const control of row.controls) {
+        const node = renderControl(control);
+        if (control.kind === "number" && line) line.append(node);
+        else {
+          line = document.createElement("div");
+          line.className = "inline";
+          line.append(node);
+          controls.append(line);
+        }
+      }
+      if (row.note) {
+        const note = document.createElement("div");
+        note.className = "note";
+        note.textContent = row.note;
+        controls.append(note);
+      }
+      el.append(label, controls);
+      return el;
+    }),
+  );
+  syncControls();
+}
+
+function syncControls() {
+  syncers.forEach((sync) => sync());
+}
+
+function renderControl(control: Control): Node {
+  switch (control.kind) {
+    case "segmented": {
+      const group = document.createElement("div");
+      group.className = "segmented";
+      const buttons = control.options.map(([value, text]) => {
+        const button = document.createElement("button");
+        button.textContent = text;
+        button.addEventListener("click", () => void change({ [control.key]: value }));
+        return { button, value };
+      });
+      group.append(...buttons.map((b) => b.button));
+      syncers.push(() => buttons.forEach(({ button, value }) => button.classList.toggle("on", settings[control.key] === value)));
+      return group;
+    }
+    case "checkbox": {
+      const label = document.createElement("label");
+      label.className = "check";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.addEventListener("change", () => void change({ [control.key]: input.checked }));
+      label.append(input, control.label);
+      syncers.push(() => (input.checked = Boolean(settings[control.key])));
+      return label;
+    }
+    case "number": {
+      const wrap = document.createElement("span");
+      wrap.className = "inline";
+      const input = document.createElement("input");
+      input.type = "number";
+      Object.assign(input, { min: control.min, max: control.max, step: control.step });
+      input.addEventListener("change", () => {
+        const value = input.valueAsNumber;
+        if (Number.isFinite(value)) void change({ [control.key]: value });
+        else syncControls(); // empty or invalid: show the current value again
+      });
+      wrap.append(input);
+      if (control.unit) {
+        const unit = document.createElement("span");
+        unit.className = "unit";
+        unit.textContent = control.unit;
+        wrap.append(unit);
+      }
+      syncers.push(() => {
+        if (document.activeElement !== input) input.value = String(settings[control.key]);
+      });
+      return wrap;
+    }
+    case "text": {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.placeholder = control.placeholder;
+      input.spellcheck = false;
+      if (control.suggestions) {
+        const list = document.createElement("datalist");
+        list.id = `${control.key}-suggestions`;
+        list.append(...control.suggestions.map((s) => Object.assign(document.createElement("option"), { value: s })));
+        document.body.append(list);
+        input.setAttribute("list", list.id);
+      }
+      input.addEventListener("change", () => void change({ [control.key]: input.value.trim() }));
+      syncers.push(() => {
+        if (document.activeElement !== input) input.value = String(settings[control.key]);
+      });
+      return input;
+    }
+    case "preview": {
+      const pre = document.createElement("pre");
+      pre.className = "preview";
+      pre.innerHTML =
+        '<span class="c">// The quick brown fox</span>\n<span class="k">let</span> answer = <span class="n">42</span>;\n<span class="k">print</span>(<span class="s">"0O 1lI {}[]"</span>);';
+      return pre;
+    }
+  }
+}
+
+// ---------- Startup ----------
+
+interface SettingsInfo {
+  settings: Settings;
+  path: string;
+  error: string | null;
+}
+
+async function start() {
+  if (navigator.userAgent.includes("Mac")) document.documentElement.classList.add("mac");
+  const info = await invoke<SettingsInfo>("get_settings");
+  settings = info.settings;
+  settingsPath = info.path;
+  $("footer-path").textContent = settingsPath;
+  showError(info.error);
+  applyAppearance(settings);
+  showPane(activePane);
+
+  // Edited elsewhere (settings.json, View menu): reflect it here.
+  void listen<Settings>("settings-changed", (e) => {
+    settings = e.payload;
+    showError(null);
+    applyAppearance(settings);
+    syncControls();
+  });
+  void listen<string>("settings-error", (e) => showError(e.payload));
+
+  $("open-json").addEventListener("click", openJson);
+  $("banner-open").addEventListener("click", openJson);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key === "w")) void appWindow.close();
+  });
+}
+
+void start();

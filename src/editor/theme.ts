@@ -7,10 +7,10 @@ export const baseTheme = EditorView.theme({
   "&": {
     color: "var(--editor-fg)",
     backgroundColor: "var(--editor-bg)",
-    fontSize: "13px",
+    fontSize: "var(--editor-font-size)",
   },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.55" },
+  ".cm-scroller": { fontFamily: "var(--editor-font)", lineHeight: "var(--editor-line-height)" },
   ".cm-content": { caretColor: "var(--cursor)", padding: "6px 0" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--cursor)", borderLeftWidth: "1.5px" },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection":
