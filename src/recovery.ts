@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DocumentEditor } from "./editor/document";
+import type { Text } from "@codemirror/state";
+import type { TabbedEditor } from "./editor/tabbed";
 import type { Encoding, LineEnding } from "./fs";
 
 /** How often unsaved changes are snapshotted for crash recovery. */
@@ -31,37 +32,35 @@ export const listRecovered = () => invoke<Recovered[]>("list_recovered");
 export const discardRecovered = (source: string | null) => invoke<void>("discard_recovered", { source });
 
 /**
- * Periodically writes a snapshot of the buffer while it has unsaved changes,
- * and removes it once the buffer is clean again. Snapshots of a clean exit
- * are deleted by the Rust side; anything left behind means a crash.
+ * Periodically writes a snapshot of every tab with unsaved changes, and
+ * removes it once the tab is clean or closed. Snapshots of a clean exit are
+ * deleted by the Rust side; anything left behind means a crash.
  */
-export function startSnapshots(editor: DocumentEditor) {
-  let snapshotId: string | null = null;
-  let lastDoc: unknown = null;
-  let lastLineEnding: LineEnding | null = null;
+export function startSnapshots(editor: TabbedEditor) {
+  /** Buffers with a snapshot on disk, and what it contained. */
+  const written = new Map<string, { doc: Text; lineEnding: LineEnding }>();
 
   async function tick() {
-    const doc = editor.view.state.doc;
-
-    // A different buffer was loaded, or this one became clean: drop the old snapshot.
-    if (snapshotId && (snapshotId !== editor.id || !editor.dirty)) {
-      await deleteSnapshot(snapshotId);
-      snapshotId = null;
-      lastDoc = null;
+    for (const id of [...written.keys()]) {
+      const buffer = editor.buffers.find((b) => b.id === id);
+      if (!buffer || !buffer.dirty) {
+        await deleteSnapshot(id);
+        written.delete(id);
+      }
     }
-    if (!editor.dirty) return;
-    if (snapshotId === editor.id && doc === lastDoc && editor.lineEnding === lastLineEnding) return;
-
-    await writeSnapshot({
-      id: editor.id,
-      path: editor.path,
-      text: doc.toString(),
-      encoding: editor.encoding,
-      line_ending: editor.lineEnding,
-    });
-    snapshotId = editor.id;
-    lastDoc = doc;
-    lastLineEnding = editor.lineEnding;
+    for (const buffer of editor.buffers) {
+      if (!buffer.dirty) continue;
+      const last = written.get(buffer.id);
+      if (last && last.doc === buffer.state.doc && last.lineEnding === buffer.lineEnding) continue;
+      await writeSnapshot({
+        id: buffer.id,
+        path: buffer.path,
+        text: buffer.state.doc.toString(),
+        encoding: buffer.encoding,
+        line_ending: buffer.lineEnding,
+      });
+      written.set(buffer.id, { doc: buffer.state.doc, lineEnding: buffer.lineEnding });
+    }
   }
 
   setInterval(() => tick().catch((err) => console.warn("snapshot failed:", err)), SNAPSHOT_INTERVAL_MS);

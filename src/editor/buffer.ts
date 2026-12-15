@@ -1,0 +1,180 @@
+import { Compartment, EditorState, StateEffect, Text, type TransactionSpec } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { message } from "@tauri-apps/plugin-dialog";
+import { languageFor } from "../language";
+import { pickFileToSave, writeFile, type Encoding, type LineEnding, type LoadedFile } from "../fs";
+import type { Snapshot } from "../recovery";
+
+export const baseName = (path: string | null) =>
+  path ? path.split(/[\\/]/).filter(Boolean).pop()! : "Untitled";
+
+export const defaultLineEnding: LineEnding = navigator.userAgent.includes("Windows") ? "crlf" : "lf";
+
+/** What a buffer needs from the editor that hosts it. */
+export interface BufferHost {
+  readonly view: EditorView;
+  readonly language: Compartment;
+  isActive(buffer: Buffer): boolean;
+  createState(text: string, path: string | null): EditorState;
+  /** Something visible about a buffer changed (name, dirty, status…). */
+  changed(): void;
+  /** A buffer's path changed (Save As). */
+  pathChanged(buffer: Buffer): void;
+}
+
+/**
+ * One open document (a tab): its EditorState plus the file it belongs to
+ * and how that file is stored on disk. The active buffer's state lives in
+ * the shared EditorView and is mirrored back into `state` on every update.
+ */
+export class Buffer {
+  /** Stable for the life of the tab (used for crash-recovery snapshots). */
+  readonly id: string = crypto.randomUUID();
+  path: string | null;
+  encoding: Encoding;
+  lineEnding: LineEnding;
+  /** The file was deleted or moved away by another program. */
+  missingOnDisk = false;
+  /** Transient status ("Saved", "Reloaded"); cleared by the next edit. */
+  note: string | null = null;
+  state: EditorState;
+  /** Scroll position to restore when the tab is shown again. */
+  scroll: StateEffect<unknown> | null = null;
+
+  private saved: Text;
+  private savedLineEnding: LineEnding;
+
+  constructor(
+    private host: BufferHost,
+    path: string | null,
+    file: LoadedFile | null,
+    /** "Untitled", "Untitled 2"… for buffers without a path. */
+    private untitledName = "Untitled",
+  ) {
+    this.path = path;
+    this.encoding = file?.encoding ?? "utf8";
+    this.lineEnding = this.savedLineEnding = file?.line_ending ?? defaultLineEnding;
+    this.state = host.createState(file?.text ?? "", path);
+    this.saved = this.state.doc;
+  }
+
+  get name() {
+    return this.path ? baseName(this.path) : this.untitledName;
+  }
+
+  /** The buffer differs from what was last read from or written to disk. */
+  get hasEdits() {
+    return !this.state.doc.eq(this.saved) || this.lineEnding !== this.savedLineEnding;
+  }
+
+  /** Closing now would lose something. */
+  get dirty() {
+    return this.hasEdits || this.missingOnDisk;
+  }
+
+  /** Apply a transaction, whether or not this buffer is the one on screen. */
+  dispatch(spec: TransactionSpec) {
+    if (this.host.isActive(this)) this.host.view.dispatch(spec);
+    else this.state = this.state.update(spec).state;
+  }
+
+  /**
+   * Replace the contents with a newer version from disk. Only the changed
+   * range is replaced, so the cursor and scroll position stay put, and the
+   * reload is undoable.
+   */
+  reloadFromDisk(file: LoadedFile) {
+    const current = this.state.doc.toString();
+    const next = file.text;
+    let start = 0;
+    const max = Math.min(current.length, next.length);
+    while (start < max && current.charCodeAt(start) === next.charCodeAt(start)) start++;
+    let endCurrent = current.length;
+    let endNext = next.length;
+    while (
+      endCurrent > start &&
+      endNext > start &&
+      current.charCodeAt(endCurrent - 1) === next.charCodeAt(endNext - 1)
+    ) {
+      endCurrent--;
+      endNext--;
+    }
+    if (start !== endCurrent || start !== endNext) {
+      this.dispatch({ changes: { from: start, to: endCurrent, insert: next.slice(start, endNext) } });
+    }
+    this.encoding = file.encoding;
+    this.lineEnding = this.savedLineEnding = file.line_ending;
+    this.saved = this.state.doc;
+    this.missingOnDisk = false;
+    this.note = "Reloaded";
+    this.host.changed();
+  }
+
+  /**
+   * Apply unsaved text from a crash-recovery snapshot on top of what's
+   * loaded (the disk version). It's a normal edit, so undo goes back.
+   */
+  restore(snapshot: Snapshot, missingOnDisk: boolean) {
+    this.missingOnDisk = missingOnDisk;
+    this.encoding = snapshot.encoding;
+    this.lineEnding = snapshot.line_ending;
+    const doc = this.state.doc;
+    if (doc.toString() !== snapshot.text) {
+      this.dispatch({ changes: { from: 0, to: doc.length, insert: snapshot.text } });
+    }
+    this.note = "Restored";
+    this.host.changed();
+  }
+
+  setMissingOnDisk(missing: boolean) {
+    this.missingOnDisk = missing;
+    this.host.changed();
+  }
+
+  toggleLineEnding() {
+    this.lineEnding = this.lineEnding === "crlf" ? "lf" : "crlf";
+    this.host.changed();
+  }
+
+  /** Save to the current path, or prompt for one. Returns false if cancelled. */
+  async save(): Promise<boolean> {
+    return this.path ? this.saveTo(this.path) : this.saveAs();
+  }
+
+  async saveAs(): Promise<boolean> {
+    const path = await pickFileToSave(this.path ?? this.untitledName);
+    if (!path) return false;
+    await this.saveTo(path);
+    this.dispatch({ effects: this.host.language.reconfigure(languageFor(path)) });
+    return true;
+  }
+
+  /**
+   * Ask what to do with unsaved changes before closing. Resolves to true if
+   * it's OK to proceed (saved or discarded), false if the user cancelled.
+   */
+  async confirmClose(): Promise<boolean> {
+    if (!this.dirty) return true;
+    const choice = await message(
+      `Do you want to save the changes you made to "${this.name}"?\n\nYour changes will be lost if you don't save them.`,
+      { title: "Unsaved Changes", kind: "warning", buttons: { yes: "Save", no: "Don't Save", cancel: "Cancel" } },
+    );
+    if (choice === "Save" || choice === "Yes") return this.save();
+    return choice === "Don't Save" || choice === "No";
+  }
+
+  private async saveTo(path: string): Promise<boolean> {
+    const snapshot = this.state.doc;
+    const lineEnding = this.lineEnding;
+    await writeFile(path, snapshot.toString(), this.encoding, lineEnding);
+    const moved = path !== this.path;
+    this.path = path;
+    this.saved = snapshot;
+    this.savedLineEnding = lineEnding;
+    this.missingOnDisk = false;
+    this.note = "Saved";
+    if (moved) this.host.pathChanged(this);
+    this.host.changed();
+    return true;
+  }
+}

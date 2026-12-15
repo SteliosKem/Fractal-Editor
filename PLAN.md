@@ -38,12 +38,19 @@ services) in Rust, and keep the webview thin.
   an undoable edit over the disk version).
 - Later: pick an encoding explicitly ("Reopen with Encoding…"); BOM-less UTF-16.
 
-## Step 3 — Multiple buffers
-- Tab bar; one `EditorState` per tab, swapped into a single `EditorView`
-  (cheap, preserves undo history per tab).
-- Recent files list; restore open tabs on launch.
-- Crash recovery restores every recovered buffer into its own tab (today only
-  the newest is offered; older ones wait for the next launch).
+## Step 3 — Multiple buffers ✅
+- Xcode-style tab bar: one `EditorState` per tab swapped into a single
+  `EditorView` (undo history, selection and scroll kept per tab); click,
+  middle-click / × to close, drag to reorder, dot for unsaved; "No Editor"
+  when empty. ⌘W closes a tab, ⇧⌘W the window, ⇧⌘] / ⇧⌘[ cycle tabs.
+- Closing with several unsaved tabs: Review Changes… / Discard Changes / Cancel.
+- Watcher tracks every open file; background tabs reload in place.
+- File › Open Recent (native submenu, 10 entries, Clear Menu; missing files
+  dropped on use). Open tabs and the active one restored on launch.
+- Crash recovery restores every recovered buffer into its own tab.
+- Frontend tests: `pnpm test` (vitest + jsdom).
+- Later: Xcode "preview" tabs (single-click opens a temporary tab), split
+  editors, tab context menu (Close Others, Reveal in Navigator).
 
 ## Step 4 — Workspace
 - ✅ Open a folder; lazy file tree fed by Rust `list_dir`.

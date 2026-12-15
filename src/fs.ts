@@ -41,8 +41,8 @@ export const readFile = (path: string) => invoke<LoadedFile>("read_file", { path
 export const writeFile = (path: string, contents: string, encoding: Encoding, lineEnding: LineEnding) =>
   invoke<void>("write_file", { path, contents, encoding, lineEnding });
 
-/** Watch `path` for external changes (`null` stops). Changes arrive as `file-changed-on-disk`. */
-export const watchFile = (path: string | null) => invoke<void>("watch_file", { path });
+/** Watch exactly these files for external changes. Changes arrive as `file-changed-on-disk`. */
+export const watchFiles = (paths: string[]) => invoke<void>("watch_files", { paths });
 
 export const listDir = (path: string) => invoke<DirEntry[]>("list_dir", { path });
 

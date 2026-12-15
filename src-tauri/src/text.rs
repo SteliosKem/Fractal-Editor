@@ -147,7 +147,10 @@ mod tests {
 
     #[test]
     fn invalid_utf8_falls_back_to_latin1() {
-        assert_eq!(decode(b"caf\xe9").unwrap(), ("café".into(), Encoding::Latin1));
+        assert_eq!(
+            decode(b"caf\xe9").unwrap(),
+            ("café".into(), Encoding::Latin1)
+        );
     }
 
     #[test]
@@ -175,12 +178,27 @@ mod tests {
 
     #[test]
     fn line_endings_detect_and_normalize() {
-        assert_eq!(normalize_line_endings("a\nb\n"), ("a\nb\n".into(), LineEnding::Lf));
-        assert_eq!(normalize_line_endings("a\r\nb\r\n"), ("a\nb\n".into(), LineEnding::Crlf));
-        assert_eq!(normalize_line_endings("a\rb\r"), ("a\nb\n".into(), LineEnding::Cr));
+        assert_eq!(
+            normalize_line_endings("a\nb\n"),
+            ("a\nb\n".into(), LineEnding::Lf)
+        );
+        assert_eq!(
+            normalize_line_endings("a\r\nb\r\n"),
+            ("a\nb\n".into(), LineEnding::Crlf)
+        );
+        assert_eq!(
+            normalize_line_endings("a\rb\r"),
+            ("a\nb\n".into(), LineEnding::Cr)
+        );
         // Mixed: dominant wins, everything normalized.
-        assert_eq!(normalize_line_endings("a\r\nb\r\nc\n"), ("a\nb\nc\n".into(), LineEnding::Crlf));
-        assert_eq!(normalize_line_endings("no newline"), ("no newline".into(), LineEnding::Lf));
+        assert_eq!(
+            normalize_line_endings("a\r\nb\r\nc\n"),
+            ("a\nb\nc\n".into(), LineEnding::Crlf)
+        );
+        assert_eq!(
+            normalize_line_endings("no newline"),
+            ("no newline".into(), LineEnding::Lf)
+        );
     }
 
     #[test]

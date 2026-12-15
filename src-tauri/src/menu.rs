@@ -1,8 +1,24 @@
 //! Native application menu. Every custom item is forwarded to the frontend
 //! as a `menu` event carrying the item id, so the webview owns the behavior.
 
-use tauri::menu::{Menu, MenuBuilder, MenuEvent, MenuItem, MenuItemBuilder, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, Runtime};
+use serde::Deserialize;
+use tauri::menu::{
+    Menu, MenuBuilder, MenuEvent, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu,
+    SubmenuBuilder,
+};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+
+/// Menu ids starting with this open the path that follows.
+const RECENT_PREFIX: &str = "recent:";
+
+/// The File › Open Recent submenu, rebuilt whenever the frontend's list changes.
+pub struct RecentMenu<R: Runtime>(Submenu<R>);
+
+#[derive(Deserialize)]
+pub struct RecentFile {
+    path: String,
+    label: String,
+}
 
 fn item<R: Runtime>(
     app: &AppHandle<R>,
@@ -19,16 +35,33 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     // Quit goes through the frontend so it can ask about unsaved changes.
     let quit = item(app, "quit", "Quit Fractal Editor", "CmdOrCtrl+Q")?;
 
+    let recent = SubmenuBuilder::new(app, "Open Recent").build()?;
+    fill_recent(app, &recent, &[])?;
+    app.manage(RecentMenu(recent.clone()));
+
     let file = SubmenuBuilder::new(app, "File")
         .item(&item(app, "new", "New File", "CmdOrCtrl+N")?)
         .separator()
         .item(&item(app, "open", "Open…", "CmdOrCtrl+O")?)
-        .item(&item(app, "open-folder", "Open Folder…", "CmdOrCtrl+Alt+O")?)
+        .item(&item(
+            app,
+            "open-folder",
+            "Open Folder…",
+            "CmdOrCtrl+Alt+O",
+        )?)
+        .item(&recent)
         .separator()
         .item(&item(app, "save", "Save", "CmdOrCtrl+S")?)
         .item(&item(app, "save-as", "Save As…", "CmdOrCtrl+Shift+S")?)
         .separator()
-        .close_window();
+        // Both go through the frontend so unsaved changes are handled.
+        .item(&item(app, "close-tab", "Close Tab", "CmdOrCtrl+W")?)
+        .item(&item(
+            app,
+            "close-window",
+            "Close Window",
+            "CmdOrCtrl+Shift+W",
+        )?);
     #[cfg(not(target_os = "macos"))]
     let file = file.separator().item(&quit);
 
@@ -45,16 +78,41 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&item(app, "find", "Find…", "CmdOrCtrl+F")?)
         .item(&item(app, "find-next", "Find Next", "CmdOrCtrl+G")?)
-        .item(&item(app, "find-previous", "Find Previous", "CmdOrCtrl+Shift+G")?)
+        .item(&item(
+            app,
+            "find-previous",
+            "Find Previous",
+            "CmdOrCtrl+Shift+G",
+        )?)
         .separator()
         .item(&item(app, "goto-line", "Go to Line…", "CmdOrCtrl+L")?);
 
     let view = SubmenuBuilder::new(app, "View")
-        .item(&item(app, "toggle-sidebar", "Toggle Navigator", "CmdOrCtrl+0")?)
+        .item(&item(
+            app,
+            "toggle-sidebar",
+            "Toggle Navigator",
+            "CmdOrCtrl+0",
+        )?)
         .separator()
         .fullscreen();
 
-    let window = SubmenuBuilder::new(app, "Window").minimize().maximize();
+    let window = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .separator()
+        .item(&item(
+            app,
+            "next-tab",
+            "Show Next Tab",
+            "CmdOrCtrl+Shift+]",
+        )?)
+        .item(&item(
+            app,
+            "previous-tab",
+            "Show Previous Tab",
+            "CmdOrCtrl+Shift+[",
+        )?);
 
     let mut menu = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
@@ -77,6 +135,38 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&view.build()?)
         .item(&window.build()?)
         .build()
+}
+
+fn fill_recent<R: Runtime>(
+    app: &AppHandle<R>,
+    menu: &Submenu<R>,
+    files: &[RecentFile],
+) -> tauri::Result<()> {
+    for existing in menu.items()? {
+        menu.remove(&existing)?;
+    }
+    if files.is_empty() {
+        let empty = MenuItemBuilder::new("No Recent Files")
+            .enabled(false)
+            .build(app)?;
+        return menu.append(&empty);
+    }
+    for file in files {
+        let id = format!("{RECENT_PREFIX}{}", file.path);
+        menu.append(&MenuItemBuilder::with_id(id, &file.label).build(app)?)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItemBuilder::with_id("clear-recent", "Clear Menu").build(app)?)
+}
+
+/// Replace the File › Open Recent entries (most recent first).
+#[tauri::command]
+pub fn set_recent_files<R: Runtime>(
+    app: AppHandle<R>,
+    files: Vec<RecentFile>,
+    menu: State<'_, RecentMenu<R>>,
+) -> Result<(), String> {
+    fill_recent(&app, &menu.0, &files).map_err(|e| e.to_string())
 }
 
 pub fn forward<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {

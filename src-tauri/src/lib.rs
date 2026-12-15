@@ -17,16 +17,19 @@ pub fn run() {
         .on_menu_event(menu::forward)
         .setup(|app| {
             app.manage(watch::FileWatcher::new(app.handle().clone())?);
-            app.manage(recovery::Recovery::new(app.path().app_data_dir()?.join("recovery"))?);
+            app.manage(recovery::Recovery::new(
+                app.path().app_data_dir()?.join("recovery"),
+            )?);
             open::queue(app.handle(), open::paths_from_args());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::fs::read_file,
             commands::fs::write_file,
-            commands::fs::watch_file,
+            commands::fs::watch_files,
             commands::fs::list_dir,
             open::take_pending_opens,
+            menu::set_recent_files,
             recovery::write_snapshot,
             recovery::delete_snapshot,
             recovery::list_recovered,
@@ -41,7 +44,10 @@ pub fn run() {
         // Finder "Open With…", drag onto the Dock icon, file associations.
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Opened { urls } => {
-            open::queue(handle, urls.into_iter().filter_map(|u| u.to_file_path().ok()));
+            open::queue(
+                handle,
+                urls.into_iter().filter_map(|u| u.to_file_path().ok()),
+            );
         }
         _ => {}
     });

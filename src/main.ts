@@ -3,7 +3,8 @@ import { findNext, findPrevious, gotoLine, openSearchPanel } from "@codemirror/s
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { message } from "@tauri-apps/plugin-dialog";
-import { DocumentEditor, baseName } from "./editor/document";
+import { baseName, type Buffer } from "./editor/buffer";
+import { TabbedEditor } from "./editor/tabbed";
 import {
   encodingLabel,
   pickFileToOpen,
@@ -13,7 +14,16 @@ import {
   type DiskChange,
 } from "./fs";
 import { discardRecovered, listRecovered, startSnapshots } from "./recovery";
+import {
+  addRecent,
+  clearRecent,
+  loadSession,
+  removeRecent,
+  saveSession,
+  syncRecentMenu,
+} from "./session";
 import { FileTree } from "./ui/tree";
+import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
 
 const isMac = navigator.userAgent.includes("Mac");
@@ -23,6 +33,7 @@ const $ = (id: string) => document.getElementById(id)!;
 const appWindow = getCurrentWindow();
 const ui = {
   app: $("app"),
+  main: $("main"),
   projectName: $("project-name"),
   projectSubtitle: $("project-subtitle"),
   activityName: $("activity-name"),
@@ -44,59 +55,79 @@ async function guard(action: () => unknown) {
   }
 }
 
-// ---------- Editor + navigator ----------
+// ---------- Editor, tabs, navigator ----------
 
-const editor = new DocumentEditor($("editor"), refresh);
+const editor = new TabbedEditor($("editor"), {
+  changed: refresh,
+  pathChanged: (buffer) => buffer.path && addRecent(buffer.path),
+});
+const tabBar = new TabBar($("tabbar"), editor, (buffer) => void guard(() => editor.close(buffer)));
 const tree = new FileTree($("navigator"), {
   openFile: (path) => void guard(() => openPath(path)),
   openFolder: () => void guard(openFolderDialog),
 });
 
 let lastTitle = "";
+/** Set once startup has restored tabs, so the half-restored state isn't saved. */
+let sessionReady = false;
 
 function refresh() {
-  const { name, dirty, path, hasEdits } = editor;
+  const buffer = editor.active;
   const workspace = tree.rootPath;
+  ui.main.classList.toggle("no-editor", !buffer);
 
-  const title = `${name}${dirty ? " — Edited" : ""}`;
+  const title = buffer ? `${buffer.name}${buffer.dirty ? " — Edited" : ""}` : "Fractal Editor";
   if (title !== lastTitle) {
     lastTitle = title;
     void appWindow.setTitle(title); // used by Mission Control / Window menu
   }
 
   ui.projectName.textContent = workspace ? baseName(workspace) : "Fractal Editor";
-  ui.projectSubtitle.textContent = path ? name : "No File";
-  ui.activityName.textContent = name;
-  ui.activityStatus.textContent = editor.missingOnDisk
-    ? "Deleted on Disk"
-    : hasEdits
-      ? "Edited"
-      : (editor.note ?? "Ready");
-  ui.statusEncoding.textContent = encodingLabel[editor.encoding];
-  ui.statusLineEnding.textContent = editor.lineEnding.toUpperCase();
+  ui.projectSubtitle.textContent = buffer?.name ?? "No Editor";
+  ui.activityName.textContent = buffer?.name ?? "Fractal Editor";
+  ui.activityStatus.textContent = !buffer
+    ? "Ready"
+    : buffer.missingOnDisk
+      ? "Deleted on Disk"
+      : buffer.hasEdits
+        ? "Edited"
+        : (buffer.note ?? "Ready");
 
-  const { line, col } = editor.cursor();
-  ui.statusPos.textContent = `Line: ${line}  Col: ${col}`;
+  if (buffer) {
+    const head = buffer.state.selection.main.head;
+    const line = buffer.state.doc.lineAt(head);
+    ui.statusPos.textContent = `Line: ${line.number}  Col: ${head - line.from + 1}`;
+    ui.statusEncoding.textContent = encodingLabel[buffer.encoding];
+    ui.statusLineEnding.textContent = buffer.lineEnding.toUpperCase();
+  }
 
-  renderJumpbar(workspace, path);
-  tree.setActive(path);
+  tabBar.render();
+  renderJumpbar(workspace, buffer);
+  tree.setActive(buffer?.path ?? null);
+
+  if (sessionReady) {
+    saveSession({
+      tabs: editor.buffers.flatMap((b) => (b.path ? [b.path] : [])),
+      active: buffer?.path ?? null,
+    });
+  }
 }
 
 /** Xcode-style breadcrumb: workspace › folders › file. */
 let lastCrumbs = "";
-function renderJumpbar(workspace: string | null, path: string | null) {
-  const key = `${workspace}|${path}`;
+function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
+  const key = `${workspace}|${buffer?.id}|${buffer?.path}`;
   if (key === lastCrumbs) return;
   lastCrumbs = key;
 
-  let parts: string[];
-  if (path && workspace && path.startsWith(workspace)) {
-    parts = [baseName(workspace), ...path.slice(workspace.length).split(/[\\/]/).filter(Boolean)];
-  } else {
-    parts = [baseName(path)];
-  }
-
   ui.jumpbar.replaceChildren();
+  if (!buffer) return;
+  const path = buffer.path;
+  const parts =
+    path && workspace && path.startsWith(workspace)
+      ? [baseName(workspace), ...path.slice(workspace.length).split(/[\\/]/).filter(Boolean)]
+      : [buffer.name];
+
   parts.forEach((part, i) => {
     const last = i === parts.length - 1;
     if (i > 0) {
@@ -115,14 +146,29 @@ function renderJumpbar(workspace: string | null, path: string | null) {
 
 // ---------- File actions ----------
 
-async function newFile() {
-  if (await editor.confirmDiscard()) editor.load(null, null);
+const opening = new Set<string>();
+
+/** Show `path` in a tab: switch to it if already open, otherwise load it. */
+async function openPath(path: string) {
+  const existing = editor.find(path);
+  if (existing) return editor.activate(existing);
+  if (opening.has(path)) return; // e.g. a double click while the first read is in flight
+  opening.add(path);
+  try {
+    editor.open(path, await readFile(path));
+    addRecent(path);
+  } finally {
+    opening.delete(path);
+  }
 }
 
-async function openPath(path: string) {
-  if (path === editor.path) return editor.view.focus();
-  if (!(await editor.confirmDiscard())) return;
-  editor.load(path, await readFile(path));
+async function openRecent(path: string) {
+  try {
+    await openPath(path);
+  } catch (err) {
+    removeRecent(path); // moved or deleted: drop it from the menu
+    throw err;
+  }
 }
 
 async function openFileDialog() {
@@ -144,34 +190,34 @@ async function openFolderDialog() {
 }
 
 /** Drain paths the OS asked us to open. Folders become the workspace. */
-async function handleOpenRequests(): Promise<boolean> {
+async function handleOpenRequests() {
   const requests = await takePendingOpens();
   const folder = requests.filter((r) => r.is_dir).pop();
-  const file = requests.filter((r) => !r.is_dir).pop();
   if (folder) await openWorkspace(folder.path);
-  if (file) await openPath(file.path);
-  return requests.length > 0;
+  for (const file of requests.filter((r) => !r.is_dir)) await openPath(file.path);
 }
 
-/** React to another program changing the open file (Xcode-style). */
+/** React to another program changing an open file (Xcode-style). */
 let resolvingConflict = false;
 async function onDiskChange({ path, kind }: DiskChange) {
-  if (path !== editor.path) return;
-  if (kind === "deleted") return editor.setMissingOnDisk(true);
-  if (kind === "restored") return editor.setMissingOnDisk(false);
+  const buffer = editor.find(path);
+  if (!buffer) return;
+  if (kind === "deleted") return buffer.setMissingOnDisk(true);
+  if (kind === "restored") return buffer.setMissingOnDisk(false);
   if (resolvingConflict) return;
 
-  // No local edits: just pick up the new version.
-  if (!editor.hasEdits) return editor.reloadFromDisk(await readFile(path));
+  // No local edits: just pick up the new version (even in a background tab).
+  if (!buffer.hasEdits) return buffer.reloadFromDisk(await readFile(path));
 
   resolvingConflict = true;
   try {
+    editor.activate(buffer);
     const choice = await message(
-      `"${editor.name}" has been modified by another application.\n\nDo you want to keep your version or revert to the version on disk?`,
+      `"${buffer.name}" has been modified by another application.\n\nDo you want to keep your version or revert to the version on disk?`,
       { title: "File Changed on Disk", kind: "warning", buttons: { ok: "Revert", cancel: "Keep My Version" } },
     );
-    if ((choice === "Revert" || choice === "Ok") && path === editor.path) {
-      editor.reloadFromDisk(await readFile(path));
+    if ((choice === "Revert" || choice === "Ok") && editor.buffers.includes(buffer)) {
+      buffer.reloadFromDisk(await readFile(path));
     }
   } finally {
     resolvingConflict = false;
@@ -212,13 +258,18 @@ ui.resizer.addEventListener("pointerdown", (down) => {
 
 // ---------- Native menu ----------
 
+const withActive = (fn: (buffer: Buffer) => unknown) => () => editor.active && fn(editor.active);
+
 const menuActions: Record<string, () => unknown> = {
-  new: newFile,
+  new: () => editor.newUntitled(),
   open: openFileDialog,
   "open-folder": openFolderDialog,
-  save: () => editor.save(),
-  "save-as": () => editor.saveAs(),
-  quit: () => appWindow.close(), // goes through onCloseRequested below
+  "clear-recent": clearRecent,
+  save: withActive((b) => b.save()),
+  "save-as": withActive((b) => b.saveAs()),
+  "close-tab": withActive((b) => editor.close(b)),
+  "close-window": () => appWindow.close(), // goes through onCloseRequested below
+  quit: () => appWindow.close(),
   undo: () => editor.run(undo),
   redo: () => editor.run(redo),
   find: () => editor.run(openSearchPanel),
@@ -226,19 +277,25 @@ const menuActions: Record<string, () => unknown> = {
   "find-previous": () => editor.run(findPrevious),
   "goto-line": () => editor.run(gotoLine),
   "toggle-sidebar": toggleSidebar,
+  "next-tab": () => editor.cycle(1),
+  "previous-tab": () => editor.cycle(-1),
 };
 
-void listen<string>("menu", (e) => void guard(() => menuActions[e.payload]?.()));
+void listen<string>("menu", (e) => {
+  const id = e.payload;
+  if (id.startsWith("recent:")) return void guard(() => openRecent(id.slice("recent:".length)));
+  void guard(() => menuActions[id]?.());
+});
 void listen("open-requested", () => void guard(handleOpenRequests));
 void listen<DiskChange>("file-changed-on-disk", (e) => void guard(() => onDiskChange(e.payload)));
 
-ui.statusLineEnding.addEventListener("click", () => editor.toggleLineEnding());
+ui.statusLineEnding.addEventListener("click", () => editor.active?.toggleLineEnding());
 
 void appWindow.onCloseRequested(async (event) => {
   try {
-    if (!(await editor.confirmDiscard())) event.preventDefault();
+    if (!(await editor.confirmCloseAll())) event.preventDefault();
   } catch (err) {
-    // e.g. the save failed: keep the window open and say why.
+    // e.g. a save failed: keep the window open and say why.
     event.preventDefault();
     await message(String(err), { title: "Fractal Editor", kind: "error" });
   }
@@ -251,41 +308,69 @@ async function offerRecovery() {
   const recovered = await listRecovered();
   if (recovered.length === 0) return;
 
-  // One buffer for now: offer the newest. Older ones stay on disk and are
-  // offered again next launch (until tabs can restore them all).
-  const { source, snapshot } = recovered[0];
-  const name = baseName(snapshot.path);
-  const choice = await message(
-    `Fractal Editor quit unexpectedly while "${name}" had unsaved changes.\n\nDo you want to restore them?`,
-    { title: "Restore Unsaved Changes", kind: "warning", buttons: { ok: "Restore", cancel: "Don't Restore" } },
-  );
+  const names = recovered.map((r) => baseName(r.snapshot.path));
+  const what =
+    names.length === 1
+      ? `"${names[0]}" had unsaved changes`
+      : `${names.length} documents had unsaved changes:\n\n${names.map((n) => `• ${n}`).join("\n")}`;
+  const choice = await message(`Fractal Editor quit unexpectedly while ${what}\n\nDo you want to restore them?`, {
+    title: "Restore Unsaved Changes",
+    kind: "warning",
+    buttons: { ok: "Restore", cancel: "Don't Restore" },
+  });
+  if (choice !== "Restore" && choice !== "Ok") return discardRecovered(null);
 
-  if (choice === "Restore" || choice === "Ok") {
-    const disk = snapshot.path ? await readFile(snapshot.path).catch(() => null) : null;
-    editor.restore(snapshot, disk);
+  // Oldest first, so the most recently edited document ends up in front.
+  for (const { source, snapshot } of [...recovered].reverse()) {
+    const path = snapshot.path;
+    let buffer = path ? editor.find(path) : undefined;
+    let missing = false;
+    if (buffer) {
+      editor.activate(buffer);
+    } else if (path) {
+      const disk = await readFile(path).catch(() => null);
+      missing = disk === null;
+      buffer = editor.open(path, disk);
+    } else {
+      buffer = editor.newUntitled();
+    }
+    buffer.restore(snapshot, missing);
     await discardRecovered(source);
-  } else {
-    await discardRecovered(null);
   }
 }
 
 // ---------- Startup ----------
 
+/** Reopen last session's tabs; files that are gone are skipped quietly. */
+async function restoreSession() {
+  const session = loadSession();
+  for (const path of session.tabs) {
+    const file = await readFile(path).catch(() => null);
+    if (file) editor.open(path, file);
+  }
+  const active = session.active ? editor.find(session.active) : undefined;
+  if (active) editor.activate(active);
+}
+
 async function start() {
   ui.app.classList.toggle("sidebar-hidden", localStorage.getItem("sidebarHidden") === "true");
   setSidebarWidth(Number(localStorage.getItem("sidebarWidth")) || 260);
+  syncRecentMenu();
   refresh();
 
-  const saved = localStorage.getItem("workspace");
-  if (saved) {
+  const workspace = localStorage.getItem("workspace");
+  if (workspace) {
     // The folder may have moved or been deleted since last launch.
-    await openWorkspace(saved).catch(() => openWorkspace(null));
+    await openWorkspace(workspace).catch(() => openWorkspace(null));
   }
+  await restoreSession();
   await guard(offerRecovery);
-  // Files/folders passed by the OS win over the restored workspace.
-  await handleOpenRequests();
+  // Files/folders passed by the OS open on top of the restored session.
+  await guard(handleOpenRequests);
+
+  sessionReady = true;
+  refresh();
   startSnapshots(editor);
-  editor.view.focus();
 }
 
 void guard(start);

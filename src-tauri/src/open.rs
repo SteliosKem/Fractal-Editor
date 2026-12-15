@@ -44,6 +44,9 @@ pub fn queue<R: Runtime>(app: &AppHandle<R>, paths: impl IntoIterator<Item = Pat
 pub fn take_pending_opens(state: State<'_, PendingOpens>) -> Vec<OpenRequest> {
     std::mem::take(&mut *state.0.lock().unwrap())
         .into_iter()
-        .map(|path| OpenRequest { is_dir: path.is_dir(), path })
+        .map(|path| OpenRequest {
+            is_dir: path.is_dir(),
+            path,
+        })
         .collect()
 }

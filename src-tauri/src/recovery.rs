@@ -65,7 +65,11 @@ impl Recovery {
         fs::create_dir_all(&session)?;
         let lock = File::create(session.join(LOCK_FILE))?;
         lock.try_lock().map_err(io::Error::other)?;
-        Ok(Self { root, session, _lock: lock })
+        Ok(Self {
+            root,
+            session,
+            _lock: lock,
+        })
     }
 
     pub fn write(&self, mut snapshot: Snapshot) -> io::Result<()> {
@@ -91,7 +95,9 @@ impl Recovery {
 
     /// Session directories left behind by runs that are no longer alive.
     fn dead_sessions(&self) -> Vec<PathBuf> {
-        let Ok(entries) = fs::read_dir(&self.root) else { return Vec::new() };
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
         entries
             .filter_map(Result::ok)
             .map(|e| e.path())
@@ -138,7 +144,9 @@ impl Recovery {
             return Ok(());
         };
         // Only ever delete snapshot files inside a dead session.
-        let dir = source.parent().filter(|dir| self.dead_sessions().iter().any(|d| d == dir));
+        let dir = source
+            .parent()
+            .filter(|dir| self.dead_sessions().iter().any(|d| d == dir));
         let Some(dir) = dir else {
             return Err(io::Error::other("not a recovered snapshot"));
         };
@@ -163,7 +171,9 @@ impl Recovery {
 
 #[tauri::command]
 pub fn write_snapshot(snapshot: Snapshot, recovery: State<'_, Recovery>) -> Result<(), String> {
-    recovery.write(snapshot).map_err(|e| format!("snapshot: {e}"))
+    recovery
+        .write(snapshot)
+        .map_err(|e| format!("snapshot: {e}"))
 }
 
 #[tauri::command]
@@ -177,8 +187,13 @@ pub fn list_recovered(recovery: State<'_, Recovery>) -> Vec<Recovered> {
 }
 
 #[tauri::command]
-pub fn discard_recovered(source: Option<PathBuf>, recovery: State<'_, Recovery>) -> Result<(), String> {
-    recovery.discard(source.as_deref()).map_err(|e| format!("recovery: {e}"))
+pub fn discard_recovered(
+    source: Option<PathBuf>,
+    recovery: State<'_, Recovery>,
+) -> Result<(), String> {
+    recovery
+        .discard(source.as_deref())
+        .map_err(|e| format!("recovery: {e}"))
 }
 
 #[cfg(test)]
@@ -186,7 +201,8 @@ mod tests {
     use super::*;
 
     fn root(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("fractal-recovery-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("fractal-recovery-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

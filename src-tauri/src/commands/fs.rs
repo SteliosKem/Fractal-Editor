@@ -18,7 +18,10 @@ pub struct LoadedFile {
 }
 
 #[tauri::command]
-pub async fn read_file(path: PathBuf, watcher: State<'_, FileWatcher>) -> Result<LoadedFile, String> {
+pub async fn read_file(
+    path: PathBuf,
+    watcher: State<'_, FileWatcher>,
+) -> Result<LoadedFile, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let (decoded, encoding) = text::decode(&bytes).map_err(|e| match e {
         DecodeError::Binary => format!("{} looks like a binary file.", path.display()),
@@ -26,7 +29,11 @@ pub async fn read_file(path: PathBuf, watcher: State<'_, FileWatcher>) -> Result
     })?;
     watcher.record(&path, &bytes);
     let (text, line_ending) = text::normalize_line_endings(&decoded);
-    Ok(LoadedFile { text, encoding, line_ending })
+    Ok(LoadedFile {
+        text,
+        encoding,
+        line_ending,
+    })
 }
 
 #[tauri::command]
@@ -51,10 +58,10 @@ pub async fn write_file(
     std::fs::rename(&tmp, &path).map_err(|e| format!("save {}: {e}", path.display()))
 }
 
-/// Watch the open file for external changes (`None` stops watching).
+/// Watch exactly these files (the open tabs) for external changes.
 #[tauri::command]
-pub fn watch_file(path: Option<PathBuf>, watcher: State<'_, FileWatcher>) -> Result<(), String> {
-    watcher.watch(path).map_err(|e| format!("watch: {e}"))
+pub fn watch_files(paths: Vec<PathBuf>, watcher: State<'_, FileWatcher>) {
+    watcher.set_paths(paths);
 }
 
 #[derive(Serialize)]
@@ -79,7 +86,11 @@ pub async fn list_dir(path: PathBuf) -> Result<Vec<DirEntry>, String> {
                 return None;
             }
             let path = entry.path();
-            Some(DirEntry { is_dir: path.is_dir(), name, path })
+            Some(DirEntry {
+                is_dir: path.is_dir(),
+                name,
+                path,
+            })
         })
         .collect();
     entries.sort_by(|a, b| {

@@ -9,6 +9,8 @@ A minimal, lightweight code editor built with [Tauri v2](https://tauri.app) and
 pnpm install
 pnpm tauri dev      # run the app with hot reload
 pnpm tauri build    # produce a release bundle
+pnpm test           # frontend tests (vitest)
+cd src-tauri && cargo test   # Rust tests
 ```
 
 Requires Node 20+, pnpm, and a Rust toolchain.
@@ -19,7 +21,11 @@ Requires Node 20+, pnpm, and a Rust toolchain.
 src/                 frontend (TypeScript, Vite)
   main.ts            app wiring: toolbar, sidebar, menu events, file actions
   fs.ts              typed wrappers for Rust commands + native dialogs
-  editor/document.ts the open buffer (path, dirty state, save)
+  editor/buffer.ts   one open document/tab (path, dirty state, save, reload)
+  editor/tabbed.ts   the tabs: buffers swapped into one CodeMirror view
+  session.ts         open tabs + recent files persistence
+  recovery.ts        crash-recovery snapshots
+  ui/tabs.ts         tab bar
   editor/setup.ts    the CodeMirror extension set
   editor/theme.ts    Xcode-style editor theme and syntax colors
   ui/tree.ts         navigator file tree
@@ -38,6 +44,9 @@ src-tauri/           backend (Rust)
 | Action  | Shortcut          |
 | ------- | ----------------- |
 | New     | Cmd/Ctrl+N        |
+| Close Tab | Cmd/Ctrl+W      |
+| Close Window | Cmd/Ctrl+Shift+W |
+| Next / Previous Tab | Cmd/Ctrl+Shift+] / [ |
 | Open    | Cmd/Ctrl+O        |
 | Open Folder | Cmd/Ctrl+Alt+O |
 | Save    | Cmd/Ctrl+S        |
