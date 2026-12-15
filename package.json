@@ -23,11 +23,14 @@
     "@lezer/highlight": "^1.2.5",
     "@lezer/lr": "^1.4.14",
     "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-dialog": "^2.9.0"
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0"
   },
   "devDependencies": {
     "@lezer/generator": "^1.8.1",
     "@tauri-apps/cli": "^2",
+    "@types/node": "^26.6.12",
     "jsdom": "^31.3.0",
     "playwright": "^1.66.0",
     "typescript": "~6.0.3",

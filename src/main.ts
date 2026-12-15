@@ -8,8 +8,11 @@ import {
   undo,
 } from "@codemirror/commands";
 import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
-import { closeLintPanel, forEachDiagnostic, nextDiagnostic, openLintPanel, previousDiagnostic } from "@codemirror/lint";
+import { forEachDiagnostic, nextDiagnostic, previousDiagnostic } from "@codemirror/lint";
 import { FractalChecker, isFractalFile } from "./checker";
+import { BottomPanel } from "./ui/panel";
+import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
+import { TerminalView } from "./ui/terminal";
 import { jumpToDefinition } from "./language/fractal";
 import { findNext, findPrevious, gotoLine, openSearchPanel } from "@codemirror/search";
 import { invoke } from "@tauri-apps/api/core";
@@ -101,6 +104,17 @@ const editor = new TabbedEditor($("editor"), {
   bufferEvent: (buffer, event) => checker.handle(buffer, event),
 });
 const checker = new FractalChecker(editor, () => settings, refresh);
+const panel = new BottomPanel($("bottom-panel"));
+const terminal = new TerminalView($("terminal"), () => tree.rootPath);
+panel.onChange((tab, visible) => {
+  if (visible && tab === "terminal") terminal.show();
+});
+$("terminal-restart").addEventListener("click", () => void terminal.restart().then(() => terminal.focus()));
+const devConsole = new DevConsole($("console"), document.querySelectorAll<HTMLButtonElement>(".panel-filter"), (issue) => {
+  if (!editor.buffers.includes(issue.buffer)) return;
+  editor.activate(issue.buffer);
+  editor.select(issue.from, issue.to);
+});
 const tabBar = new TabBar($("tabbar"), editor, (buffer) => void guard(() => editor.close(buffer)));
 const tree = new FileTree($("navigator"), {
   openFile: (path) => void guard(() => openPath(path)),
@@ -148,6 +162,7 @@ function refresh() {
 
   ui.statusLarge.hidden = !buffer?.large;
   renderIssues(buffer);
+  renderConsole();
   if (buffer) {
     const head = buffer.state.selection.main.head;
     const line = buffer.state.doc.lineAt(head);
@@ -209,6 +224,27 @@ function renderIssues(buffer: Buffer | null) {
   ui.statusChecker.title = failure ?? problem ?? "";
 }
 
+/** The console: issues in every open file, and what checked them. */
+function renderConsole() {
+  const fractalOpen = editor.buffers.some((b) => isFractalFile(b.path));
+  const { compiler, failure, problem, checkedAt } = checker.status;
+  let status: ConsoleStatus | null = null;
+  if (!fractalOpen) status = { text: "Open a Fractal (.frc) file to check it.", warning: false };
+  else if (settings.fractalDiagnostics === "off") status = { text: "Checking is off (Settings › Fractal).", warning: false };
+  else if (failure) status = { text: failure, warning: true };
+  else if (problem) status = { text: `${problem} Showing syntax errors only.`, warning: true };
+  else if (compiler && checkedAt) {
+    status = { text: `Checked with ${compiler} at ${checkedAt.toLocaleTimeString()}`, warning: false };
+  }
+  devConsole.update(collectIssues(editor.buffers), status);
+
+  const { errors, warnings } = devConsole.counts;
+  const badge = $("console-badge");
+  badge.hidden = errors + warnings === 0;
+  badge.textContent = String(errors + warnings);
+  badge.classList.toggle("warning", errors === 0);
+}
+
 /** Xcode-style breadcrumb: workspace › folders › file. */
 let lastCrumbs = "";
 function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
@@ -250,8 +286,9 @@ function applySettings(next: Settings) {
   settings = next;
   applyAppearance(next);
   editor.applySettings(next);
+  terminal.applyTheme(next.fontFamily ? `${next.fontFamily}, monospace` : undefined, next.fontSize);
   if (recheck) {
-    checker.status = { compiler: undefined, failure: null, problem: null };
+    checker.status = { compiler: undefined, failure: null, problem: null, checkedAt: null };
     checker.recheckAll();
   }
 }
@@ -540,6 +577,8 @@ const menuActions: Record<string, () => unknown> = {
   "jump-to-definition": () => editor.run(jumpToDefinition),
   "next-issue": () => editor.run(nextDiagnostic),
   "previous-issue": () => editor.run(previousDiagnostic),
+  "toggle-console": () => panel.toggle("console"),
+  "toggle-terminal": () => panel.toggle("terminal"),
   "toggle-sidebar": toggleSidebar,
   "show-project-navigator": () => focusPane("project"),
   "show-find-navigator": () => focusPane("find"),
@@ -549,8 +588,17 @@ const menuActions: Record<string, () => unknown> = {
   "previous-tab": () => editor.cycle(-1),
 };
 
+/** Menu commands that act on the editor's text. */
+const EDITOR_COMMANDS = new Set([
+  "undo", "redo", "find", "find-next", "find-previous", "goto-line", "toggle-comment", "shift-left",
+  "shift-right", "move-line-up", "move-line-down", "fold", "unfold", "fold-all", "unfold-all",
+  "jump-to-definition", "next-issue", "previous-issue",
+]);
+
 void listen<string>("menu", (e) => {
   const id = e.payload;
+  // ⌘Z etc. while typing in the terminal belong to the terminal, not the editor.
+  if (EDITOR_COMMANDS.has(id) && $("bottom-panel").contains(document.activeElement)) return;
   if (id.startsWith("recent:")) return void guard(() => openRecent(id.slice("recent:".length)));
   void guard(() => menuActions[id]?.());
 });
@@ -592,11 +640,12 @@ document.addEventListener(
 
 ui.statusLineEnding.addEventListener("click", () => editor.active?.toggleLineEnding());
 ui.statusChecker.addEventListener("click", () => void invoke("open_settings_window"));
-ui.activityIssues.addEventListener("click", () => {
-  // Toggle the issues list under the editor.
-  const open = editor.view.dom.querySelector(".cm-panel-lint");
-  editor.run(open ? closeLintPanel : openLintPanel);
-});
+ui.activityIssues.addEventListener("click", () => panel.toggle("console"));
+
+const togglePanelButton = $("toggle-panel");
+togglePanelButton.append(icon("panel"), "Console");
+togglePanelButton.addEventListener("click", () => panel.toggle());
+panel.onChange((_, visible) => togglePanelButton.classList.toggle("on", visible));
 
 void appWindow.onCloseRequested(async (event) => {
   try {

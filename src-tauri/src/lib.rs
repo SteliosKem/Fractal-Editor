@@ -5,6 +5,7 @@ mod open;
 mod recovery;
 mod search;
 mod settings;
+mod terminal;
 mod text;
 mod watch;
 mod workspace;
@@ -18,6 +19,7 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(open::PendingOpens::default())
         .manage(workspace::Workspace::default())
+        .manage(terminal::Terminals::default())
         .menu(menu::build)
         .on_menu_event(menu::forward)
         .on_window_event(|window, event| {
@@ -57,6 +59,10 @@ pub fn run() {
             settings::open_settings_window,
             fractal::check_fractal,
             fractal::find_fractal_compiler,
+            terminal::terminal_spawn,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_kill,
             commands::fs::file_size,
             commands::fs::create_file,
             commands::fs::create_folder,
@@ -77,7 +83,10 @@ pub fn run() {
 
     app.run(|handle, event| match event {
         // Clean exit: unsaved changes were saved or deliberately discarded.
-        tauri::RunEvent::Exit => handle.state::<recovery::Recovery>().cleanup(),
+        tauri::RunEvent::Exit => {
+            handle.state::<recovery::Recovery>().cleanup();
+            handle.state::<terminal::Terminals>().kill_all();
+        }
         // Finder "Open With…", drag onto the Dock icon, file associations.
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Opened { urls } => {

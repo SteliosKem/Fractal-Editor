@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open } from "@tauri-apps/plugin-dialog";
 import { defaultSettings, updateSettings, type Settings } from "./settings";
 import { applyAppearance } from "./theme";
 
@@ -12,7 +13,7 @@ type Control =
   | { kind: "segmented"; key: Key; options: [Settings[Key], string][] }
   | { kind: "checkbox"; key: Key; label: string }
   | { kind: "number"; key: Key; min: number; max: number; step: number; unit?: string }
-  | { kind: "text"; key: Key; placeholder: string; suggestions?: string[] }
+  | { kind: "text"; key: Key; placeholder: string; suggestions?: string[]; browse?: string }
   | { kind: "preview" }
   | { kind: "compilerStatus" };
 
@@ -107,7 +108,12 @@ const panes: Pane[] = [
       {
         label: "Compiler:",
         controls: [
-          { kind: "text", key: "fractalCompiler", placeholder: "Fractal (searched on PATH)" },
+          {
+            kind: "text",
+            key: "fractalCompiler",
+            placeholder: "Fractal (searched on PATH)",
+            browse: "Choose the Fractal compiler (or the folder it's in)",
+          },
           { kind: "compilerStatus" },
         ],
         note: "A path to the Fractal compiler, or its name. Files are checked by compiling a temporary copy, so nothing is written to your project.",
@@ -307,7 +313,20 @@ function renderControl(control: Control): Node {
       syncers.push(() => {
         if (document.activeElement !== input) input.value = String(settings[control.key]);
       });
-      return input;
+      if (!control.browse) return input;
+
+      // A file picker next to the field, for paths (e.g. the compiler).
+      const wrap = document.createElement("span");
+      wrap.className = "inline";
+      const choose = document.createElement("button");
+      choose.className = "plain";
+      choose.textContent = "Choose…";
+      choose.addEventListener("click", async () => {
+        const picked = await open({ title: control.browse, multiple: false, directory: false });
+        if (typeof picked === "string") void change({ [control.key]: picked });
+      });
+      wrap.append(input, choose);
+      return wrap;
     }
     case "compilerStatus": {
       const status = document.createElement("div");

@@ -150,6 +150,21 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   text; type-aware member completion; Find References / rename symbol; a
   language server so other editors can share this.
 
+## Bottom panel: Console and Terminal ✅
+- Resizable bottom area (Xcode's debug area) with Console and Terminal tabs;
+  ⇧⌘Y / ⌃` or the status-bar button; open state, tab and height remembered.
+- Console: every error and warning in the open files as
+  `file:line:col: error: message` (copyable), live with the checker;
+  click a line to select the problem; Errors / Warnings filters; header says
+  which compiler checked and when, or why there's none; badge with the count.
+- Terminal: the login shell in a real PTY (portable-pty) rendered with
+  xterm.js, started in the workspace folder; output streamed as raw bytes
+  over a Tauri channel; themed like the editor; restart button, and any key
+  restarts after the shell exits. Editor menu commands (⌘Z, ⌘/ …) don't touch
+  the editor while typing in the terminal. Shells are killed on exit.
+- Later: several terminals; run the compiler's output (`Fractal build`) in it
+  (Step 8); clickable file:line links in terminal output.
+
 ## Step 8 — Tooling integration
 - Run/build command for the language with an output panel (Rust spawns the
   process, streams stdout/stderr; clickable error locations).

@@ -55,6 +55,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Open Folder…",
             "CmdOrCtrl+Alt+O",
         )?)
+        .item(&item(
+            app,
+            "open-quickly",
+            "Open Quickly…",
+            "CmdOrCtrl+Shift+O",
+        )?)
         .item(&recent)
         .separator()
         .item(&item(app, "save", "Save", "CmdOrCtrl+S")?)
@@ -166,6 +172,41 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Toggle Navigator",
             "CmdOrCtrl+0",
         )?)
+        .item(&item(
+            app,
+            "show-project-navigator",
+            "Show Project Navigator",
+            "CmdOrCtrl+1",
+        )?)
+        .item(&item(
+            app,
+            "show-find-navigator",
+            "Show Find Navigator",
+            "CmdOrCtrl+3",
+        )?)
+        .separator()
+        .item(&item(
+            app,
+            "toggle-console",
+            "Show Console",
+            "CmdOrCtrl+Shift+Y",
+        )?)
+        .item(&item(app, "toggle-terminal", "Show Terminal", "Ctrl+`")?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("toggle-word-wrap", "Wrap Lines").build(app)?)
+        .item(&item(
+            app,
+            "font-bigger",
+            "Increase Font Size",
+            "CmdOrCtrl+=",
+        )?)
+        .item(&item(
+            app,
+            "font-smaller",
+            "Decrease Font Size",
+            "CmdOrCtrl+-",
+        )?)
+        .item(&MenuItemBuilder::with_id("font-reset", "Actual Size").build(app)?)
         .separator()
         .fullscreen();
 

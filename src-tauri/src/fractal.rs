@@ -116,6 +116,17 @@ fn candidates(setting: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
     };
     if name.contains('/') || name.contains('\\') {
         let path = expand_home(name);
+        if path.is_dir() {
+            // A folder: the compiler inside it, or in its `Fractal` subfolder
+            // (so both `build/Fractal` and `build` work for a CMake build).
+            return [
+                path.join(exe_name("Fractal")),
+                path.join("Fractal").join(exe_name("Fractal")),
+            ]
+            .into_iter()
+            .filter(|p| is_executable(p))
+            .collect();
+        }
         return if is_executable(&path) {
             vec![path]
         } else {
@@ -137,6 +148,32 @@ fn candidates(setting: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+fn exe_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Why an explicit compiler setting doesn't point at a compiler.
+fn explain_missing(setting: &str) -> String {
+    let path = expand_home(setting);
+    let what = if path.is_dir() {
+        format!(
+            "There's no Fractal executable in the folder “{}”.",
+            path.display()
+        )
+    } else if path.exists() {
+        format!("“{}” isn't an executable program.", path.display())
+    } else if setting.contains('/') || setting.contains('\\') {
+        format!("Nothing exists at “{}”.", path.display())
+    } else {
+        format!("No program named “{setting}” was found.")
+    };
+    format!("{what} Choose the compiler in Settings › Fractal.")
 }
 
 /// The first candidate, whether or not it works.
@@ -191,10 +228,7 @@ pub fn usable_compiler(setting: &str, dirs: &[PathBuf]) -> Result<PathBuf, Strin
         None if setting.trim().is_empty() => {
             "The Fractal compiler wasn't found. Set its path in Settings › Fractal.".to_string()
         }
-        None => format!(
-            "No Fractal compiler at “{}”. Check the path in Settings › Fractal.",
-            setting.trim()
-        ),
+        None => explain_missing(setting.trim()),
     })
 }
 
@@ -565,17 +599,34 @@ mod tests {
         let good = good_dir.join("Fractal");
         assert_eq!(usable_compiler(good.to_str().unwrap(), &[]), Ok(good));
 
-        // Nothing at all.
-        assert!(
-            usable_compiler("", &[])
-                .unwrap_err()
-                .contains("wasn't found")
+        // A folder works: the compiler inside it, or in its Fractal subfolder.
+        assert_eq!(
+            usable_compiler(good_dir.to_str().unwrap(), &[]),
+            Ok(good_dir.join("Fractal"))
         );
-        assert!(
-            usable_compiler("/no/such/Fractal", &[])
-                .unwrap_err()
-                .contains("No Fractal compiler")
+        let build = base.join("build");
+        std::fs::create_dir_all(build.join("Fractal")).unwrap();
+        std::fs::copy(good_dir.join("Fractal"), build.join("Fractal/Fractal")).unwrap();
+        assert_eq!(
+            usable_compiler(build.to_str().unwrap(), &[]),
+            Ok(build.join("Fractal/Fractal"))
         );
+        let with_slash = format!("{}/", build.join("Fractal").display());
+        assert_eq!(
+            usable_compiler(&with_slash, &[]),
+            Ok(build.join("Fractal/Fractal"))
+        );
+
+        // Clear messages for what's wrong.
+        let message = |setting: &str| usable_compiler(setting, &[]).unwrap_err();
+        assert!(message("").contains("wasn't found"));
+        assert!(message("/no/such/Fractal").contains("Nothing exists at"));
+        let empty = base.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(message(empty.to_str().unwrap()).contains("no Fractal executable in the folder"));
+        let text = base.join("notes.txt");
+        std::fs::write(&text, "x").unwrap();
+        assert!(message(text.to_str().unwrap()).contains("isn't an executable"));
     }
 
     #[cfg(unix)]

@@ -151,6 +151,7 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in sr
 }
 #footer-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
 
+button.plain:hover { background: var(--label-3); }
 button.plain, #footer button, #banner button {
   padding: 3px 10px;
   font: 12px var(--font-ui);

@@ -33,6 +33,8 @@ export interface CheckerStatus {
   failure: string | null;
   /** Why no compiler is usable (not found, or outdated: doesn't report errors). */
   problem: string | null;
+  /** When the last check finished. */
+  checkedAt: Date | null;
 }
 
 export const isFractalFile = (path: string | null) => path !== null && /\.frc$/i.test(path);
@@ -58,7 +60,7 @@ function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnostic[] {
  * compiler it falls back to syntax errors from the grammar.
  */
 export class FractalChecker {
-  status: CheckerStatus = { compiler: undefined, failure: null, problem: null };
+  status: CheckerStatus = { compiler: undefined, failure: null, problem: null, checkedAt: null };
   private timers = new Map<string, number>();
   private running = new Set<string>();
   private again = new Set<string>();
@@ -116,8 +118,7 @@ export class FractalChecker {
     try {
       const doc = buffer.state.doc;
       const result = await invoke<CheckResult>("check_fractal", { text: doc.toString(), path: buffer.path });
-      this.status = { compiler: result.compiler, failure: result.failure, problem: result.problem };
-      this.onStatus();
+      this.status = { compiler: result.compiler, failure: result.failure, problem: result.problem, checkedAt: new Date() };
       // Closed, edited meanwhile (a newer check is coming), or turned off: drop it.
       if (!this.editor.buffers.includes(buffer) || buffer.state.doc !== doc) return;
       if (this.settings().fractalDiagnostics === "off") return;
@@ -128,6 +129,8 @@ export class FractalChecker {
       this.status = { ...this.status, failure: String(err) };
       this.onStatus();
     } finally {
+      // After applying, so listeners see the new issues (background tabs too).
+      this.onStatus();
       this.running.delete(buffer.id);
       if (this.again.delete(buffer.id)) this.schedule(buffer, TYPING_DELAY_MS);
     }

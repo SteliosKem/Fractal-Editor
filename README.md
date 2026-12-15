@@ -43,6 +43,9 @@ src/                 frontend (TypeScript, Vite)
   language/fractal/  Fractal: Lezer grammar, highlighting, indentation,
                      folding, completion, snippets, symbols, hover, jump
   checker.ts         runs the Fractal compiler and shows its issues
+  ui/panel.ts        bottom panel (Console / Terminal tabs)
+  ui/console.ts      dev console: errors and warnings by file:line:col
+  ui/terminal.ts     integrated terminal (xterm.js)
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
@@ -51,6 +54,7 @@ src-tauri/           backend (Rust)
   src/search.rs      Open Quickly fuzzy matching, Find in Workspace
   src/settings.rs    settings.json: defaults, validation, watching
   src/fractal.rs     Fractal compiler: discovery, checking, output parsing
+  src/terminal.rs    terminal: shell in a PTY, streamed to the frontend
   tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```
@@ -79,6 +83,8 @@ src-tauri/           backend (Rust)
 | Move to Trash (navigator) | Cmd/Ctrl+Backspace or Delete |
 | Jump to Definition | Ctrl+Cmd+J or Cmd-click (F12 / Ctrl-click elsewhere) |
 | Next / Previous Issue | Cmd/Ctrl+' / Cmd/Ctrl+Shift+' |
+| Show Console | Cmd/Ctrl+Shift+Y |
+| Show Terminal | Ctrl+` |
 | Toggle Navigator | Cmd/Ctrl+0 |
 | Project / Find Navigator | Cmd/Ctrl+1 / Cmd/Ctrl+3 |
 

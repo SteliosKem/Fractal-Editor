@@ -55,7 +55,28 @@
         <div id="editor">
           <div id="no-editor">No Editor</div>
         </div>
+        <section id="bottom-panel" hidden>
+          <div id="panel-resizer"></div>
+          <header id="panel-bar">
+            <div class="panel-tabs" role="tablist">
+              <button class="panel-tab" data-tab="console">Console<span id="console-badge" class="badge" hidden></span></button>
+              <button class="panel-tab" data-tab="terminal">Terminal</button>
+            </div>
+            <div class="panel-actions" data-tab="console">
+              <button class="panel-filter" data-severity="error" title="Show Errors">Errors</button>
+              <button class="panel-filter" data-severity="warning" title="Show Warnings">Warnings</button>
+            </div>
+            <div class="panel-actions" data-tab="terminal">
+              <button id="terminal-restart" class="panel-button" title="Restart the Shell">Restart</button>
+            </div>
+            <button id="panel-close" class="panel-button" title="Hide (⇧⌘Y)">✕</button>
+          </header>
+          <div id="console" class="panel-body" data-tab="console" tabindex="0"></div>
+          <div id="terminal" class="panel-body" data-tab="terminal"></div>
+        </section>
         <footer id="statusbar">
+          <button id="toggle-panel" class="status-item" title="Show Console (⇧⌘Y)"></button>
+          <span class="status-spacer"></span>
           <button id="status-checker" class="status-item" hidden></button>
           <span id="status-large" title="Large file: syntax highlighting, folding, wrapping and match highlighting are off" hidden>Large File</span>
           <span id="status-pos"></span>
