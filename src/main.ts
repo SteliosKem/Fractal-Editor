@@ -10,19 +10,24 @@ import {
   pickFileToOpen,
   pickFolder,
   readFile,
+  setWorkspace,
   takePendingOpens,
   type DiskChange,
+  type WorkspaceChange,
 } from "./fs";
 import { discardRecovered, listRecovered, startSnapshots } from "./recovery";
 import {
   addRecent,
   clearRecent,
   loadSession,
+  recentFiles,
   removeRecent,
   saveSession,
   syncRecentMenu,
 } from "./session";
 import { FileTree } from "./ui/tree";
+import { FindNavigator, type MatchLocation } from "./ui/find";
+import { QuickOpen, type QuickOpenItem } from "./ui/quickopen";
 import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
 
@@ -66,6 +71,12 @@ const tree = new FileTree($("navigator"), {
   openFile: (path) => void guard(() => openPath(path)),
   openFolder: () => void guard(openFolderDialog),
 });
+const find = new FindNavigator($("find-navigator"), (location) => void guard(() => openMatch(location)));
+const quickOpen = new QuickOpen(
+  $("quick-open"),
+  (path) => void guard(() => openPath(path)),
+  quickOpenSuggestions,
+);
 
 let lastTitle = "";
 /** Set once startup has restored tabs, so the half-restored state isn't saved. */
@@ -177,7 +188,9 @@ async function openFileDialog() {
 }
 
 async function openWorkspace(path: string | null) {
+  await setWorkspace(path);
   await tree.setRoot(path);
+  find.clear();
   if (path) localStorage.setItem("workspace", path);
   else localStorage.removeItem("workspace");
   lastCrumbs = "";
@@ -187,6 +200,26 @@ async function openWorkspace(path: string | null) {
 async function openFolderDialog() {
   const path = await pickFolder();
   if (path) await openWorkspace(path);
+}
+
+/** Open a Find in Workspace result and select the match. */
+async function openMatch({ path, line, col, colEnd }: MatchLocation) {
+  await openPath(path);
+  const buffer = editor.find(path);
+  if (!buffer || editor.active !== buffer) return;
+  const doc = buffer.state.doc;
+  const l = doc.line(Math.min(line, doc.lines));
+  editor.select(Math.min(l.from + col, l.to), Math.min(l.from + colEnd, l.to));
+}
+
+/** Open Quickly with an empty query: recent files, shown relative to the workspace. */
+function quickOpenSuggestions(): QuickOpenItem[] {
+  const root = tree.rootPath;
+  return recentFiles().map((path) => ({
+    path,
+    relative: root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path,
+    indices: [],
+  }));
 }
 
 /** Drain paths the OS asked us to open. Folders become the workspace. */
@@ -227,6 +260,34 @@ async function onDiskChange({ path, kind }: DiskChange) {
 // ---------- Sidebar ----------
 
 ui.toggleSidebar.innerHTML = icons.sidebar;
+document.querySelector(".qo-icon")!.innerHTML = icons.search;
+
+type Pane = "project" | "find";
+const navTabs = [...document.querySelectorAll<HTMLButtonElement>(".nav-tab")];
+navTabs[0].append(icon("folderOutline"));
+navTabs[1].append(icon("search"));
+
+function showPane(pane: Pane) {
+  for (const el of document.querySelectorAll<HTMLElement>(".nav-pane")) el.hidden = el.dataset.pane !== pane;
+  for (const tab of navTabs) tab.classList.toggle("active", tab.dataset.pane === pane);
+  localStorage.setItem("navigatorPane", pane);
+}
+
+/** Show a navigator pane, opening the sidebar if needed, and focus it. */
+function focusPane(pane: Pane) {
+  ui.app.classList.remove("sidebar-hidden");
+  localStorage.setItem("sidebarHidden", "false");
+  showPane(pane);
+  if (pane === "project") tree.focus();
+  else {
+    // Pre-fill with the editor's selection if it's a short single line.
+    const state = editor.active?.state;
+    const sel = state?.sliceDoc(state.selection.main.from, state.selection.main.to) ?? "";
+    find.focus(sel && !sel.includes("\n") && sel.length < 200 ? sel : undefined);
+  }
+}
+
+for (const tab of navTabs) tab.addEventListener("click", () => showPane(tab.dataset.pane as Pane));
 
 function toggleSidebar() {
   const hidden = ui.app.classList.toggle("sidebar-hidden");
@@ -277,6 +338,10 @@ const menuActions: Record<string, () => unknown> = {
   "find-previous": () => editor.run(findPrevious),
   "goto-line": () => editor.run(gotoLine),
   "toggle-sidebar": toggleSidebar,
+  "show-project-navigator": () => focusPane("project"),
+  "show-find-navigator": () => focusPane("find"),
+  "find-in-workspace": () => focusPane("find"),
+  "open-quickly": () => quickOpen.show(),
   "next-tab": () => editor.cycle(1),
   "previous-tab": () => editor.cycle(-1),
 };
@@ -288,6 +353,22 @@ void listen<string>("menu", (e) => {
 });
 void listen("open-requested", () => void guard(handleOpenRequests));
 void listen<DiskChange>("file-changed-on-disk", (e) => void guard(() => onDiskChange(e.payload)));
+void listen<WorkspaceChange>("workspace-changed", (e) => {
+  void tree.refresh(e.payload.all ? "all" : e.payload.dirs);
+});
+
+// ⌘P also opens Open Quickly (the menu item owns ⇧⌘O, as in Xcode).
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
+      e.preventDefault();
+      if (quickOpen.visible) quickOpen.hide();
+      else quickOpen.show();
+    }
+  },
+  { capture: true },
+);
 
 ui.statusLineEnding.addEventListener("click", () => editor.active?.toggleLineEnding());
 
@@ -354,6 +435,7 @@ async function restoreSession() {
 
 async function start() {
   ui.app.classList.toggle("sidebar-hidden", localStorage.getItem("sidebarHidden") === "true");
+  showPane(localStorage.getItem("navigatorPane") === "find" ? "find" : "project");
   setSidebarWidth(Number(localStorage.getItem("sidebarWidth")) || 260);
   syncRecentMenu();
   refresh();

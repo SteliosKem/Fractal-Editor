@@ -11,7 +11,23 @@
     <div id="app">
       <aside id="sidebar">
         <div class="sidebar-top" data-tauri-drag-region></div>
-        <nav id="navigator" tabindex="0" aria-label="Files"></nav>
+        <div id="navigator-bar" role="tablist">
+          <button class="nav-tab" data-pane="project" title="Project Navigator (⌘1)"></button>
+          <button class="nav-tab" data-pane="find" title="Find Navigator (⌘3)"></button>
+        </div>
+        <nav id="navigator" class="nav-pane" data-pane="project" tabindex="0" aria-label="Files"></nav>
+        <section id="find-navigator" class="nav-pane" data-pane="find" hidden>
+          <div class="find-field">
+            <input id="find-input" type="text" placeholder="Find in Workspace" spellcheck="false" autocomplete="off" />
+          </div>
+          <div class="find-options">
+            <button class="find-toggle" data-option="case_sensitive" title="Match Case">Aa</button>
+            <button class="find-toggle" data-option="whole_word" title="Whole Words">ab</button>
+            <button class="find-toggle" data-option="regex" title="Regular Expression">.*</button>
+            <span id="find-summary"></span>
+          </div>
+          <div id="find-results"></div>
+        </section>
         <div id="sidebar-resizer"></div>
       </aside>
 
@@ -40,6 +56,16 @@
           <button id="status-line-ending" class="status-item" title="Toggle line endings (LF / CRLF)"></button>
         </footer>
       </main>
+    </div>
+
+    <div id="quick-open" hidden>
+      <div class="qo-panel">
+        <div class="qo-field">
+          <span class="qo-icon"></span>
+          <input id="quick-open-input" type="text" placeholder="Open Quickly" spellcheck="false" autocomplete="off" />
+        </div>
+        <div id="quick-open-results" hidden></div>
+      </div>
     </div>
   </body>
 </html>

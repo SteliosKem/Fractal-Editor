@@ -84,6 +84,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Find Previous",
             "CmdOrCtrl+Shift+G",
         )?)
+        .item(&item(
+            app,
+            "find-in-workspace",
+            "Find in Workspace…",
+            "CmdOrCtrl+Shift+F",
+        )?)
         .separator()
         .item(&item(app, "goto-line", "Go to Line…", "CmdOrCtrl+L")?);
 

@@ -26,6 +26,8 @@ src/                 frontend (TypeScript, Vite)
   session.ts         open tabs + recent files persistence
   recovery.ts        crash-recovery snapshots
   ui/tabs.ts         tab bar
+  ui/find.ts         Find navigator (workspace search)
+  ui/quickopen.ts    Open Quickly panel
   editor/setup.ts    the CodeMirror extension set
   editor/theme.ts    Xcode-style editor theme and syntax colors
   ui/tree.ts         navigator file tree
@@ -35,6 +37,8 @@ src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
   src/open.rs        queue of paths the OS asked us to open
+  src/workspace.rs   open folder: gitignore-aware listing, watcher, file index
+  src/search.rs      Open Quickly fuzzy matching, Find in Workspace
   tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```
@@ -49,10 +53,13 @@ src-tauri/           backend (Rust)
 | Next / Previous Tab | Cmd/Ctrl+Shift+] / [ |
 | Open    | Cmd/Ctrl+O        |
 | Open Folder | Cmd/Ctrl+Alt+O |
+| Open Quickly | Cmd/Ctrl+Shift+O or Cmd/Ctrl+P |
 | Save    | Cmd/Ctrl+S        |
 | Save As | Cmd/Ctrl+Shift+S  |
 | Find    | Cmd/Ctrl+F        |
+| Find in Workspace | Cmd/Ctrl+Shift+F |
 | Go to Line | Cmd/Ctrl+L     |
 | Toggle Navigator | Cmd/Ctrl+0 |
+| Project / Find Navigator | Cmd/Ctrl+1 / Cmd/Ctrl+3 |
 
 See [PLAN.md](PLAN.md) for the roadmap.

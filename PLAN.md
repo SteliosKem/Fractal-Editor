@@ -52,14 +52,21 @@ services) in Rust, and keep the webview thin.
 - Later: Xcode "preview" tabs (single-click opens a temporary tab), split
   editors, tab context menu (Close Others, Reveal in Navigator).
 
-## Step 4 — Workspace
-- ✅ Open a folder; lazy file tree fed by Rust `list_dir`.
-- Respect `.gitignore` (`ignore` crate); refresh via a file watcher; keyboard
-  navigation in the tree; remember expanded folders.
-- Windows/Linux chrome: Mica on Windows, custom window controls if decorations
-  are turned off.
-- Quick open (Cmd+P) with fuzzy match, file search done in Rust.
-- Project-wide find (Rust `grep`-style search, streamed results).
+## Step 4 — Workspace ✅
+- Project navigator: lazy tree from Rust `list_dir`; `.gitignore`d entries
+  (nested files and `!` rules included) shown dimmed; live refresh from a
+  recursive workspace watcher; ↑/↓/←/→/⏎ keyboard navigation; expanded
+  folders remembered per workspace.
+- Open Quickly (⇧⌘O or ⌘P): Rust keeps a cached gitignore-aware file index and
+  fuzzy-matches with `nucleo-matcher`; empty query shows recent files.
+- Find navigator (⇧⌘F / ⌘3): Rust search streamed in batches, cancelled by the
+  next search; match case / whole word / regex; results grouped per file;
+  click selects the match. Capped at 5,000 matching lines, files > 4 MB skipped.
+- Not done: Windows/Linux chrome (Mica, custom window controls) — needs those
+  platforms to test; moved to Step 9.
+- Later: replace in workspace; keyboard navigation in find results; reveal
+  the active file in the navigator; on Linux the recursive watcher also
+  watches ignored folders (inotify cost on very large trees).
 
 ## Step 5 — Editor polish
 - Settings file (JSON/TOML in app config dir): font, size, tab width, theme.
@@ -87,6 +94,8 @@ services) in Rust, and keep the webview thin.
 - Optional: integrated formatter on save.
 
 ## Step 9 — Ship
+- Windows/Linux window chrome: Mica on Windows, custom window controls if
+  decorations are turned off.
 - App icon and branding, file associations for the language's extension.
 - CI builds for macOS / Windows / Linux, code signing, auto-update
   (`tauri-plugin-updater`).

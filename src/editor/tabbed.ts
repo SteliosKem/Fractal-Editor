@@ -137,6 +137,16 @@ export class TabbedEditor implements BufferHost {
     return choice === "Discard Changes" || choice === "No";
   }
 
+  /** Select `from`–`to` in the visible buffer and scroll it to the middle. */
+  select(from: number, to: number) {
+    if (!this.active) return;
+    this.view.dispatch({
+      selection: { anchor: from, head: to },
+      effects: EditorView.scrollIntoView(from, { y: "center" }),
+    });
+    this.view.focus();
+  }
+
   /** Run a CodeMirror command on the visible buffer (used by menu items). */
   run(command: Command) {
     if (!this.active) return;

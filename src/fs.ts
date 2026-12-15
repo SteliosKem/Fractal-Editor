@@ -5,6 +5,14 @@ export interface DirEntry {
   name: string;
   path: string;
   is_dir: boolean;
+  /** Matched by a .gitignore: shown dimmed, left out of search. */
+  ignored: boolean;
+}
+
+/** Directories whose listing changed (`all`: refresh everything). */
+export interface WorkspaceChange {
+  dirs: string[];
+  all: boolean;
 }
 
 export interface OpenRequest {
@@ -45,6 +53,9 @@ export const writeFile = (path: string, contents: string, encoding: Encoding, li
 export const watchFiles = (paths: string[]) => invoke<void>("watch_files", { paths });
 
 export const listDir = (path: string) => invoke<DirEntry[]>("list_dir", { path });
+
+/** Tell Rust which folder is open (for .gitignore, watching, indexing). */
+export const setWorkspace = (root: string | null) => invoke<void>("set_workspace", { root });
 
 /** Paths the OS asked us to open (CLI args, Finder "Open With…"). */
 export const takePendingOpens = () => invoke<OpenRequest[]>("take_pending_opens");

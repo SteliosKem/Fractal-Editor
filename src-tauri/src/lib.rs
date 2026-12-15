@@ -2,8 +2,10 @@ mod commands;
 mod menu;
 mod open;
 mod recovery;
+mod search;
 mod text;
 mod watch;
+mod workspace;
 
 use tauri::Manager;
 
@@ -13,6 +15,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(open::PendingOpens::default())
+        .manage(workspace::Workspace::default())
         .menu(menu::build)
         .on_menu_event(menu::forward)
         .setup(|app| {
@@ -27,7 +30,11 @@ pub fn run() {
             commands::fs::read_file,
             commands::fs::write_file,
             commands::fs::watch_files,
-            commands::fs::list_dir,
+            workspace::set_workspace,
+            workspace::list_dir,
+            search::quick_open,
+            search::search_workspace,
+            search::cancel_search,
             open::take_pending_opens,
             menu::set_recent_files,
             recovery::write_snapshot,
