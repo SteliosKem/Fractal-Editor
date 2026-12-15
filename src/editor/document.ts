@@ -3,6 +3,7 @@ import { EditorView, type Command } from "@codemirror/view";
 import { message } from "@tauri-apps/plugin-dialog";
 import { coreExtensions } from "./setup";
 import { languageFor } from "../language";
+import type { Snapshot } from "../recovery";
 import {
   pickFileToSave,
   watchFile,
@@ -24,6 +25,8 @@ const defaultLineEnding: LineEnding = navigator.userAgent.includes("Windows") ? 
  */
 export class DocumentEditor {
   readonly view: EditorView;
+  /** Identifies the loaded buffer (e.g. for crash-recovery snapshots); new on every load. */
+  id: string = crypto.randomUUID();
   path: string | null = null;
   encoding: Encoding = "utf8";
   lineEnding: LineEnding = defaultLineEnding;
@@ -66,6 +69,7 @@ export class DocumentEditor {
 
   /** Show `file` (or an empty buffer for `null`) as a freshly opened document. */
   load(path: string | null, file: LoadedFile | null) {
+    this.id = crypto.randomUUID();
     this.path = path;
     this.encoding = file?.encoding ?? "utf8";
     this.lineEnding = this.savedLineEnding = file?.line_ending ?? defaultLineEnding;
@@ -107,6 +111,24 @@ export class DocumentEditor {
     this.saved = this.view.state.doc;
     this.missingOnDisk = false;
     this.note = "Reloaded";
+    this.onUpdate();
+  }
+
+  /**
+   * Restore unsaved text from a crash-recovery snapshot on top of the file's
+   * current version on disk (`disk`, or `null` if it's untitled or gone).
+   * The restore is a normal edit, so undo goes back to the disk version.
+   */
+  restore(snapshot: Snapshot, disk: LoadedFile | null) {
+    this.load(snapshot.path, disk);
+    this.missingOnDisk = snapshot.path !== null && disk === null;
+    this.encoding = snapshot.encoding;
+    this.lineEnding = snapshot.line_ending;
+    const doc = this.view.state.doc;
+    if (doc.toString() !== snapshot.text) {
+      this.view.dispatch({ changes: { from: 0, to: doc.length, insert: snapshot.text } });
+    }
+    this.note = "Restored";
     this.onUpdate();
   }
 

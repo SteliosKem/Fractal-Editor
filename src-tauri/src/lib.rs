@@ -1,6 +1,7 @@
 mod commands;
 mod menu;
 mod open;
+mod recovery;
 mod text;
 mod watch;
 
@@ -16,6 +17,7 @@ pub fn run() {
         .on_menu_event(menu::forward)
         .setup(|app| {
             app.manage(watch::FileWatcher::new(app.handle().clone())?);
+            app.manage(recovery::Recovery::new(app.path().app_data_dir()?.join("recovery"))?);
             open::queue(app.handle(), open::paths_from_args());
             Ok(())
         })
@@ -25,15 +27,21 @@ pub fn run() {
             commands::fs::watch_file,
             commands::fs::list_dir,
             open::take_pending_opens,
+            recovery::write_snapshot,
+            recovery::delete_snapshot,
+            recovery::list_recovered,
+            recovery::discard_recovered,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|_handle, event| match event {
+    app.run(|handle, event| match event {
+        // Clean exit: unsaved changes were saved or deliberately discarded.
+        tauri::RunEvent::Exit => handle.state::<recovery::Recovery>().cleanup(),
         // Finder "Open With…", drag onto the Dock icon, file associations.
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Opened { urls } => {
-            open::queue(_handle, urls.into_iter().filter_map(|u| u.to_file_path().ok()));
+            open::queue(handle, urls.into_iter().filter_map(|u| u.to_file_path().ok()));
         }
         _ => {}
     });

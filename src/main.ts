@@ -12,6 +12,7 @@ import {
   takePendingOpens,
   type DiskChange,
 } from "./fs";
+import { discardRecovered, listRecovered, startSnapshots } from "./recovery";
 import { FileTree } from "./ui/tree";
 import { icon, icons } from "./ui/icons";
 
@@ -243,6 +244,31 @@ void appWindow.onCloseRequested(async (event) => {
   }
 });
 
+// ---------- Crash recovery ----------
+
+/** Offer to restore unsaved changes left by a run that didn't exit cleanly. */
+async function offerRecovery() {
+  const recovered = await listRecovered();
+  if (recovered.length === 0) return;
+
+  // One buffer for now: offer the newest. Older ones stay on disk and are
+  // offered again next launch (until tabs can restore them all).
+  const { source, snapshot } = recovered[0];
+  const name = baseName(snapshot.path);
+  const choice = await message(
+    `Fractal Editor quit unexpectedly while "${name}" had unsaved changes.\n\nDo you want to restore them?`,
+    { title: "Restore Unsaved Changes", kind: "warning", buttons: { ok: "Restore", cancel: "Don't Restore" } },
+  );
+
+  if (choice === "Restore" || choice === "Ok") {
+    const disk = snapshot.path ? await readFile(snapshot.path).catch(() => null) : null;
+    editor.restore(snapshot, disk);
+    await discardRecovered(source);
+  } else {
+    await discardRecovered(null);
+  }
+}
+
 // ---------- Startup ----------
 
 async function start() {
@@ -250,12 +276,15 @@ async function start() {
   setSidebarWidth(Number(localStorage.getItem("sidebarWidth")) || 260);
   refresh();
 
-  const opened = await handleOpenRequests().catch(() => false);
   const saved = localStorage.getItem("workspace");
-  if (!opened && saved) {
+  if (saved) {
     // The folder may have moved or been deleted since last launch.
     await openWorkspace(saved).catch(() => openWorkspace(null));
   }
+  await guard(offerRecovery);
+  // Files/folders passed by the OS win over the restored workspace.
+  await handleOpenRequests();
+  startSnapshots(editor);
   editor.view.focus();
 }
 

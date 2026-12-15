@@ -32,12 +32,18 @@ services) in Rust, and keep the webview thin.
 - Encodings: UTF-8, UTF-8 BOM, UTF-16 LE/BE (BOM), Latin-1 fallback; binary
   files refused. Line endings LF/CRLF/CR detected, normalized for editing,
   restored on save; toggle LF/CRLF from the status bar.
+- Crash recovery: unsaved buffers snapshotted every 5 s into a per-run,
+  OS-locked session folder (`<app data>/recovery/`), deleted on clean exit.
+  On launch, snapshots from dead sessions are offered for restore (applied as
+  an undoable edit over the disk version).
 - Later: pick an encoding explicitly ("Reopen with Encoding…"); BOM-less UTF-16.
 
 ## Step 3 — Multiple buffers
 - Tab bar; one `EditorState` per tab, swapped into a single `EditorView`
   (cheap, preserves undo history per tab).
 - Recent files list; restore open tabs on launch.
+- Crash recovery restores every recovered buffer into its own tab (today only
+  the newest is offered; older ones wait for the next launch).
 
 ## Step 4 — Workspace
 - ✅ Open a folder; lazy file tree fed by Rust `list_dir`.
