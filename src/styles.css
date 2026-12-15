@@ -197,7 +197,7 @@ html.mac, html.mac body { background: transparent; }
 .tree-row.ignored { opacity: 0.45; }
 
 /* Inline name field for New File / New Folder */
-.tree-row.creating { background: none; }
+.tree-row.editing, .tree-row.editing:hover { background: none; }
 .tree-input {
   flex: 1;
   min-width: 0;

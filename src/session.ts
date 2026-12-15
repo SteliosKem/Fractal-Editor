@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { baseName } from "./editor/buffer";
+import { isWithin } from "./paths";
 
 const SESSION_KEY = "session";
 const RECENT_KEY = "recentFiles";
@@ -51,6 +52,16 @@ export function addRecent(path: string) {
 
 export function removeRecent(path: string) {
   setRecent(recentFiles().filter((p) => p !== path));
+}
+
+/** A file or folder was renamed: keep recent entries pointing at it. */
+export function moveRecent(from: string, to: string) {
+  setRecent(recentFiles().map((p) => (isWithin(p, from) ? to + p.slice(from.length) : p)));
+}
+
+/** A file or folder was deleted: forget recent entries inside it. */
+export function forgetRecent(path: string) {
+  setRecent(recentFiles().filter((p) => !isWithin(p, path)));
 }
 
 export function clearRecent() {

@@ -6,6 +6,7 @@ import { defaultSettings, type Settings } from "../settings";
 import { languageFor } from "../language";
 import { watchFiles, type LoadedFile } from "../fs";
 import { Buffer, type BufferHost } from "./buffer";
+import { isWithin } from "../paths";
 
 interface TabbedEditorEvents {
   /** Anything visible changed: tabs, active buffer, contents, cursor. */
@@ -164,6 +165,29 @@ export class TabbedEditor implements BufferHost {
       effects: EditorView.scrollIntoView(from, { y: "center" }),
     });
     this.view.focus();
+  }
+
+  /** A file or folder was renamed: tabs inside it follow the new path. */
+  pathMoved(from: string, to: string) {
+    for (const buffer of this.buffers) {
+      if (buffer.path && isWithin(buffer.path, from)) buffer.moveTo(to + buffer.path.slice(from.length));
+    }
+    this.syncWatched();
+    this.events.changed();
+  }
+
+  /**
+   * A file or folder was deleted: close tabs inside it that have nothing
+   * unsaved; keep the rest open, marked as deleted, so nothing is lost.
+   */
+  pathDeleted(path: string) {
+    for (const buffer of [...this.buffers]) {
+      if (!buffer.path || !isWithin(buffer.path, path)) continue;
+      if (buffer.hasEdits) buffer.setMissingOnDisk(true);
+      else this.remove(buffer);
+    }
+    this.syncWatched();
+    this.events.changed();
   }
 
   /** Run a CodeMirror command on the visible buffer (used by menu items). */

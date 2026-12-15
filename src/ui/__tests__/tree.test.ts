@@ -25,7 +25,17 @@ let el: HTMLElement;
 let openFile: ReturnType<typeof vi.fn<(path: string) => void>>;
 let create: ReturnType<typeof vi.fn<(kind: string, dir: string, name: string) => Promise<string>>>;
 let reportError: ReturnType<typeof vi.fn<(message: string) => void>>;
-const callbacks = () => ({ openFile, openFolder: vi.fn(), create, error: reportError });
+let rename: ReturnType<typeof vi.fn<(path: string, name: string) => Promise<string>>>;
+let remove: ReturnType<typeof vi.fn<(entry: DirEntry) => Promise<boolean>>>;
+const callbacks = () => ({
+  openFile,
+  openFolder: vi.fn(),
+  create,
+  rename,
+  remove,
+  contextMenu: vi.fn(),
+  error: reportError,
+});
 let tree: InstanceType<typeof FileTree>;
 
 const rows = () => [...el.querySelectorAll<HTMLElement>(".tree-row")].map((r) => r.dataset.path);
@@ -52,6 +62,24 @@ beforeEach(async () => {
     fsTree[dir] = [...fsTree[dir], kind === "folder" ? { ...fileEntry(path), is_dir: true } : fileEntry(path)];
     if (kind === "folder") fsTree[path] = [];
     return path;
+  });
+  // Fake rename / delete on the fake file system.
+  rename = vi.fn(async (path: string, name: string) => {
+    const dir = path.slice(0, path.lastIndexOf("/"));
+    const to = `${dir}/${name}`;
+    fsTree[dir] = fsTree[dir].map((e) => (e.path === path ? { ...e, name, path: to } : e));
+    for (const key of Object.keys(fsTree)) {
+      if (key === path || key.startsWith(path + "/")) {
+        fsTree[to + key.slice(path.length)] = fsTree[key].map((e) => ({ ...e, path: to + e.path.slice(path.length) }));
+        delete fsTree[key];
+      }
+    }
+    return to;
+  });
+  remove = vi.fn(async (entry: DirEntry) => {
+    const dir = entry.path.slice(0, entry.path.lastIndexOf("/"));
+    fsTree[dir] = fsTree[dir].filter((e) => e.path !== entry.path);
+    return true;
   });
   tree = new FileTree(el, callbacks());
   await tree.setRoot("/p");
@@ -186,6 +214,81 @@ describe("FileTree", () => {
       await tree.refresh("all");
       expect(document.activeElement).toBe(input());
       expect(input().value).toBe("partial");
+    });
+  });
+
+  describe("rename and delete", () => {
+    const input = () => el.querySelector<HTMLInputElement>(".tree-input")!;
+    const press = async (target: HTMLElement, key: string, init: KeyboardEventInit = {}) => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+      await new Promise((r) => setTimeout(r, 0));
+    };
+
+    it("F2 renames in place, selecting the name without its extension", async () => {
+      tree.setActive("/p/README.md");
+      await press(el, "F2");
+      expect(input().value).toBe("README.md");
+      expect([input().selectionStart, input().selectionEnd]).toEqual([0, 6]);
+      input().value = "NOTES.md";
+      await press(input(), "Enter");
+      expect(rename).toHaveBeenCalledWith("/p/README.md", "NOTES.md");
+      expect(rows()).toContain("/p/NOTES.md");
+      expect(selected()).toBe("/p/NOTES.md");
+    });
+
+    it("renaming a folder keeps it (and its children) expanded", async () => {
+      tree.setActive("/p/src");
+      await key("ArrowRight");
+      tree.startRename("/p/src");
+      input().value = "lib";
+      await press(input(), "Enter");
+      expect(rows()).toContain("/p/lib/main.ts");
+      expect(JSON.parse(localStorage.getItem("expanded:/p")!)).toEqual(["/p/lib"]);
+    });
+
+    it("an unchanged name or Escape does nothing", async () => {
+      tree.startRename("/p/README.md");
+      await press(input(), "Enter");
+      tree.startRename("/p/README.md");
+      input().value = "other.md";
+      await press(input(), "Escape");
+      expect(rename).not.toHaveBeenCalled();
+      expect(rows()).toContain("/p/README.md");
+    });
+
+    it("won't rename onto a sibling", async () => {
+      fsTree["/p"].push(file("/p/OTHER.md"));
+      await tree.refresh(["/p"]);
+      tree.startRename("/p/README.md");
+      input().value = "OTHER.md";
+      input().dispatchEvent(new Event("input"));
+      await press(input(), "Enter");
+      expect(rename).not.toHaveBeenCalled();
+      expect(el.querySelector(".tree-error")?.textContent).toContain("already exists");
+    });
+
+    it("the workspace root can't be renamed or deleted", async () => {
+      tree.startRename("/p");
+      expect(el.querySelector(".tree-input")).toBeNull();
+      await tree.deletePath("/p");
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it("⌘⌫ deletes the selection and selects its neighbour", async () => {
+      tree.setActive("/p/target");
+      await press(el, "Backspace", { metaKey: true });
+      expect(remove).toHaveBeenCalledWith(expect.objectContaining({ path: "/p/target" }));
+      expect(rows()).not.toContain("/p/target");
+      expect(selected()).toBe("/p/README.md");
+    });
+
+    it("plain Backspace doesn't delete; a cancelled delete keeps the row", async () => {
+      tree.setActive("/p/README.md");
+      await press(el, "Backspace");
+      expect(remove).not.toHaveBeenCalled();
+      remove.mockResolvedValueOnce(false);
+      await press(el, "Delete");
+      expect(rows()).toContain("/p/README.md");
     });
   });
 });

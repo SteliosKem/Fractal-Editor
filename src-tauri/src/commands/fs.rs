@@ -131,6 +131,68 @@ pub async fn create_folder(dir: PathBuf, name: String) -> Result<PathBuf, String
     create_entry(&dir, &name, true)
 }
 
+fn rename_entry(path: &std::path::Path, name: &str) -> Result<PathBuf, String> {
+    if let Some(problem) = invalid_name(name) {
+        return Err(problem.into());
+    }
+    let (Some(dir), Some(old_name)) = (path.parent(), path.file_name()) else {
+        return Err(format!("Can't rename {}.", path.display()));
+    };
+    let target = dir.join(name);
+    if target == path {
+        return Ok(target);
+    }
+    // On case-insensitive file systems "a.txt" → "A.txt" finds itself; allow that.
+    let case_only = old_name.to_string_lossy().to_lowercase() == name.to_lowercase();
+    if !case_only && target.symlink_metadata().is_ok() {
+        return Err(format!("“{name}” already exists."));
+    }
+    std::fs::rename(path, &target)
+        .map(|_| target)
+        .map_err(|e| format!("Couldn't rename to “{name}”: {e}"))
+}
+
+/// Rename a file or folder in place; resolves to its new path.
+#[tauri::command]
+pub async fn rename_path(path: PathBuf, name: String) -> Result<PathBuf, String> {
+    rename_entry(&path, &name)
+}
+
+/// Move a file or folder to the Trash / Recycle Bin.
+#[tauri::command]
+pub async fn trash_path(path: PathBuf) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut trash = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        // The default asks Finder via AppleScript, which prompts for automation access.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    trash
+        .delete(&path)
+        .map_err(|e| format!("Couldn't move {} to the Trash: {e}", path.display()))
+}
+
+/// Show a file or folder in Finder / Explorer / the file manager.
+#[tauri::command]
+pub async fn reveal_path(path: PathBuf) -> Result<(), String> {
+    use std::process::Command;
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg("-R").arg(&path).status();
+    #[cfg(target_os = "windows")]
+    let result = Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let result = Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(&path))
+        .status();
+    result
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't reveal {}: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +240,45 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn renames_files_and_folders() {
+        let dir = temp("rename");
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        let renamed = rename_entry(&dir.join("a.txt"), "b.txt").unwrap();
+        assert_eq!(renamed, dir.join("b.txt"));
+        assert_eq!(std::fs::read_to_string(&renamed).unwrap(), "x");
+        std::fs::create_dir(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/inner.rs"), "y").unwrap();
+        let moved = rename_entry(&dir.join("src"), "lib").unwrap();
+        assert!(moved.join("inner.rs").is_file());
+    }
+
+    #[test]
+    fn rename_never_replaces_another_file() {
+        let dir = temp("rename-clash");
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        assert!(
+            rename_entry(&dir.join("a.txt"), "b.txt")
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b");
+        assert!(rename_entry(&dir.join("a.txt"), "../escape.txt").is_err());
+    }
+
+    #[test]
+    fn rename_can_change_only_the_case() {
+        let dir = temp("rename-case");
+        std::fs::write(dir.join("readme.md"), "r").unwrap();
+        let renamed = rename_entry(&dir.join("readme.md"), "README.md").unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["README.md"]);
+        assert_eq!(renamed, dir.join("README.md"));
     }
 }

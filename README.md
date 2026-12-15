@@ -28,6 +28,7 @@ src/                 frontend (TypeScript, Vite)
   settings.ts        settings client (applied to editor, theme, fonts)
   settings-window.ts the settings window (settings.html)
   theme.ts           theme + font variables, shared by both windows
+  paths.ts           path helpers
   palette.css        Xcode light/dark colors, shared by both windows
   ui/tabs.ts         tab bar
   ui/find.ts         Find navigator (workspace search)
@@ -68,6 +69,8 @@ src-tauri/           backend (Rust)
 | Fold / Unfold | Cmd/Ctrl+Alt+Left / Right |
 | Font Size | Cmd/Ctrl+= / Cmd/Ctrl+- |
 | Settings | Cmd/Ctrl+, |
+| Rename (navigator) | F2 |
+| Move to Trash (navigator) | Cmd/Ctrl+Backspace or Delete |
 | Toggle Navigator | Cmd/Ctrl+0 |
 | Project / Find Navigator | Cmd/Ctrl+1 / Cmd/Ctrl+3 |
 

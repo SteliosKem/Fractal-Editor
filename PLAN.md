@@ -67,8 +67,13 @@ services) in Rust, and keep the webview thin.
   overwrites; new files open in a tab.
 - Not done: Windows/Linux chrome (Mica, custom window controls) — needs those
   platforms to test; moved to Step 9.
-- Later: rename / delete / move in the navigator (context menu);
-  replace in workspace; keyboard navigation in find results; reveal
+- Rename (F2 or right-click; inline, selects the name without extension,
+  case-only renames work, never replaces another file) and Move to Trash
+  (⌘⌫ / Delete or right-click; confirms; unsaved tabs inside stay open marked
+  deleted, clean ones close). Open tabs, expanded folders and recent files
+  follow renames. Native right-click menu: Open, New File/Folder, Reveal in
+  Finder, Rename, Move to Trash.
+- Later: drag and drop to move files; duplicate; replace in workspace; keyboard navigation in find results; reveal
   the active file in the navigator; on Linux the recursive watcher also
   watches ignored folders (inotify cost on very large trees).
 

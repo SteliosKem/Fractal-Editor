@@ -61,6 +61,13 @@ export const listDir = (path: string) => invoke<DirEntry[]>("list_dir", { path }
 export const createFile = (dir: string, name: string) => invoke<string>("create_file", { dir, name });
 export const createFolder = (dir: string, name: string) => invoke<string>("create_folder", { dir, name });
 
+/** Rename in place; resolves to the new path. Never replaces another file. */
+export const renamePath = (path: string, name: string) => invoke<string>("rename_path", { path, name });
+/** Move to the Trash / Recycle Bin. */
+export const trashPath = (path: string) => invoke<void>("trash_path", { path });
+/** Show in Finder / Explorer. */
+export const revealPath = (path: string) => invoke<void>("reveal_path", { path });
+
 /** Tell Rust which folder is open (for .gitignore, watching, indexing). */
 export const setWorkspace = (root: string | null) => invoke<void>("set_workspace", { root });
 

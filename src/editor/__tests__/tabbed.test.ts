@@ -150,4 +150,25 @@ describe("TabbedEditor", () => {
     editor.run(undo);
     expect(a.state.doc.toString()).toBe("disk");
   });
+
+  it("tabs follow a renamed file or folder", () => {
+    const a = editor.open("/p/src/a.ts", file("A"));
+    const other = editor.open("/p/srcx/b.ts", file("B")); // same prefix, different folder
+    editor.pathMoved("/p/src", "/p/lib");
+    expect(a.path).toBe("/p/lib/a.ts");
+    expect(other.path).toBe("/p/srcx/b.ts");
+    expect(invoke).toHaveBeenLastCalledWith("watch_files", { paths: ["/p/lib/a.ts", "/p/srcx/b.ts"] });
+  });
+
+  it("deleting closes clean tabs and keeps unsaved ones, marked deleted", () => {
+    const clean = editor.open("/p/src/clean.ts", file("C"));
+    const edited = editor.open("/p/src/edited.ts", file("E"));
+    type(editor, "!");
+    const outside = editor.open("/p/README.md", file("R"));
+    editor.pathDeleted("/p/src");
+    expect(editor.buffers).toEqual([edited, outside]);
+    expect(edited.missingOnDisk).toBe(true);
+    expect(edited.dirty).toBe(true);
+    expect(editor.buffers).not.toContain(clean);
+  });
 });

@@ -138,6 +138,13 @@ export class Buffer {
     this.host.changed();
   }
 
+  /** The file was renamed or moved (not by saving): follow it. */
+  moveTo(path: string) {
+    this.path = path;
+    this.dispatch({ effects: this.host.language.reconfigure(this.large ? [] : languageFor(path)) });
+    this.host.changed();
+  }
+
   setMissingOnDisk(missing: boolean) {
     this.missingOnDisk = missing;
     this.host.changed();

@@ -23,16 +23,23 @@ import {
   createFile,
   createFolder,
   readFile,
+  renamePath,
+  revealPath,
+  trashPath,
   setWorkspace,
   takePendingOpens,
+  type DirEntry,
   type DiskChange,
   type WorkspaceChange,
 } from "./fs";
+import { Menu } from "@tauri-apps/api/menu";
 import { discardRecovered, listRecovered, startSnapshots } from "./recovery";
 import {
   addRecent,
   clearRecent,
+  forgetRecent,
   loadSession,
+  moveRecent,
   recentFiles,
   removeRecent,
   saveSession,
@@ -41,6 +48,7 @@ import {
 import { defaultSettings, updateSettings, watchSettings, type Settings } from "./settings";
 import { applyAppearance } from "./theme";
 import { FileTree } from "./ui/tree";
+import { isWithin } from "./paths";
 import { FindNavigator, type MatchLocation } from "./ui/find";
 import { QuickOpen, type QuickOpenItem } from "./ui/quickopen";
 import { TabBar } from "./ui/tabs";
@@ -89,6 +97,9 @@ const tree = new FileTree($("navigator"), {
   openFile: (path) => void guard(() => openPath(path)),
   openFolder: () => void guard(openFolderDialog),
   create: (kind, dir, name) => (kind === "file" ? createFile(dir, name) : createFolder(dir, name)),
+  rename: renameEntry,
+  remove: trashEntry,
+  contextMenu: (entry) => void guard(() => showTreeMenu(entry)),
   error: (text) => void message(text, { title: "Fractal Editor", kind: "error" }),
 });
 const find = new FindNavigator($("find-navigator"), (location) => void guard(() => openMatch(location)));
@@ -248,6 +259,62 @@ async function openWorkspace(path: string | null) {
 async function openFolderDialog() {
   const path = await pickFolder();
   if (path) await openWorkspace(path);
+}
+
+// ---------- Navigator: rename, delete, context menu ----------
+
+async function renameEntry(path: string, name: string) {
+  const to = await renamePath(path, name);
+  editor.pathMoved(path, to);
+  moveRecent(path, to);
+  return to;
+}
+
+/** Confirm, then move to the Trash. Unsaved tabs inside stay open (marked deleted). */
+async function trashEntry(entry: DirEntry): Promise<boolean> {
+  const unsaved = editor.buffers.filter((b) => b.path && isWithin(b.path, entry.path) && b.hasEdits);
+  const details = [
+    entry.is_dir ? "The folder and everything in it will be moved to the Trash." : "",
+    unsaved.length
+      ? `${unsaved.length === 1 ? `"${unsaved[0].name}" has` : `${unsaved.length} open files have`} unsaved changes; ${unsaved.length === 1 ? "it stays" : "they stay"} open so you can save ${unsaved.length === 1 ? "it" : "them"} elsewhere.`
+      : "",
+  ].filter(Boolean);
+  const choice = await message(
+    [`Move “${entry.name}” to the Trash?`, ...details].join("\n\n"),
+    { title: "Move to Trash", kind: "warning", buttons: { ok: "Move to Trash", cancel: "Cancel" } },
+  );
+  if (choice !== "Move to Trash" && choice !== "Ok") return false;
+  await trashPath(entry.path);
+  editor.pathDeleted(entry.path);
+  forgetRecent(entry.path);
+  return true;
+}
+
+/** Native right-click menu for a navigator row (`null`: empty space = the root). */
+async function showTreeMenu(entry: DirEntry | null) {
+  const root = tree.rootPath;
+  if (!root) return;
+  const path = entry?.path ?? root;
+  const isDir = entry?.is_dir ?? true;
+  const dir = isDir ? path : path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")));
+  const separator = { item: "Separator" as const };
+
+  const items = [
+    ...(isDir ? [] : [{ text: "Open", action: () => void guard(() => openPath(path)) }, separator]),
+    { text: "New File…", action: () => void guard(() => tree.startCreate("file", dir)) },
+    { text: "New Folder…", action: () => void guard(() => tree.startCreate("folder", dir)) },
+    separator,
+    { text: isMac ? "Reveal in Finder" : "Show in File Manager", action: () => void guard(() => revealPath(path)) },
+    ...(path === root
+      ? []
+      : [
+          separator,
+          { text: "Rename…", action: () => tree.startRename(path) },
+          { text: "Move to Trash", action: () => void guard(() => tree.deletePath(path)) },
+        ]),
+  ];
+  const menu = await Menu.new({ items });
+  await menu.popup();
 }
 
 /** Open a Find in Workspace result and select the match. */
