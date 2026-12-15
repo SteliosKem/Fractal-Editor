@@ -23,13 +23,16 @@ services) in Rust, and keep the webview thin.
 - Basic file tree (lazy `list_dir`), last workspace restored on launch.
 - Note: traffic-light position is tuned for macOS 26 (button center = `y − 2`).
 
-## Step 2 — Safe editing
-- ✅ Prompt before discarding unsaved changes (New, Open, close, quit).
-- Save / Don't Save / Cancel instead of Discard / Cancel.
-- Detect external changes to the open file (Rust `notify` watcher → event) and
-  offer reload.
-- Handle encodings and line endings: detect on read, preserve on write;
-  refuse or warn on binary files.
+## Step 2 — Safe editing ✅
+- Save / Don't Save / Cancel before discarding changes (New, Open, close, quit).
+- External changes: Rust `notify` watcher on the open file's folder, bursts
+  coalesced, content-hash compared so our own saves are ignored. Clean buffers
+  reload in place (cursor kept, undoable); edited buffers ask Revert / Keep My
+  Version; deleted files show "Deleted on Disk" and count as unsaved.
+- Encodings: UTF-8, UTF-8 BOM, UTF-16 LE/BE (BOM), Latin-1 fallback; binary
+  files refused. Line endings LF/CRLF/CR detected, normalized for editing,
+  restored on save; toggle LF/CRLF from the status bar.
+- Later: pick an encoding explicitly ("Reopen with Encoding…"); BOM-less UTF-16.
 
 ## Step 3 — Multiple buffers
 - Tab bar; one `EditorState` per tab, swapped into a single `EditorView`

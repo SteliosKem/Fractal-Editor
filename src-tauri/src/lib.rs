@@ -1,6 +1,10 @@
 mod commands;
 mod menu;
 mod open;
+mod text;
+mod watch;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -11,12 +15,14 @@ pub fn run() {
         .menu(menu::build)
         .on_menu_event(menu::forward)
         .setup(|app| {
+            app.manage(watch::FileWatcher::new(app.handle().clone())?);
             open::queue(app.handle(), open::paths_from_args());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::fs::read_file,
             commands::fs::write_file,
+            commands::fs::watch_file,
             commands::fs::list_dir,
             open::take_pending_opens,
         ])

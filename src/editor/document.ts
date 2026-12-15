@@ -1,23 +1,40 @@
 import { Compartment, EditorState, Text } from "@codemirror/state";
 import { EditorView, type Command } from "@codemirror/view";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { message } from "@tauri-apps/plugin-dialog";
 import { coreExtensions } from "./setup";
 import { languageFor } from "../language";
-import { pickFileToSave, writeFile } from "../fs";
+import {
+  pickFileToSave,
+  watchFile,
+  writeFile,
+  type Encoding,
+  type LineEnding,
+  type LoadedFile,
+} from "../fs";
 
 export const baseName = (path: string | null) =>
   path ? path.split(/[\\/]/).filter(Boolean).pop()! : "Untitled";
 
+const defaultLineEnding: LineEnding = navigator.userAgent.includes("Windows") ? "crlf" : "lf";
+
 /**
- * The single open buffer: an EditorView plus the file it belongs to.
- * When tabs arrive, this becomes one EditorState per tab swapped into the view.
+ * The single open buffer: an EditorView plus the file it belongs to and how
+ * that file is stored on disk. When tabs arrive, this becomes one
+ * EditorState per tab swapped into the view.
  */
 export class DocumentEditor {
   readonly view: EditorView;
   path: string | null = null;
-  /** Set after a save, cleared by the next edit or load (drives "Saved" status). */
-  justSaved = false;
+  encoding: Encoding = "utf8";
+  lineEnding: LineEnding = defaultLineEnding;
+  /** The file was deleted or moved away by another program. */
+  missingOnDisk = false;
+  /** Transient status ("Saved", "Reloaded"); cleared by the next edit. */
+  note: string | null = null;
+
   private saved: Text = Text.empty;
+  private savedLineEnding: LineEnding = defaultLineEnding;
+  private watched: string | null = null;
   private language = new Compartment();
 
   constructor(
@@ -31,8 +48,14 @@ export class DocumentEditor {
     return baseName(this.path);
   }
 
+  /** The buffer differs from what was last read from or written to disk. */
+  get hasEdits() {
+    return !this.view.state.doc.eq(this.saved) || this.lineEnding !== this.savedLineEnding;
+  }
+
+  /** Closing now would lose something. */
   get dirty() {
-    return !this.view.state.doc.eq(this.saved);
+    return this.hasEdits || this.missingOnDisk;
   }
 
   cursor() {
@@ -41,13 +64,60 @@ export class DocumentEditor {
     return { line: line.number, col: head - line.from + 1 };
   }
 
-  load(path: string | null, text: string) {
+  /** Show `file` (or an empty buffer for `null`) as a freshly opened document. */
+  load(path: string | null, file: LoadedFile | null) {
     this.path = path;
-    this.justSaved = false;
-    this.view.setState(this.createState(text, path));
+    this.encoding = file?.encoding ?? "utf8";
+    this.lineEnding = this.savedLineEnding = file?.line_ending ?? defaultLineEnding;
+    this.missingOnDisk = false;
+    this.note = null;
+    this.view.setState(this.createState(file?.text ?? "", path));
     this.saved = this.view.state.doc;
+    this.watch(path);
     this.onUpdate();
     this.view.focus();
+  }
+
+  /**
+   * Replace the contents with a newer version from disk. Only the changed
+   * range is replaced, so the cursor and scroll position stay put, and the
+   * reload is undoable.
+   */
+  reloadFromDisk(file: LoadedFile) {
+    const current = this.view.state.doc.toString();
+    const next = file.text;
+    let start = 0;
+    const max = Math.min(current.length, next.length);
+    while (start < max && current.charCodeAt(start) === next.charCodeAt(start)) start++;
+    let endCurrent = current.length;
+    let endNext = next.length;
+    while (
+      endCurrent > start &&
+      endNext > start &&
+      current.charCodeAt(endCurrent - 1) === next.charCodeAt(endNext - 1)
+    ) {
+      endCurrent--;
+      endNext--;
+    }
+    if (start !== endCurrent || start !== endNext) {
+      this.view.dispatch({ changes: { from: start, to: endCurrent, insert: next.slice(start, endNext) } });
+    }
+    this.encoding = file.encoding;
+    this.lineEnding = this.savedLineEnding = file.line_ending;
+    this.saved = this.view.state.doc;
+    this.missingOnDisk = false;
+    this.note = "Reloaded";
+    this.onUpdate();
+  }
+
+  setMissingOnDisk(missing: boolean) {
+    this.missingOnDisk = missing;
+    this.onUpdate();
+  }
+
+  toggleLineEnding() {
+    this.lineEnding = this.lineEnding === "crlf" ? "lf" : "crlf";
+    this.onUpdate();
   }
 
   /** Save to the current path, or prompt for one. Returns false if cancelled. */
@@ -63,15 +133,18 @@ export class DocumentEditor {
     return true;
   }
 
-  /** Resolve to true if it's OK to throw away the current buffer. */
+  /**
+   * Ask what to do with unsaved changes. Resolves to true if it's OK to
+   * proceed (saved or discarded), false if the user cancelled.
+   */
   async confirmDiscard(): Promise<boolean> {
     if (!this.dirty) return true;
-    return ask(`"${this.name}" has unsaved changes. Discard them?`, {
-      title: "Unsaved Changes",
-      kind: "warning",
-      okLabel: "Discard",
-      cancelLabel: "Cancel",
-    });
+    const choice = await message(
+      `Do you want to save the changes you made to "${this.name}"?\n\nYour changes will be lost if you don't save them.`,
+      { title: "Unsaved Changes", kind: "warning", buttons: { yes: "Save", no: "Don't Save", cancel: "Cancel" } },
+    );
+    if (choice === "Save" || choice === "Yes") return this.save();
+    return choice === "Don't Save" || choice === "No";
   }
 
   /** Run a CodeMirror command against the view (used by menu items). */
@@ -82,12 +155,22 @@ export class DocumentEditor {
 
   private async saveTo(path: string): Promise<boolean> {
     const snapshot = this.view.state.doc;
-    await writeFile(path, snapshot.toString());
+    const lineEnding = this.lineEnding;
+    await writeFile(path, snapshot.toString(), this.encoding, lineEnding);
     this.path = path;
     this.saved = snapshot;
-    this.justSaved = true;
+    this.savedLineEnding = lineEnding;
+    this.missingOnDisk = false;
+    this.note = "Saved";
+    this.watch(path);
     this.onUpdate();
     return true;
+  }
+
+  private watch(path: string | null) {
+    if (path === this.watched) return;
+    this.watched = path;
+    watchFile(path).catch((err) => console.warn("watch failed:", err));
   }
 
   private createState(text: string, path: string | null) {
@@ -97,7 +180,7 @@ export class DocumentEditor {
         coreExtensions(),
         this.language.of(languageFor(path)),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged) this.justSaved = false;
+          if (u.docChanged) this.note = null;
           if (u.docChanged || u.selectionSet) this.onUpdate();
         }),
       ],

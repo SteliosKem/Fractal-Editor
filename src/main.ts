@@ -4,7 +4,14 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { message } from "@tauri-apps/plugin-dialog";
 import { DocumentEditor, baseName } from "./editor/document";
-import { pickFileToOpen, pickFolder, readFile, takePendingOpens } from "./fs";
+import {
+  encodingLabel,
+  pickFileToOpen,
+  pickFolder,
+  readFile,
+  takePendingOpens,
+  type DiskChange,
+} from "./fs";
 import { FileTree } from "./ui/tree";
 import { icon, icons } from "./ui/icons";
 
@@ -21,6 +28,8 @@ const ui = {
   activityStatus: $("activity-status"),
   jumpbar: $("jumpbar"),
   statusPos: $("status-pos"),
+  statusEncoding: $("status-encoding"),
+  statusLineEnding: $("status-line-ending"),
   toggleSidebar: $("toggle-sidebar"),
   resizer: $("sidebar-resizer"),
 };
@@ -45,7 +54,7 @@ const tree = new FileTree($("navigator"), {
 let lastTitle = "";
 
 function refresh() {
-  const { name, dirty, path } = editor;
+  const { name, dirty, path, hasEdits } = editor;
   const workspace = tree.rootPath;
 
   const title = `${name}${dirty ? " — Edited" : ""}`;
@@ -57,7 +66,13 @@ function refresh() {
   ui.projectName.textContent = workspace ? baseName(workspace) : "Fractal Editor";
   ui.projectSubtitle.textContent = path ? name : "No File";
   ui.activityName.textContent = name;
-  ui.activityStatus.textContent = dirty ? "Edited" : editor.justSaved ? "Saved" : "Ready";
+  ui.activityStatus.textContent = editor.missingOnDisk
+    ? "Deleted on Disk"
+    : hasEdits
+      ? "Edited"
+      : (editor.note ?? "Ready");
+  ui.statusEncoding.textContent = encodingLabel[editor.encoding];
+  ui.statusLineEnding.textContent = editor.lineEnding.toUpperCase();
 
   const { line, col } = editor.cursor();
   ui.statusPos.textContent = `Line: ${line}  Col: ${col}`;
@@ -100,7 +115,7 @@ function renderJumpbar(workspace: string | null, path: string | null) {
 // ---------- File actions ----------
 
 async function newFile() {
-  if (await editor.confirmDiscard()) editor.load(null, "");
+  if (await editor.confirmDiscard()) editor.load(null, null);
 }
 
 async function openPath(path: string) {
@@ -135,6 +150,31 @@ async function handleOpenRequests(): Promise<boolean> {
   if (folder) await openWorkspace(folder.path);
   if (file) await openPath(file.path);
   return requests.length > 0;
+}
+
+/** React to another program changing the open file (Xcode-style). */
+let resolvingConflict = false;
+async function onDiskChange({ path, kind }: DiskChange) {
+  if (path !== editor.path) return;
+  if (kind === "deleted") return editor.setMissingOnDisk(true);
+  if (kind === "restored") return editor.setMissingOnDisk(false);
+  if (resolvingConflict) return;
+
+  // No local edits: just pick up the new version.
+  if (!editor.hasEdits) return editor.reloadFromDisk(await readFile(path));
+
+  resolvingConflict = true;
+  try {
+    const choice = await message(
+      `"${editor.name}" has been modified by another application.\n\nDo you want to keep your version or revert to the version on disk?`,
+      { title: "File Changed on Disk", kind: "warning", buttons: { ok: "Revert", cancel: "Keep My Version" } },
+    );
+    if ((choice === "Revert" || choice === "Ok") && path === editor.path) {
+      editor.reloadFromDisk(await readFile(path));
+    }
+  } finally {
+    resolvingConflict = false;
+  }
 }
 
 // ---------- Sidebar ----------
@@ -189,9 +229,18 @@ const menuActions: Record<string, () => unknown> = {
 
 void listen<string>("menu", (e) => void guard(() => menuActions[e.payload]?.()));
 void listen("open-requested", () => void guard(handleOpenRequests));
+void listen<DiskChange>("file-changed-on-disk", (e) => void guard(() => onDiskChange(e.payload)));
+
+ui.statusLineEnding.addEventListener("click", () => editor.toggleLineEnding());
 
 void appWindow.onCloseRequested(async (event) => {
-  if (!(await editor.confirmDiscard())) event.preventDefault();
+  try {
+    if (!(await editor.confirmDiscard())) event.preventDefault();
+  } catch (err) {
+    // e.g. the save failed: keep the window open and say why.
+    event.preventDefault();
+    await message(String(err), { title: "Fractal Editor", kind: "error" });
+  }
 });
 
 // ---------- Startup ----------

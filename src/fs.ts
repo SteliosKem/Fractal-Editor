@@ -12,10 +12,37 @@ export interface OpenRequest {
   is_dir: boolean;
 }
 
-export const readFile = (path: string) => invoke<string>("read_file", { path });
+export type Encoding = "utf8" | "utf8-bom" | "utf16-le" | "utf16-be" | "latin1";
+export type LineEnding = "lf" | "crlf" | "cr";
 
-export const writeFile = (path: string, contents: string) =>
-  invoke<void>("write_file", { path, contents });
+export const encodingLabel: Record<Encoding, string> = {
+  utf8: "UTF-8",
+  "utf8-bom": "UTF-8 with BOM",
+  "utf16-le": "UTF-16 LE",
+  "utf16-be": "UTF-16 BE",
+  latin1: "Latin-1",
+};
+
+export interface LoadedFile {
+  /** Contents with line endings normalized to `\n`. */
+  text: string;
+  encoding: Encoding;
+  line_ending: LineEnding;
+}
+
+/** A change to the open file made by another program. */
+export interface DiskChange {
+  path: string;
+  kind: "modified" | "deleted" | "restored";
+}
+
+export const readFile = (path: string) => invoke<LoadedFile>("read_file", { path });
+
+export const writeFile = (path: string, contents: string, encoding: Encoding, lineEnding: LineEnding) =>
+  invoke<void>("write_file", { path, contents, encoding, lineEnding });
+
+/** Watch `path` for external changes (`null` stops). Changes arrive as `file-changed-on-disk`. */
+export const watchFile = (path: string | null) => invoke<void>("watch_file", { path });
 
 export const listDir = (path: string) => invoke<DirEntry[]>("list_dir", { path });
 
