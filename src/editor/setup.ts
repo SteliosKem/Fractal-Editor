@@ -12,9 +12,9 @@ import {
   crosshairCursor,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { bracketMatching, indentOnInput } from "@codemirror/language";
+import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-import { baseTheme } from "./theme";
+import { baseTheme, xcodeHighlight } from "./theme";
 
 /**
  * The editor's core extension set: a deliberately small subset of
@@ -37,6 +37,7 @@ export function coreExtensions(): Extension[] {
     highlightSelectionMatches(),
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
     baseTheme,
+    syntaxHighlighting(xcodeHighlight),
   ];
 }
 

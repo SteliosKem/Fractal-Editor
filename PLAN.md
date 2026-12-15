@@ -10,15 +10,22 @@ services) in Rust, and keep the webview thin.
 - Dirty marker in window title, status bar with path and cursor position.
 - Minimal capabilities: `core:default`, `core:window:allow-set-title`, `dialog:default`.
 
-## Step 1 — Native shell
-- Native app menu (File / Edit / View) via Tauri `Menu`, emitting events to the
-  frontend instead of only CodeMirror keybindings.
+## Step 1 — Native shell ✅
+- Native app menu (App / File / Edit / View / Window); custom items emit a
+  `menu` event the frontend handles. Quit goes through the unsaved-changes check.
 - Remember window size/position (`tauri-plugin-window-state`).
-- Open a file passed on the command line / via "Open With" (file associations).
+- Open paths from the command line and Finder "Open With…" (`RunEvent::Opened`),
+  queued in Rust until the webview drains them.
+- Xcode-style chrome: macOS overlay titlebar with repositioned traffic lights,
+  translucent `sidebar` vibrancy, custom toolbar with activity pill, jump bar,
+  collapsible/resizable navigator (⌘0), Xcode Default light/dark colors and a
+  `HighlightStyle` ready for the custom language.
+- Basic file tree (lazy `list_dir`), last workspace restored on launch.
+- Note: traffic-light position is tuned for macOS 26 (button center = `y − 2`).
 
 ## Step 2 — Safe editing
-- Prompt before discarding unsaved changes (New, Open, window close via
-  `onCloseRequested`).
+- ✅ Prompt before discarding unsaved changes (New, Open, close, quit).
+- Save / Don't Save / Cancel instead of Discard / Cancel.
 - Detect external changes to the open file (Rust `notify` watcher → event) and
   offer reload.
 - Handle encodings and line endings: detect on read, preserve on write;
@@ -30,8 +37,11 @@ services) in Rust, and keep the webview thin.
 - Recent files list; restore open tabs on launch.
 
 ## Step 4 — Workspace
-- Open a folder; file tree sidebar fed by a Rust `list_dir` command (lazy,
-  respects `.gitignore` via the `ignore` crate).
+- ✅ Open a folder; lazy file tree fed by Rust `list_dir`.
+- Respect `.gitignore` (`ignore` crate); refresh via a file watcher; keyboard
+  navigation in the tree; remember expanded folders.
+- Windows/Linux chrome: Mica on Windows, custom window controls if decorations
+  are turned off.
 - Quick open (Cmd+P) with fuzzy match, file search done in Rust.
 - Project-wide find (Rust `grep`-style search, streamed results).
 

@@ -1,0 +1,20 @@
+/** Inline SVG icons (constant strings, safe for innerHTML). */
+export const icons = {
+  chevron:
+    '<svg viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  folder:
+    '<svg viewBox="0 0 16 16"><path d="M1.5 4.5A1.5 1.5 0 0 1 3 3h3.2l1.5 1.5H13a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 12z" fill="currentColor"/></svg>',
+  file:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round"><path d="M4 1.5h5l3.5 3.5v9a.5.5 0 0 1-.5.5H4a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5z"/><path d="M9 1.5V5h3.5"/></svg>',
+  sidebar:
+    '<svg viewBox="0 0 20 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="1.5" width="17" height="13" rx="2.5"/><path d="M7 1.5v13"/></svg>',
+} as const;
+
+export function icon(name: keyof typeof icons, className = ""): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.className = `icon ${className}`.trim();
+  span.innerHTML = icons[name];
+  span.firstElementChild?.setAttribute("width", "100%");
+  span.firstElementChild?.setAttribute("height", "100%");
+  return span;
+}

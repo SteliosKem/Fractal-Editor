@@ -9,11 +9,30 @@
   </head>
   <body>
     <div id="app">
-      <div id="editor"></div>
-      <footer id="statusbar">
-        <span id="status-file">untitled</span>
-        <span id="status-pos">Ln 1, Col 1</span>
-      </footer>
+      <aside id="sidebar">
+        <div class="sidebar-top" data-tauri-drag-region></div>
+        <nav id="navigator" tabindex="0" aria-label="Files"></nav>
+        <div id="sidebar-resizer"></div>
+      </aside>
+
+      <button id="toggle-sidebar" class="tool-button" title="Toggle Navigator (⌘0)"></button>
+
+      <main id="main">
+        <header id="toolbar" data-tauri-drag-region>
+          <div class="toolbar-title">
+            <div id="project-name">Fractal Editor</div>
+            <div id="project-subtitle"></div>
+          </div>
+          <div id="activity">
+            <span id="activity-name"></span>
+            <span class="activity-divider"></span>
+            <span id="activity-status"></span>
+          </div>
+        </header>
+        <div id="jumpbar"></div>
+        <div id="editor"></div>
+        <footer id="statusbar"><span id="status-pos"></span></footer>
+      </main>
     </div>
   </body>
 </html>

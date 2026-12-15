@@ -17,13 +17,19 @@ Requires Node 20+, pnpm, and a Rust toolchain.
 
 ```
 src/                 frontend (TypeScript, Vite)
-  main.ts            app bootstrap: buffer state, commands, shortcuts
-  fs.ts              typed wrappers for Rust file commands + native dialogs
+  main.ts            app wiring: toolbar, sidebar, menu events, file actions
+  fs.ts              typed wrappers for Rust commands + native dialogs
+  editor/document.ts the open buffer (path, dirty state, save)
   editor/setup.ts    the CodeMirror extension set
-  editor/theme.ts    editor chrome theme
+  editor/theme.ts    Xcode-style editor theme and syntax colors
+  ui/tree.ts         navigator file tree
+  ui/icons.ts        inline SVG icons
   language/          custom-language support goes here
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
+  src/menu.rs        native menu, forwarded to the frontend
+  src/open.rs        queue of paths the OS asked us to open
+  tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```
 
@@ -33,8 +39,11 @@ src-tauri/           backend (Rust)
 | ------- | ----------------- |
 | New     | Cmd/Ctrl+N        |
 | Open    | Cmd/Ctrl+O        |
+| Open Folder | Cmd/Ctrl+Alt+O |
 | Save    | Cmd/Ctrl+S        |
 | Save As | Cmd/Ctrl+Shift+S  |
 | Find    | Cmd/Ctrl+F        |
+| Go to Line | Cmd/Ctrl+L     |
+| Toggle Navigator | Cmd/Ctrl+0 |
 
 See [PLAN.md](PLAN.md) for the roadmap.

@@ -14,15 +14,16 @@
     "windows": [
       {
         "title": "Fractal Editor",
-        "width": 1100,
-        "height": 750,
-        "minWidth": 400,
-        "minHeight": 300
+        "width": 1200,
+        "height": 800,
+        "minWidth": 600,
+        "minHeight": 400
       }
     ],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
-    }
+    },
+    "macOSPrivateApi": true
   },
   "bundle": {
     "active": true,
