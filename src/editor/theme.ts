@@ -38,6 +38,102 @@ export const baseTheme = EditorView.theme({
   },
   ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--separator)" },
   ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--separator)" },
+
+  // Completion popup (Xcode-like)
+  ".cm-tooltip": {
+    color: "var(--label)",
+    backgroundColor: "var(--toolbar-bg)",
+    border: "1px solid var(--separator)",
+    borderRadius: "8px",
+    boxShadow: "0 8px 24px rgba(0, 0, 0, 0.25)",
+    overflow: "hidden",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+    fontFamily: "var(--editor-font)",
+    fontSize: "calc(var(--editor-font-size) - 1px)",
+    maxHeight: "16em",
+    padding: "4px",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
+    padding: "2px 8px",
+    borderRadius: "5px",
+    lineHeight: "1.5",
+  },
+  ".cm-tooltip-autocomplete ul li[aria-selected]": {
+    backgroundColor: "var(--accent)",
+    color: "#fff",
+  },
+  ".cm-completionLabel": { fontWeight: "500" },
+  ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "700" },
+  ".cm-completionDetail": { marginLeft: "1em", fontStyle: "normal", opacity: "0.6" },
+  // Kind as a small colored letter, like Xcode's badges.
+  ".cm-completionLabel::before": {
+    display: "inline-block",
+    width: "1.4em",
+    marginRight: "0.4em",
+    fontSize: "0.8em",
+    fontWeight: "700",
+    textAlign: "center",
+    borderRadius: "3px",
+  },
+  ".cm-completion-kind-function .cm-completionLabel::before": { content: '"f"', color: "var(--syn-function)" },
+  ".cm-completion-kind-class .cm-completionLabel::before": { content: '"C"', color: "var(--syn-type)" },
+  ".cm-completion-kind-variable .cm-completionLabel::before": { content: '"v"', color: "var(--syn-decl)" },
+  ".cm-completion-kind-keyword .cm-completionLabel::before": { content: '"k"', color: "var(--syn-keyword)" },
+  ".cm-completion-kind-type .cm-completionLabel::before": { content: '"T"', color: "var(--syn-type)" },
+  ".cm-completion-kind-constant .cm-completionLabel::before": { content: '"c"', color: "var(--syn-number)" },
+  "li[aria-selected] .cm-completionLabel::before": { color: "#fff !important" },
+
+  // Quick Help (hover)
+  ".cm-tooltip-hover": { maxWidth: "520px" },
+  ".cm-quick-help": { padding: "8px 10px", display: "flex", flexDirection: "column", gap: "4px" },
+  ".cm-quick-help code": { fontFamily: "var(--editor-font)", fontSize: "calc(var(--editor-font-size) - 1px)", whiteSpace: "pre-wrap" },
+  ".cm-quick-help-doc": { fontFamily: "var(--font-ui)", fontSize: "12px", whiteSpace: "pre-wrap" },
+  ".cm-quick-help-where": { fontFamily: "var(--font-ui)", fontSize: "11px", color: "var(--label-2)" },
+
+  // ⌘-hover link for Jump to Definition
+  ".cm-jump-link": { textDecoration: "underline", textUnderlineOffset: "2px", cursor: "pointer", color: "var(--accent)" },
+
+  // Issues: inline banners at the end of the line (Xcode-style)
+  ".cm-issue-banner": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "5px",
+    marginLeft: "2.5em",
+    padding: "0 8px",
+    maxWidth: "60ch",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    verticalAlign: "top",
+    fontFamily: "var(--font-ui)",
+    fontSize: "calc(var(--editor-font-size) - 1.5px)",
+    borderRadius: "4px",
+  },
+  ".cm-issue-error": { color: "var(--editor-fg)", backgroundColor: "color-mix(in srgb, var(--syn-invalid) 22%, transparent)" },
+  ".cm-issue-warning": { color: "var(--editor-fg)", backgroundColor: "color-mix(in srgb, #e0a800 24%, transparent)" },
+  ".cm-issue-icon": { width: "7px", height: "7px", borderRadius: "50%", flex: "none" },
+  ".cm-issue-error .cm-issue-icon": { backgroundColor: "var(--syn-invalid)" },
+  ".cm-issue-warning .cm-issue-icon": { backgroundColor: "#e0a800" },
+  ".cm-lint-marker": { width: "0.9em", height: "0.9em" },
+  // A clear, theme-colored squiggle (the default image squiggle is very thin).
+  ".cm-lintRange-error, .cm-lintRange-warning": {
+    backgroundImage: "none",
+    textDecorationLine: "underline",
+    textDecorationStyle: "wavy",
+    textDecorationThickness: "1.5px",
+    textUnderlineOffset: "3px",
+    textDecorationSkipInk: "none",
+  },
+  ".cm-lintRange-error": { textDecorationColor: "var(--syn-invalid)" },
+  ".cm-lintRange-warning": { textDecorationColor: "#e0a800" },
+  ".cm-issue-list": { margin: "0", padding: "4px 0", listStyle: "none" },
+  ".cm-tooltip-lint": { padding: "4px 0" },
+  ".cm-diagnostic": { fontFamily: "var(--font-ui)", fontSize: "12px", padding: "3px 10px" },
+  ".cm-diagnostic-error": { borderLeft: "3px solid var(--syn-invalid)" },
+  ".cm-diagnostic-warning": { borderLeft: "3px solid #e0a800" },
+  ".cm-panel.cm-panel-lint ul": { fontFamily: "var(--font-ui)", fontSize: "12px" },
+  ".cm-panel.cm-panel-lint ul [aria-selected]": { backgroundColor: "var(--fill-strong)" },
 });
 
 /**

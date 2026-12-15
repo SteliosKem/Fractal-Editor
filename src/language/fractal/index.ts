@@ -1,0 +1,213 @@
+import {
+  LRLanguage,
+  LanguageSupport,
+  continuedIndent,
+  delimitedIndent,
+  foldInside,
+  foldNodeProp,
+  indentNodeProp,
+  syntaxTree,
+} from "@codemirror/language";
+import {
+  completeFromList,
+  ifNotIn,
+  snippetCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+} from "@codemirror/autocomplete";
+import { styleTags, tags as t } from "@lezer/highlight";
+import type { SyntaxNode } from "@lezer/common";
+import { parser } from "./fractal.grammar";
+import { fractalIntelligence } from "./intelligence";
+import { signature, visibleSymbols, type SymbolKind } from "./symbols";
+
+export { jumpToDefinition, syntaxDiagnostics } from "./intelligence";
+
+/** Fractal (.frc): https://github.com/SteliosKem/Fractal */
+export const fractalLanguage = LRLanguage.define({
+  name: "fractal",
+  parser: parser.configure({
+    props: [
+      styleTags({
+        "fn let const class": t.definitionKeyword,
+        "public private": t.modifier,
+        "if else while loop break continue return": t.controlKeyword,
+        "and or": t.operatorKeyword,
+        "DefineOpen DefineClose": t.processingInstruction,
+        // "/..." styles the keyword inside these nodes too.
+        "Decorator/...": t.annotation,
+        "PrimitiveType/...": t.standard(t.typeName),
+        TypeName: t.typeName,
+        ClassName: t.definition(t.typeName),
+        FunctionName: t.definition(t.function(t.variableName)),
+        "VariableDefinitionName ParamName": t.definition(t.variableName),
+        "CallExpression/VariableName": t.function(t.variableName),
+        VariableName: t.variableName,
+        PropertyName: t.propertyName,
+        "This/...": t.self,
+        "Boolean/...": t.bool,
+        "Null/...": t.null,
+        Number: t.number,
+        String: t.string,
+        Character: t.character,
+        LineComment: t.lineComment,
+        BlockComment: t.blockComment,
+        "DerefOp/... AddressOp/...": t.derefOperator,
+        ArithOp: t.arithmeticOperator,
+        LogicOp: t.logicOperator,
+        BitOp: t.bitwiseOperator,
+        CompareOp: t.compareOperator,
+        AssignOp: t.updateOperator,
+        "=>": t.controlOperator,
+        ". ->": t.derefOperator,
+        "( )": t.paren,
+        "[ ]": t.squareBracket,
+        "{ }": t.brace,
+        ", ;": t.separator,
+        ":": t.punctuation,
+      }),
+      indentNodeProp.add({
+        "Block ClassBody": delimitedIndent({ closing: "}" }),
+        "ParamList ArgList ParenthesizedExpression": delimitedIndent({ closing: ")" }),
+        ArrayExpression: delimitedIndent({ closing: "]" }),
+        // A body on the next line (`if x =>⏎ stmt`) is indented; `{` and `else` aren't.
+        "IfStatement WhileStatement LoopStatement FunctionDefinition": continuedIndent({
+          except: /^\s*(\{|else\b)/,
+        }),
+        // Definitions sit at the left margin inside <define> … <!define>.
+        DefineBlock: (cx) => cx.baseIndent,
+      }),
+      foldNodeProp.add({
+        "Block ClassBody ParamList ArgList ArrayExpression": foldInside,
+        BlockComment: (node) => ({ from: node.from + 2, to: node.to - 2 }),
+        DefineBlock: foldDefineBlock,
+      }),
+    ],
+  }),
+  languageData: {
+    commentTokens: { line: "//", block: { open: "/*", close: "*/" } },
+    closeBrackets: { brackets: ["(", "[", "{", '"', "'"] },
+    indentOnInput: /^\s*(\}|\]|\)|else\b|<!define>)$/,
+  },
+});
+
+/** Fold a `<define>` block down to its markers. */
+function foldDefineBlock(node: SyntaxNode) {
+  const open = node.firstChild;
+  const close = node.lastChild;
+  if (open?.name !== "DefineOpen" || close?.name !== "DefineClose" || open.to >= close.from) return null;
+  return { from: open.to, to: close.from - 1 };
+}
+
+// ---------- Completion ----------
+
+const keywords: Completion[] = [
+  ..."fn let const class public private return if else while loop break continue and or".split(" ").map(
+    (label) => ({ label, type: "keyword" }),
+  ),
+  ..."true false null this".split(" ").map((label) => ({ label, type: "constant" })),
+  ..."i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str".split(" ").map((label) => ({ label, type: "type" })),
+];
+
+/** Templates; `${name}` fields are filled in with Tab. */
+export const snippets: Completion[] = [
+  snippetCompletion("<define>\n${}\n<!define>", { label: "define", detail: "definitions block", type: "keyword" }),
+  snippetCompletion("fn ${name}(${params}): ${i32} {\n\t${}\n}", { label: "fn", detail: "function", type: "keyword" }),
+  snippetCompletion("@external\nfn ${name}(${params}): ${i32};", {
+    label: "external",
+    detail: "external function",
+    type: "keyword",
+  }),
+  snippetCompletion("let ${name}: ${i32} = ${value};", { label: "let", detail: "variable", type: "keyword" }),
+  snippetCompletion("const ${NAME}: ${i32} = ${value};", { label: "const", detail: "constant", type: "keyword" }),
+  snippetCompletion("if ${condition} => {\n\t${}\n}", { label: "if", detail: "block", type: "keyword" }),
+  snippetCompletion("if ${condition} => {\n\t${}\n} else {\n\t\n}", {
+    label: "ifelse",
+    detail: "if / else",
+    type: "keyword",
+  }),
+  snippetCompletion("while ${condition} => {\n\t${}\n}", { label: "while", detail: "loop", type: "keyword" }),
+  snippetCompletion("loop {\n\t${}\n}", { label: "loop", detail: "infinite loop", type: "keyword" }),
+  snippetCompletion("class ${Name} {\n\tpublic let ${field}: ${i32};\n}", {
+    label: "class",
+    detail: "definition",
+    type: "keyword",
+  }),
+];
+
+const completionType: Record<SymbolKind, string> = {
+  function: "function",
+  method: "function",
+  class: "class",
+  variable: "variable",
+  constant: "variable",
+  parameter: "variable",
+  field: "property",
+};
+
+/** Names visible at the cursor (locals, parameters, globals), innermost first. */
+function visibleNames(context: CompletionContext): Completion[] {
+  const seen = new Set<string>();
+  const options: Completion[] = [];
+  for (const symbol of visibleSymbols(context.state, context.pos)) {
+    if (seen.has(symbol.name)) continue; // shadowed
+    seen.add(symbol.name);
+    options.push({
+      label: symbol.name,
+      type: completionType[symbol.kind],
+      detail: signature(context.state, symbol),
+      // Locals and parameters first, then functions, then the rest.
+      boost: symbol.kind === "parameter" || symbol.kind === "variable" ? 2 : symbol.kind === "function" ? 1 : 0,
+    });
+  }
+  return options;
+}
+
+/** After `.` or `->`: members of the file's classes. */
+function memberNames(context: CompletionContext, from: number): CompletionResult {
+  const seen = new Map<string, Completion>();
+  syntaxTree(context.state).iterate({
+    enter: (node) => {
+      if (node.name !== "Member") return;
+      const def = node.node.getChild("FunctionDefinition") ?? node.node.getChild("VariableDefinition");
+      const name = def?.getChild(def.name === "FunctionDefinition" ? "FunctionName" : "VariableDefinitionName");
+      if (!def || !name) return;
+      const label = context.state.sliceDoc(name.from, name.to);
+      if (!seen.has(label)) {
+        const text = context.state.sliceDoc(node.from, node.to).replace(/\s+/g, " ");
+        seen.set(label, {
+          label,
+          type: def.name === "FunctionDefinition" ? "function" : "property",
+          detail: text.replace(/\s*(\{.*|;)$/, ""),
+        });
+      }
+    },
+  });
+  return { from, options: [...seen.values()], validFor: /^[A-Za-z0-9_]*$/ };
+}
+
+const NOT_IN_TEXT = ["String", "Character", "LineComment", "BlockComment"];
+const staticCompletions = completeFromList([...snippets, ...keywords]);
+
+/** Keywords and snippets, but not right after `.` / `->`. */
+function completeStatic(context: CompletionContext) {
+  if (context.matchBefore(/(?:\.|->)[A-Za-z0-9_]*$/)) return null;
+  return staticCompletions(context);
+}
+
+function completeNames(context: CompletionContext): CompletionResult | null {
+  const member = context.matchBefore(/(?:\.|->)[A-Za-z0-9_]*$/);
+  if (member) return memberNames(context, member.from + (member.text.startsWith("->") ? 2 : 1));
+  const word = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
+  if (!word || (word.from === word.to && !context.explicit)) return null;
+  return { from: word.from, options: visibleNames(context), validFor: /^[A-Za-z0-9_]*$/ };
+}
+
+export function fractal() {
+  return new LanguageSupport(fractalLanguage, [
+    fractalLanguage.data.of({ autocomplete: ifNotIn(NOT_IN_TEXT, completeStatic) }),
+    fractalLanguage.data.of({ autocomplete: ifNotIn(NOT_IN_TEXT, completeNames) }),
+    fractalIntelligence(),
+  ]);
+}

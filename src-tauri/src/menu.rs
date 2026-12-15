@@ -8,6 +8,12 @@ use tauri::menu::{
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
+/// Xcode's ⌃⌘J on macOS; F12 (as in most editors) elsewhere.
+#[cfg(target_os = "macos")]
+const JUMP_TO_DEFINITION: &str = "Ctrl+Cmd+J";
+#[cfg(not(target_os = "macos"))]
+const JUMP_TO_DEFINITION: &str = "F12";
+
 /// Menu ids starting with this open the path that follows.
 const RECENT_PREFIX: &str = "recent:";
 
@@ -132,6 +138,25 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "unfold-all",
             "Unfold All",
             "CmdOrCtrl+Alt+Shift+Right",
+        )?)
+        .separator()
+        .item(&item(
+            app,
+            "jump-to-definition",
+            "Jump to Definition",
+            JUMP_TO_DEFINITION,
+        )?)
+        .item(&item(
+            app,
+            "next-issue",
+            "Jump to Next Issue",
+            "CmdOrCtrl+'",
+        )?)
+        .item(&item(
+            app,
+            "previous-issue",
+            "Jump to Previous Issue",
+            "CmdOrCtrl+Shift+'",
         )?);
 
     let view = SubmenuBuilder::new(app, "View")
@@ -237,6 +262,9 @@ const EDITOR_ONLY: &[&str] = &[
     "unfold",
     "fold-all",
     "unfold-all",
+    "jump-to-definition",
+    "next-issue",
+    "previous-issue",
     "save",
     "save-as",
     "next-tab",

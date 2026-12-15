@@ -73,7 +73,12 @@ services) in Rust, and keep the webview thin.
   deleted, clean ones close). Open tabs, expanded folders and recent files
   follow renames. Native right-click menu: Open, New File/Folder, Reveal in
   Finder, Rename, Move to Trash.
-- Later: drag and drop to move files; duplicate; replace in workspace; keyboard navigation in find results; reveal
+- Drag and drop to move files and folders: drop on a folder, on a file (its
+  folder) or empty space (the root); spring-loaded folders, auto-scroll, Esc
+  cancels; never into itself or onto an existing name. Tabs follow.
+- Drop files / folders from Finder onto the window to open them (folders
+  become the workspace), through the same queue as "Open With…".
+- Later: drop onto a navigator folder to copy in; duplicate; replace in workspace; keyboard navigation in find results; reveal
   the active file in the navigator; on Linux the recursive watcher also
   watches ignored folders (inotify cost on very large trees).
 
@@ -99,19 +104,51 @@ services) in Rust, and keep the webview thin.
 - Later: per-language settings; detect indentation (tabs vs
   spaces) from file contents; JSON comments in settings.json.
 
-## Step 6 — Custom language: syntax
-- Write a Lezer grammar (`src/language/<lang>.grammar`), compiled with
-  `@lezer/generator` (Vite plugin or build script).
-- `LRLanguage` + `styleTags` + `HighlightStyle`; register by file extension in
-  `languageFor()`.
-- Indentation and folding rules from the grammar; snippets.
+## Step 6 — Custom language: syntax ✅
+Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal/`:
+- Lezer grammar (`fractal.grammar`, compiled on import by the Vite plugin)
+  following the compiler's lexer/parser: `<define> … <!define>` blocks,
+  `fn` / `let` / `const` / `class` (with `public` / `private` members),
+  `@external` / `@internal` decorators, pointer `(T)` and array `[T]` types,
+  `if … =>` / `while … =>` / `loop`, `@` deref and `&` address-of, the
+  compiler's operator precedence. Slightly ahead of the compiler where it's
+  still growing (`true` / `false` / `null` / `this`, `%`, `^`, compound
+  assignment). Error-tolerant: half-typed code keeps its highlighting;
+  unterminated strings end at the line break.
+- Xcode-style highlighting (definitions vs uses, calls, primitive vs user
+  types, decorators, define markers); indentation and folding from the tree
+  (definitions stay at the margin inside `<define>`; the define block folds).
+- Completion: keywords, primitive types, snippets (`define`, `fn`, `external`,
+  `let`, `const`, `if`, `ifelse`, `while`, `loop`, `class`) and names defined
+  in the file — not inside strings or comments.
+- Tests: grammar on real programs (from the compiler repo), tree shapes,
+  highlighting, indentation, folding, completion.
+- Note vs the README: class members are `public let x: i32;` (the parser wants
+  a definition after `public` / `private`).
 
-## Step 7 — Custom language: intelligence
-- Pick one: (a) a Rust crate for the language's parser/analyzer exposed as Tauri
-  commands, or (b) a real Language Server spawned by Tauri and bridged over
-  events (reusable by other editors later).
-- Diagnostics (`@codemirror/lint`), autocomplete (`@codemirror/autocomplete`),
-  hover info, go-to-definition.
+## Step 7 — Custom language: intelligence ✅
+- Compiler diagnostics: Rust finds the Fractal compiler (setting, PATH, and
+  Homebrew / /usr/local / ~/.local / ~/bin, since Finder-launched apps don't
+  get the shell PATH), compiles a temporary copy of the buffer with
+  `-f <tmp> -o <tmp>/out` (nothing written to the project; 15 s timeout), and
+  parses its `Error:` / `Warning:` output (line, byte column, `^~~~` length →
+  UTF-16 ranges). Checked on open, on save and — by default — 0.9 s after
+  typing stops; stale results are dropped; background tabs are checked too.
+- Shown as underlines, gutter markers, Xcode-style banners at the end of the
+  line, error / warning counts in the toolbar (click: issues list), ⌘' / ⇧⌘'
+  to jump between issues. Without a compiler: syntax errors from the grammar,
+  and "Syntax check only" in the status bar.
+- Settings › Fractal: compiler path (shows which one is used), check While
+  Typing / On Save / Off.
+- Symbols from the syntax tree with Fractal's scoping (block locals from their
+  definition on, parameters, class members, globals): Jump to Definition
+  (⌘-click with link underline, ⌃⌘J), Quick Help on hover (signature, `//`
+  doc comments, kind and line), scope-aware completion and members after
+  `.` / `->`.
+- Later: a check-only flag (`--check`) and machine-readable output (JSON) in
+  the compiler would make checks faster and sturdier than parsing colored
+  text; type-aware member completion; Find References / rename symbol; a
+  language server so other editors can share this.
 
 ## Step 8 — Tooling integration
 - Run/build command for the language with an output panel (Rust spawns the

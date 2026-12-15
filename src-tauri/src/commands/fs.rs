@@ -158,6 +158,37 @@ pub async fn rename_path(path: PathBuf, name: String) -> Result<PathBuf, String>
     rename_entry(&path, &name)
 }
 
+fn move_entry(path: &std::path::Path, dir: &std::path::Path) -> Result<PathBuf, String> {
+    let Some(name) = path.file_name() else {
+        return Err(format!("Can't move {}.", path.display()));
+    };
+    let display = name.to_string_lossy();
+    if !dir.is_dir() {
+        return Err(format!("{} is not a folder.", dir.display()));
+    }
+    // A folder can't go inside itself (compare real paths, so symlinks can't sneak it in).
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if real(dir).starts_with(real(path)) {
+        return Err(format!("“{display}” can't be moved into itself."));
+    }
+    let target = dir.join(name);
+    if path.parent() == Some(dir) {
+        return Ok(target); // already there
+    }
+    if target.symlink_metadata().is_ok() {
+        return Err(format!("“{display}” already exists in {}.", dir.display()));
+    }
+    std::fs::rename(path, &target)
+        .map(|_| target)
+        .map_err(|e| format!("Couldn't move “{display}”: {e}"))
+}
+
+/// Move a file or folder into `dir`, keeping its name; resolves to the new path.
+#[tauri::command]
+pub async fn move_path(path: PathBuf, dir: PathBuf) -> Result<PathBuf, String> {
+    move_entry(&path, &dir)
+}
+
 /// Move a file or folder to the Trash / Recycle Bin.
 #[tauri::command]
 pub async fn trash_path(path: PathBuf) -> Result<(), String> {
@@ -280,5 +311,43 @@ mod tests {
             .collect();
         assert_eq!(names, ["README.md"]);
         assert_eq!(renamed, dir.join("README.md"));
+    }
+
+    #[test]
+    fn moves_into_folders() {
+        let dir = temp("move");
+        std::fs::create_dir_all(dir.join("src/nested")).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        let moved = move_entry(&dir.join("a.txt"), &dir.join("src")).unwrap();
+        assert_eq!(moved, dir.join("src/a.txt"));
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "a");
+        // Folders move with their contents.
+        let folder = move_entry(&dir.join("src/nested"), &dir).unwrap();
+        assert!(folder.is_dir() && !dir.join("src/nested").exists());
+    }
+
+    #[test]
+    fn move_refuses_into_itself_and_onto_existing() {
+        let dir = temp("move-bad");
+        std::fs::create_dir_all(dir.join("src/inner")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::write(dir.join("a.txt"), "mine").unwrap();
+        std::fs::write(dir.join("other/a.txt"), "theirs").unwrap();
+        assert!(
+            move_entry(&dir.join("src"), &dir.join("src/inner"))
+                .unwrap_err()
+                .contains("into itself")
+        );
+        assert!(move_entry(&dir.join("src"), &dir.join("src")).is_err());
+        assert!(
+            move_entry(&dir.join("a.txt"), &dir.join("other"))
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("other/a.txt")).unwrap(),
+            "theirs"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "mine");
     }
 }

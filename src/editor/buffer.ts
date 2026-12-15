@@ -22,6 +22,10 @@ export interface BufferHost {
   changed(): void;
   /** A buffer's path changed (Save As). */
   pathChanged(buffer: Buffer): void;
+  /** A background buffer's text changed (the visible one is reported by the view). */
+  edited(buffer: Buffer): void;
+  /** A buffer was written to disk. */
+  saved(buffer: Buffer): void;
 }
 
 /**
@@ -86,8 +90,10 @@ export class Buffer {
 
   /** Apply a transaction, whether or not this buffer is the one on screen. */
   dispatch(spec: TransactionSpec) {
-    if (this.host.isActive(this)) this.host.view.dispatch(spec);
-    else this.state = this.state.update(spec).state;
+    if (this.host.isActive(this)) return this.host.view.dispatch(spec);
+    const tr = this.state.update(spec);
+    this.state = tr.state;
+    if (tr.docChanged) this.host.edited(this);
   }
 
   /**
@@ -212,6 +218,7 @@ export class Buffer {
     this.missingOnDisk = false;
     this.note = "Saved";
     if (moved) this.host.pathChanged(this);
+    this.host.saved(this);
     this.host.changed();
     return true;
   }

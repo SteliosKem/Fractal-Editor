@@ -1,4 +1,5 @@
 mod commands;
+mod fractal;
 mod menu;
 mod open;
 mod recovery;
@@ -54,13 +55,17 @@ pub fn run() {
             settings::get_settings,
             settings::update_settings,
             settings::open_settings_window,
+            fractal::check_fractal,
+            fractal::find_fractal_compiler,
             commands::fs::file_size,
             commands::fs::create_file,
             commands::fs::create_folder,
             commands::fs::rename_path,
+            commands::fs::move_path,
             commands::fs::trash_path,
             commands::fs::reveal_path,
             open::take_pending_opens,
+            open::open_dropped,
             menu::set_recent_files,
             recovery::write_snapshot,
             recovery::delete_snapshot,

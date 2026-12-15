@@ -13,7 +13,8 @@ type Control =
   | { kind: "checkbox"; key: Key; label: string }
   | { kind: "number"; key: Key; min: number; max: number; step: number; unit?: string }
   | { kind: "text"; key: Key; placeholder: string; suggestions?: string[] }
-  | { kind: "preview" };
+  | { kind: "preview" }
+  | { kind: "compilerStatus" };
 
 interface Row {
   label: string;
@@ -95,6 +96,36 @@ const panes: Pane[] = [
       {
         label: "Tab width:",
         controls: [{ kind: "number", key: "tabSize", min: 1, max: 16, step: 1, unit: "spaces" }],
+      },
+    ],
+  },
+  {
+    id: "fractal",
+    title: "Fractal",
+    icon: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 3v18M4 7.5l16 9M20 7.5l-16 9"/>'),
+    rows: [
+      {
+        label: "Compiler:",
+        controls: [
+          { kind: "text", key: "fractalCompiler", placeholder: "Fractal (searched on PATH)" },
+          { kind: "compilerStatus" },
+        ],
+        note: "A path to the Fractal compiler, or its name. Files are checked by compiling a temporary copy, so nothing is written to your project.",
+      },
+      {
+        label: "Check code:",
+        controls: [
+          {
+            kind: "segmented",
+            key: "fractalDiagnostics",
+            options: [
+              ["whileTyping", "While Typing"],
+              ["onSave", "On Save"],
+              ["off", "Off"],
+            ],
+          },
+        ],
+        note: "Without a compiler, only syntax errors are shown.",
       },
     ],
   },
@@ -277,6 +308,25 @@ function renderControl(control: Control): Node {
         if (document.activeElement !== input) input.value = String(settings[control.key]);
       });
       return input;
+    }
+    case "compilerStatus": {
+      const status = document.createElement("div");
+      status.className = "note";
+      let asked = "";
+      syncers.push(() => {
+        const setting = String(settings.fractalCompiler);
+        if (setting === asked) return;
+        asked = setting;
+        status.textContent = "Looking…";
+        void invoke<{ path: string | null; problem: string | null }>("find_fractal_compiler", { setting }).then(
+          ({ path, problem }) => {
+            if (asked !== setting) return;
+            status.textContent = path ? `Using ${path}` : (problem ?? "Not found.");
+            status.classList.toggle("warning", !path);
+          },
+        );
+      });
+      return status;
     }
     case "preview": {
       const pre = document.createElement("pre");

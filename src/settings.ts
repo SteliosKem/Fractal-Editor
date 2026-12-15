@@ -17,6 +17,10 @@ export interface Settings {
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
   largeFileMb: number;
+  /** Fractal compiler: a path, or a name looked up on PATH; empty = "Fractal". */
+  fractalCompiler: string;
+  /** When to check Fractal files with the compiler. */
+  fractalDiagnostics: "whileTyping" | "onSave" | "off";
 }
 
 export const defaultSettings: Settings = {
@@ -34,6 +38,8 @@ export const defaultSettings: Settings = {
   trimTrailingWhitespace: false,
   insertFinalNewline: false,
   largeFileMb: 5,
+  fractalCompiler: "",
+  fractalDiagnostics: "whileTyping",
 };
 
 interface SettingsInfo {

@@ -1,0 +1,135 @@
+import { invoke } from "@tauri-apps/api/core";
+import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import type { Text } from "@codemirror/state";
+import type { Buffer } from "./editor/buffer";
+import type { BufferEvent, TabbedEditor } from "./editor/tabbed";
+import { syntaxDiagnostics } from "./language/fractal";
+import type { Settings } from "./settings";
+
+/** Pause after typing before checking with the compiler. */
+const TYPING_DELAY_MS = 900;
+/** Syntax-only checks (no compiler) are cheap, so they run sooner. */
+const SYNTAX_DELAY_MS = 300;
+
+interface CompilerDiagnostic {
+  severity: "error" | "warning";
+  message: string;
+  line: number;
+  col: number;
+  len: number;
+}
+
+interface CheckResult {
+  compiler: string | null;
+  diagnostics: CompilerDiagnostic[];
+  failure: string | null;
+  problem: string | null;
+}
+
+export interface CheckerStatus {
+  /** Path of the compiler that ran; `null` if none is usable; `undefined` before the first check. */
+  compiler: string | null | undefined;
+  /** Why the last check didn't produce results (e.g. it timed out). */
+  failure: string | null;
+  /** Why no compiler is usable (not found, or outdated: doesn't report errors). */
+  problem: string | null;
+}
+
+export const isFractalFile = (path: string | null) => path !== null && /\.frc$/i.test(path);
+
+function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnostic[] {
+  return found.map((d) => {
+    const line = doc.line(Math.min(Math.max(d.line, 1), doc.lines));
+    const from = Math.min(line.from + d.col, line.to);
+    return {
+      from,
+      to: Math.min(from + d.len, line.to),
+      severity: d.severity,
+      message: d.message,
+      source: "Fractal",
+    };
+  });
+}
+
+/**
+ * Checks Fractal buffers with the compiler (via Rust) and shows the issues
+ * in the editor: when a file opens or is saved, and — depending on the
+ * `fractalDiagnostics` setting — shortly after typing stops. Without a
+ * compiler it falls back to syntax errors from the grammar.
+ */
+export class FractalChecker {
+  status: CheckerStatus = { compiler: undefined, failure: null, problem: null };
+  private timers = new Map<string, number>();
+  private running = new Set<string>();
+  private again = new Set<string>();
+
+  constructor(
+    private editor: TabbedEditor,
+    private settings: () => Settings,
+    private onStatus: () => void,
+  ) {}
+
+  handle(buffer: Buffer, event: BufferEvent) {
+    if (!isFractalFile(buffer.path)) {
+      if (event === "moved") this.clear(buffer); // renamed away from .frc
+      return;
+    }
+    const mode = this.settings().fractalDiagnostics;
+    if (mode === "off") return;
+    if (event !== "edited") return this.schedule(buffer, 0);
+    if (this.status.compiler === null) return this.schedule(buffer, SYNTAX_DELAY_MS);
+    if (mode === "whileTyping") this.schedule(buffer, TYPING_DELAY_MS);
+  }
+
+  /** Settings changed: check everything again (or clear, if turned off). */
+  recheckAll() {
+    const off = this.settings().fractalDiagnostics === "off";
+    for (const buffer of this.editor.buffers) {
+      if (!isFractalFile(buffer.path)) continue;
+      if (off) this.clear(buffer);
+      else this.schedule(buffer, 0);
+    }
+  }
+
+  private schedule(buffer: Buffer, delay: number) {
+    clearTimeout(this.timers.get(buffer.id));
+    this.timers.set(
+      buffer.id,
+      window.setTimeout(() => {
+        this.timers.delete(buffer.id);
+        void this.run(buffer);
+      }, delay),
+    );
+  }
+
+  private clear(buffer: Buffer) {
+    clearTimeout(this.timers.get(buffer.id));
+    buffer.dispatch(setDiagnostics(buffer.state, []));
+  }
+
+  private async run(buffer: Buffer) {
+    if (this.running.has(buffer.id)) {
+      this.again.add(buffer.id); // one at a time per buffer; run again when done
+      return;
+    }
+    this.running.add(buffer.id);
+    try {
+      const doc = buffer.state.doc;
+      const result = await invoke<CheckResult>("check_fractal", { text: doc.toString(), path: buffer.path });
+      this.status = { compiler: result.compiler, failure: result.failure, problem: result.problem };
+      this.onStatus();
+      // Closed, edited meanwhile (a newer check is coming), or turned off: drop it.
+      if (!this.editor.buffers.includes(buffer) || buffer.state.doc !== doc) return;
+      if (this.settings().fractalDiagnostics === "off") return;
+      const diagnostics = result.compiler ? toDiagnostics(result.diagnostics, doc) : syntaxDiagnostics(buffer.state);
+      if (result.failure) return; // keep the previous issues rather than clearing them
+      buffer.dispatch(setDiagnostics(buffer.state, diagnostics));
+    } catch (err) {
+      this.status = { ...this.status, failure: String(err) };
+      this.onStatus();
+    } finally {
+      this.running.delete(buffer.id);
+      if (this.again.delete(buffer.id)) this.schedule(buffer, TYPING_DELAY_MS);
+    }
+  }
+}

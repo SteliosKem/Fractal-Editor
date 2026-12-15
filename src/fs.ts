@@ -63,6 +63,8 @@ export const createFolder = (dir: string, name: string) => invoke<string>("creat
 
 /** Rename in place; resolves to the new path. Never replaces another file. */
 export const renamePath = (path: string, name: string) => invoke<string>("rename_path", { path, name });
+/** Move into folder `dir`, keeping the name; resolves to the new path. */
+export const movePath = (path: string, dir: string) => invoke<string>("move_path", { path, dir });
 /** Move to the Trash / Recycle Bin. */
 export const trashPath = (path: string) => invoke<void>("trash_path", { path });
 /** Show in Finder / Explorer. */

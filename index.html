@@ -47,6 +47,7 @@
             <span id="activity-name"></span>
             <span class="activity-divider"></span>
             <span id="activity-status"></span>
+            <button id="activity-issues" title="Show Issues" hidden></button>
           </div>
         </header>
         <div id="tabbar" role="tablist" hidden></div>
@@ -55,12 +56,17 @@
           <div id="no-editor">No Editor</div>
         </div>
         <footer id="statusbar">
+          <button id="status-checker" class="status-item" hidden></button>
           <span id="status-large" title="Large file: syntax highlighting, folding, wrapping and match highlighting are off" hidden>Large File</span>
           <span id="status-pos"></span>
           <span id="status-encoding"></span>
           <button id="status-line-ending" class="status-item" title="Toggle line endings (LF / CRLF)"></button>
         </footer>
       </main>
+    </div>
+
+    <div id="drop-overlay" hidden>
+      <div class="drop-label">Drop to Open</div>
     </div>
 
     <div id="quick-open" hidden>

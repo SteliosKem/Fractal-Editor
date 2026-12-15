@@ -1,5 +1,6 @@
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, type Command, type ViewUpdate } from "@codemirror/view";
+import { setDiagnosticsEffect } from "@codemirror/lint";
 import { message } from "@tauri-apps/plugin-dialog";
 import { baseExtensions, configExtensions } from "./setup";
 import { defaultSettings, type Settings } from "../settings";
@@ -8,11 +9,15 @@ import { watchFiles, type LoadedFile } from "../fs";
 import { Buffer, type BufferHost } from "./buffer";
 import { isWithin } from "../paths";
 
+export type BufferEvent = "opened" | "edited" | "saved" | "moved";
+
 interface TabbedEditorEvents {
-  /** Anything visible changed: tabs, active buffer, contents, cursor. */
+  /** Anything visible changed: tabs, active buffer, contents, cursor, issues. */
   changed(): void;
   /** A buffer got a new path (Save As). */
   pathChanged(buffer: Buffer): void;
+  /** Lifecycle of a buffer's contents (e.g. to check it with a compiler). */
+  bufferEvent?(buffer: Buffer, event: BufferEvent): void;
 }
 
 /**
@@ -76,6 +81,15 @@ export class TabbedEditor implements BufferHost {
   pathChanged(buffer: Buffer) {
     this.syncWatched();
     this.events.pathChanged(buffer);
+    this.events.bufferEvent?.(buffer, "moved");
+  }
+
+  edited(buffer: Buffer) {
+    this.events.bufferEvent?.(buffer, "edited");
+  }
+
+  saved(buffer: Buffer) {
+    this.events.bufferEvent?.(buffer, "saved");
   }
 
   // ---------- Tabs ----------
@@ -170,7 +184,10 @@ export class TabbedEditor implements BufferHost {
   /** A file or folder was renamed: tabs inside it follow the new path. */
   pathMoved(from: string, to: string) {
     for (const buffer of this.buffers) {
-      if (buffer.path && isWithin(buffer.path, from)) buffer.moveTo(to + buffer.path.slice(from.length));
+      if (buffer.path && isWithin(buffer.path, from)) {
+        buffer.moveTo(to + buffer.path.slice(from.length));
+        this.events.bufferEvent?.(buffer, "moved");
+      }
     }
     this.syncWatched();
     this.events.changed();
@@ -204,6 +221,7 @@ export class TabbedEditor implements BufferHost {
     this.buffers.splice(at, 0, buffer);
     this.syncWatched();
     this.activate(buffer);
+    this.events.bufferEvent?.(buffer, "opened");
     return buffer;
   }
 
@@ -234,8 +252,12 @@ export class TabbedEditor implements BufferHost {
     const buffer = this.active;
     if (!buffer) return;
     buffer.state = u.state;
-    if (u.docChanged) buffer.note = null;
-    if (u.docChanged || u.selectionSet) this.events.changed();
+    if (u.docChanged) {
+      buffer.note = null;
+      this.events.bufferEvent?.(buffer, "edited");
+    }
+    const issues = u.transactions.some((tr) => tr.effects.some((e) => e.is(setDiagnosticsEffect)));
+    if (u.docChanged || u.selectionSet || issues) this.events.changed();
   }
 
   /** Tell Rust to watch exactly the files open in tabs. */

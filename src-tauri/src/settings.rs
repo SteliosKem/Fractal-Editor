@@ -27,6 +27,16 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagnosticsMode {
+    /// Check with the compiler shortly after typing stops.
+    #[default]
+    WhileTyping,
+    OnSave,
+    Off,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -48,6 +58,10 @@ pub struct Settings {
     pub insert_final_newline: bool,
     /// Files larger than this (MB) open with expensive features turned off.
     pub large_file_mb: f64,
+    /// Fractal compiler: a path, or a name looked up on PATH; empty = "Fractal".
+    pub fractal_compiler: String,
+    /// When to check Fractal files with the compiler.
+    pub fractal_diagnostics: DiagnosticsMode,
 }
 
 impl Default for Settings {
@@ -67,6 +81,8 @@ impl Default for Settings {
             trim_trailing_whitespace: false,
             insert_final_newline: false,
             large_file_mb: 5.0,
+            fractal_compiler: String::new(),
+            fractal_diagnostics: DiagnosticsMode::WhileTyping,
         }
     }
 }
@@ -115,6 +131,10 @@ pub struct SettingsInfo {
 }
 
 impl SettingsStore {
+    pub fn current(&self) -> Settings {
+        self.current.lock().unwrap().clone()
+    }
+
     pub fn new<R: Runtime>(app: AppHandle<R>, dir: PathBuf) -> std::io::Result<Self> {
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(FILE_NAME);

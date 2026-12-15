@@ -1,12 +1,18 @@
 import { defineConfig } from "vite";
+import { lezer } from "@lezer/generator/rollup";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
+  // Compiles .grammar files (Lezer) on import.
+  plugins: [lezer()],
+
   // Two pages: the editor window and the settings window.
   build: {
+    // A desktop app loads its bundle from disk; ~500 kB of CodeMirror is fine.
+    chunkSizeWarningLimit: 1000,
     rollupOptions: {
       input: { main: "index.html", settings: "settings.html" },
     },

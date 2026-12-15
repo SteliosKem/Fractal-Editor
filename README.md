@@ -10,6 +10,8 @@ pnpm install
 pnpm tauri dev      # run the app with hot reload
 pnpm tauri build    # produce a release bundle
 pnpm test           # frontend tests (vitest)
+pnpm e2e            # end-to-end: the real UI in WebKit with a mock backend
+                    # (first time: pnpm exec playwright install webkit)
 cd src-tauri && cargo test   # Rust tests
 ```
 
@@ -37,7 +39,10 @@ src/                 frontend (TypeScript, Vite)
   editor/theme.ts    Xcode-style editor theme and syntax colors
   ui/tree.ts         navigator file tree
   ui/icons.ts        inline SVG icons
-  language/          custom-language support goes here
+  language/          languages by file type (languageFor)
+  language/fractal/  Fractal: Lezer grammar, highlighting, indentation,
+                     folding, completion, snippets, symbols, hover, jump
+  checker.ts         runs the Fractal compiler and shows its issues
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
@@ -45,6 +50,7 @@ src-tauri/           backend (Rust)
   src/workspace.rs   open folder: gitignore-aware listing, watcher, file index
   src/search.rs      Open Quickly fuzzy matching, Find in Workspace
   src/settings.rs    settings.json: defaults, validation, watching
+  src/fractal.rs     Fractal compiler: discovery, checking, output parsing
   tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```
@@ -71,6 +77,8 @@ src-tauri/           backend (Rust)
 | Settings | Cmd/Ctrl+, |
 | Rename (navigator) | F2 |
 | Move to Trash (navigator) | Cmd/Ctrl+Backspace or Delete |
+| Jump to Definition | Ctrl+Cmd+J or Cmd-click (F12 / Ctrl-click elsewhere) |
+| Next / Previous Issue | Cmd/Ctrl+' / Cmd/Ctrl+Shift+' |
 | Toggle Navigator | Cmd/Ctrl+0 |
 | Project / Find Navigator | Cmd/Ctrl+1 / Cmd/Ctrl+3 |
 

@@ -40,6 +40,18 @@ pub fn queue<R: Runtime>(app: &AppHandle<R>, paths: impl IntoIterator<Item = Pat
     }
 }
 
+/// Paths dropped onto the window from Finder / Explorer: open them like
+/// "Open With…" (folders become the workspace, files open in tabs).
+#[tauri::command]
+pub fn open_dropped<R: Runtime>(app: AppHandle<R>, paths: Vec<PathBuf>) {
+    queue(
+        &app,
+        paths
+            .into_iter()
+            .filter_map(|p| std::fs::canonicalize(p).ok()),
+    );
+}
+
 #[tauri::command]
 pub fn take_pending_opens(state: State<'_, PendingOpens>) -> Vec<OpenRequest> {
     std::mem::take(&mut *state.0.lock().unwrap())

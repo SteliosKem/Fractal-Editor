@@ -1,0 +1,225 @@
+// Lezer grammar for Fractal (.frc), https://github.com/SteliosKem/Fractal
+//
+// Follows the compiler's lexer and parser (Fractal/Lexer, Fractal/Parser):
+// a file is statements plus `<define> … <!define>` blocks of definitions.
+// It's slightly more permissive where the compiler is still growing
+// (true/false/null/this literals, %, ^, compound assignment) so code that
+// will be valid soon still highlights well. Lezer's error recovery keeps
+// half-typed code highlighted.
+
+@precedence {
+  member @left,
+  call @left,
+  prefix,
+  times @left,
+  plus @left,
+  rel @left,
+  equal @left,
+  bitand @left,
+  bitxor @left,
+  and @left,
+  or @left,
+  assign @right,
+  else @right
+}
+
+@top Program { item* }
+
+@skip { space | LineComment | BlockComment }
+
+item { DefineBlock | statement }
+
+// ---------- Definitions ----------
+
+DefineBlock { DefineOpen definition* DefineClose }
+
+definition {
+  FunctionDefinition |
+  VariableDefinition |
+  ClassDefinition |
+  DecoratedDefinition
+}
+
+DecoratedDefinition { Decorator definition }
+
+Decorator { "@" DecoratorName }
+
+DecoratorName { kw<"external"> | kw<"internal"> }
+
+FunctionDefinition {
+  kw<"fn"> FunctionName ParamList? (":" type)? statement
+}
+
+ParamList { "(" commaSep<Param> ")" }
+
+Param { ParamName ":" type }
+
+VariableDefinition {
+  (kw<"let"> | kw<"const">) VariableDefinitionName (":" type)? ("=" expression)? ";"
+}
+
+ClassDefinition { kw<"class"> ClassName ClassBody }
+
+ClassBody { "{" Member* "}" }
+
+Member { (kw<"public"> | kw<"private">) definition }
+
+// ---------- Types ----------
+
+type { PrimitiveType | TypeName | PointerType | ArrayType }
+
+// (T) is a pointer to T
+PointerType { "(" type ")" }
+
+// [T] is an array of T
+ArrayType { "[" type "]" }
+
+PrimitiveType {
+  kw<"i8"> | kw<"i16"> | kw<"i32"> | kw<"i64"> |
+  kw<"u8"> | kw<"u16"> | kw<"u32"> | kw<"u64"> |
+  kw<"f32"> | kw<"f64"> | kw<"bool"> | kw<"str"> | kw<"null">
+}
+
+TypeName { identifier }
+
+// ---------- Statements ----------
+
+statement {
+  VariableDefinition |
+  Block |
+  ReturnStatement |
+  IfStatement |
+  WhileStatement |
+  LoopStatement |
+  BreakStatement |
+  ContinueStatement |
+  ExpressionStatement |
+  EmptyStatement
+}
+
+Block { "{" statement* "}" }
+
+ReturnStatement { kw<"return"> expression? ";" }
+
+// Note the `=>` between condition and body.
+IfStatement { kw<"if"> expression "=>" statement (!else kw<"else"> statement)? }
+
+WhileStatement { kw<"while"> expression "=>" statement }
+
+LoopStatement { kw<"loop"> statement }
+
+BreakStatement { kw<"break"> ";" }
+
+ContinueStatement { kw<"continue"> ";" }
+
+ExpressionStatement { expression ";" }
+
+EmptyStatement { ";" }
+
+// ---------- Expressions ----------
+
+expression {
+  Number |
+  String |
+  Character |
+  Boolean |
+  Null |
+  This |
+  VariableName |
+  ParenthesizedExpression |
+  ArrayExpression |
+  CallExpression |
+  MemberExpression |
+  UnaryExpression |
+  BinaryExpression |
+  AssignmentExpression
+}
+
+Boolean { kw<"true"> | kw<"false"> }
+
+Null { kw<"null"> }
+
+This { kw<"this"> }
+
+ParenthesizedExpression { "(" expression ")" }
+
+ArrayExpression { "[" commaSep<expression> "]" }
+
+CallExpression { expression !call ArgList }
+
+ArgList { "(" commaSep<expression> ")" }
+
+// `.` on values, `->` through pointers
+MemberExpression { expression !member ("." | "->") PropertyName }
+
+// `@x` dereferences, `&x` takes the address
+UnaryExpression { !prefix (ArithOp<"-"> | LogicOp<"!"> | BitOp<"~"> | DerefOp | AddressOp) expression }
+
+DerefOp { "@" }
+
+AddressOp { "&" }
+
+BinaryExpression {
+  expression !times ArithOp<"*" | "/" | "%"> expression |
+  expression !plus ArithOp<"+" | "-"> expression |
+  expression !rel CompareOp<"<" | ">" | "<=" | ">="> expression |
+  expression !equal CompareOp<"==" | "!="> expression |
+  expression !bitand BitOp<"&"> expression |
+  expression !bitxor BitOp<"^"> expression |
+  expression !and kw<"and"> expression |
+  expression !or kw<"or"> expression
+}
+
+AssignmentExpression { expression !assign AssignOp<"=" | "+=" | "-=" | "*=" | "/="> expression }
+
+// ---------- Helpers ----------
+
+FunctionName { identifier }
+ParamName { identifier }
+VariableDefinitionName { identifier }
+ClassName { identifier }
+VariableName { identifier }
+PropertyName { identifier }
+
+kw<term> { @specialize[@name={term}]<identifier, term> }
+
+commaSep<content> { (content ("," content)*)? }
+
+ArithOp<expr> { expr }
+LogicOp<expr> { expr }
+BitOp<expr> { expr }
+CompareOp<expr> { expr }
+AssignOp<expr> { expr }
+
+// ---------- Tokens ----------
+
+@tokens {
+  space { @whitespace+ }
+
+  LineComment { "//" ![\n]* }
+
+  BlockComment { "/*" blockCommentRest }
+  blockCommentRest { ![*] blockCommentRest | "*" blockCommentAfterStar }
+  blockCommentAfterStar { "/" | "*" blockCommentAfterStar | ![/*] blockCommentRest }
+
+  DefineOpen { "<define>" }
+  DefineClose { "<!define>" }
+
+  identifier { (@asciiLetter | "_") (@asciiLetter | @digit | "_")* }
+
+  Number { @digit+ ("." @digit*)? }
+
+  // The closing quote is optional so a string being typed (or left open)
+  // ends at the line break instead of swallowing the rest of the file.
+  String { '"' (![\\\n"] | "\\" _)* '"'? }
+
+  Character { "'" (![\\\n'] | "\\" _)* "'"? }
+
+  "(" ")" "[" "]" "{" "}"
+  "," ";" ":" "." "->" "=>" "@" "&"
+
+  @precedence { DefineOpen, DefineClose, "<=", "<" }
+  @precedence { BlockComment, LineComment, "/=", "/" }
+}
+
+@detectDelim

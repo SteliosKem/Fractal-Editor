@@ -19,6 +19,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 Element.prototype.scrollIntoView = () => {};
+// jsdom has no layout or pointer capture; drags locate rows via elementFromPoint.
+Element.prototype.setPointerCapture = () => {};
+let pointAt: Element | null = null;
+document.elementFromPoint = () => pointAt;
+if (!("escape" in CSS)) Object.assign(CSS, { escape: (s: string) => s.replace(/["\\]/g, "\\$&") });
 const { FileTree } = await import("../tree");
 
 let el: HTMLElement;
@@ -27,11 +32,13 @@ let create: ReturnType<typeof vi.fn<(kind: string, dir: string, name: string) =>
 let reportError: ReturnType<typeof vi.fn<(message: string) => void>>;
 let rename: ReturnType<typeof vi.fn<(path: string, name: string) => Promise<string>>>;
 let remove: ReturnType<typeof vi.fn<(entry: DirEntry) => Promise<boolean>>>;
+let move: ReturnType<typeof vi.fn<(path: string, dir: string) => Promise<string>>>;
 const callbacks = () => ({
   openFile,
   openFolder: vi.fn(),
   create,
   rename,
+  move,
   remove,
   contextMenu: vi.fn(),
   error: reportError,
@@ -74,6 +81,14 @@ beforeEach(async () => {
         delete fsTree[key];
       }
     }
+    return to;
+  });
+  move = vi.fn(async (path: string, dir: string) => {
+    const from = path.slice(0, path.lastIndexOf("/"));
+    const entry = fsTree[from].find((e) => e.path === path)!;
+    const to = `${dir}/${entry.name}`;
+    fsTree[from] = fsTree[from].filter((e) => e.path !== path);
+    fsTree[dir] = [...fsTree[dir], { ...entry, path: to }];
     return to;
   });
   remove = vi.fn(async (entry: DirEntry) => {
@@ -288,6 +303,92 @@ describe("FileTree", () => {
       expect(remove).not.toHaveBeenCalled();
       remove.mockResolvedValueOnce(false);
       await press(el, "Delete");
+      expect(rows()).toContain("/p/README.md");
+    });
+  });
+
+  describe("drag and drop", () => {
+    const rowEl = (path: string) => el.querySelector<HTMLElement>(`.tree-row[data-path="${path}"]`)!;
+    const pointer = (type: string, x: number, y: number, target: Element = el) =>
+      target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }), { pointerId: 1 }));
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+
+    /** Press on `from`, move over `over` (a row path, or null for empty space), release. */
+    async function dragTo(from: string, over: string | null, distance = 30) {
+      pointer("pointerdown", 0, 0, rowEl(from));
+      pointAt = over ? rowEl(over) : null;
+      pointer("pointermove", 0, distance);
+      pointer("pointerup", 0, distance);
+      await settle();
+      await settle();
+    }
+
+    beforeEach(async () => {
+      tree.setActive("/p/src");
+      await key("ArrowRight"); // expand src
+    });
+
+    it("moves a file onto a folder", async () => {
+      await dragTo("/p/README.md", "/p/src");
+      expect(move).toHaveBeenCalledWith("/p/README.md", "/p/src");
+      expect(rows()).toContain("/p/src/README.md");
+      expect(selected()).toBe("/p/src/README.md");
+    });
+
+    it("dropping on a file moves into that file's folder", async () => {
+      await dragTo("/p/README.md", "/p/src/main.ts");
+      expect(move).toHaveBeenCalledWith("/p/README.md", "/p/src");
+    });
+
+    it("dropping on empty space moves to the root", async () => {
+      await dragTo("/p/src/util.ts", null);
+      expect(move).toHaveBeenCalledWith("/p/src/util.ts", "/p");
+    });
+
+    it("refuses a folder into itself or a file into its own folder", async () => {
+      await dragTo("/p/src", "/p/src/main.ts");
+      await dragTo("/p/src/main.ts", "/p/src");
+      expect(move).not.toHaveBeenCalled();
+    });
+
+    it("a short press is a click, not a drag; the click after a drag is swallowed", async () => {
+      await dragTo("/p/README.md", "/p/src", 2);
+      expect(move).not.toHaveBeenCalled();
+      expect(document.querySelector(".drag-ghost")).toBeNull();
+
+      // As in a browser: the click arrives right after pointerup, in the same task.
+      pointer("pointerdown", 0, 0, rowEl("/p/src/main.ts"));
+      pointAt = null;
+      pointer("pointermove", 0, 30);
+      pointer("pointerup", 0, 30);
+      rowEl("/p/src/main.ts").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+      expect(move).toHaveBeenCalledWith("/p/src/main.ts", "/p");
+      expect(openFile).not.toHaveBeenCalled();
+
+      // …and later clicks work normally again.
+      await settle();
+      rowEl("/p/README.md").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(openFile).toHaveBeenCalledWith("/p/README.md");
+    });
+
+    it("Escape cancels a drag", async () => {
+      pointer("pointerdown", 0, 0, rowEl("/p/README.md"));
+      pointAt = rowEl("/p/src");
+      pointer("pointermove", 0, 30);
+      expect(document.querySelector(".drag-ghost")).not.toBeNull();
+      expect(rowEl("/p/src").classList.contains("drop-target")).toBe(true);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      await settle();
+      expect(document.querySelector(".drag-ghost")).toBeNull();
+      pointer("pointerup", 0, 30);
+      expect(move).not.toHaveBeenCalled();
+    });
+
+    it("reports a failed move", async () => {
+      move.mockRejectedValueOnce("“README.md” already exists in /p/src.");
+      await dragTo("/p/README.md", "/p/src");
+      expect(reportError).toHaveBeenCalledWith("“README.md” already exists in /p/src.");
       expect(rows()).toContain("/p/README.md");
     });
   });

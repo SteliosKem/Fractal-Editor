@@ -61,7 +61,10 @@ fn valid_id(id: &str) -> bool {
 
 impl Recovery {
     pub fn new(root: PathBuf) -> io::Result<Self> {
-        let session = root.join(format!("{}-{}", now_ms(), std::process::id()));
+        // Unique even for two stores created by one process in the same millisecond.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let session = root.join(format!("{}-{}-{n}", now_ms(), std::process::id()));
         fs::create_dir_all(&session)?;
         let lock = File::create(session.join(LOCK_FILE))?;
         lock.try_lock().map_err(io::Error::other)?;

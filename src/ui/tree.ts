@@ -11,6 +11,8 @@ interface TreeCallbacks {
   create(kind: NewItemKind, dir: string, name: string): Promise<string>;
   /** Rename on disk; resolves to the new path, rejects with a message. */
   rename(path: string, name: string): Promise<string>;
+  /** Move into folder `dir` (drag and drop); resolves to the new path. */
+  move(path: string, dir: string): Promise<string>;
   /** Confirm and delete (move to Trash); resolves to false if cancelled. */
   remove(entry: DirEntry): Promise<boolean>;
   /** Right-click on a row (or on empty space: `null`). */
@@ -38,6 +40,24 @@ interface VisibleRow {
   parent: string | null;
 }
 
+/** Pixels the pointer must travel before a press becomes a drag. */
+const DRAG_THRESHOLD = 4;
+/** Hovering a closed folder this long while dragging opens it. */
+const SPRING_OPEN_MS = 650;
+/** Distance from the top/bottom edge that scrolls the list while dragging. */
+const AUTOSCROLL_EDGE = 28;
+
+interface Drag {
+  row: VisibleRow;
+  ghost: HTMLElement;
+  /** Folder that would receive the drop, if the drop is allowed there. */
+  target: string | null;
+  springTimer: number | undefined;
+  springPath: string | null;
+}
+
+const parentOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")));
+
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 const expandedKey = (root: string) => `expanded:${root}`;
 
@@ -59,6 +79,9 @@ export class FileTree {
   private edit: NameEdit | null = null;
   /** Set while re-rendering, so moving the name field doesn't count as leaving it. */
   private rendering = false;
+  private drag: Drag | null = null;
+  /** Swallow the click that ends a drag. */
+  private suppressClick = false;
 
   constructor(
     private el: HTMLElement,
@@ -67,6 +90,7 @@ export class FileTree {
     el.addEventListener("click", (e) => this.onClick(e));
     el.addEventListener("keydown", (e) => this.onKeyDown(e));
     el.addEventListener("contextmenu", (e) => this.onContextMenu(e));
+    el.addEventListener("pointerdown", (e) => this.onPointerDown(e));
     this.render();
   }
 
@@ -284,6 +308,132 @@ export class FileTree {
     this.saveExpanded();
   }
 
+  // ---------- Drag and drop (move) ----------
+
+  private onPointerDown(down: PointerEvent) {
+    if (down.button !== 0 || this.edit || (down.target as HTMLElement).closest(".tree-input")) return;
+    const row = this.rowAt(down.target);
+    if (!row || row.parent === null) return; // the root doesn't move
+
+    const move = (e: PointerEvent) => {
+      if (!this.drag) {
+        if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < DRAG_THRESHOLD) return;
+        this.el.setPointerCapture(down.pointerId);
+        this.startDrag(row);
+      }
+      this.updateDrag(e);
+    };
+    const up = () => {
+      cleanup();
+      if (this.drag) void this.finishDrag(true);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && this.drag) {
+        cleanup();
+        void this.finishDrag(false);
+      }
+    };
+    const cleanup = () => {
+      this.el.removeEventListener("pointermove", move);
+      this.el.removeEventListener("pointerup", up);
+      this.el.removeEventListener("pointercancel", up);
+      window.removeEventListener("keydown", key, true);
+    };
+    this.el.addEventListener("pointermove", move);
+    this.el.addEventListener("pointerup", up);
+    this.el.addEventListener("pointercancel", up);
+    window.addEventListener("keydown", key, true);
+  }
+
+  private startDrag(row: VisibleRow) {
+    const ghost = document.createElement("div");
+    ghost.className = "drag-ghost";
+    const name = document.createElement("span");
+    name.textContent = row.entry.name;
+    ghost.append(icon(row.entry.is_dir ? "folder" : "file", row.entry.is_dir ? "folder" : ""), name);
+    document.body.append(ghost);
+    this.drag = { row, ghost, target: null, springTimer: undefined, springPath: null };
+    this.el.classList.add("dragging");
+  }
+
+  /** The folder a drop at this point would go into: a folder row, or a file's folder. */
+  private dropFolderAt(x: number, y: number): VisibleRow | undefined {
+    const el = document.elementFromPoint(x, y)?.closest<HTMLElement>(".tree-row");
+    const row = el && this.rows.find((r) => r.entry.path === el.dataset.path);
+    if (!row) return this.rows[0]; // empty space below the tree: the root
+    if (row.entry.is_dir) return row;
+    return this.rows.find((r) => r.entry.path === row.parent);
+  }
+
+  private updateDrag(e: PointerEvent) {
+    const drag = this.drag!;
+    drag.ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 8}px)`;
+
+    const folder = this.dropFolderAt(e.clientX, e.clientY);
+    const source = drag.row.entry.path;
+    const allowed =
+      folder !== undefined &&
+      folder.entry.path !== drag.row.parent && // already there
+      !isWithin(folder.entry.path, source); // not into itself
+    drag.target = allowed ? folder.entry.path : null;
+    drag.ghost.classList.toggle("refused", !allowed);
+    this.el.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
+    if (drag.target) {
+      this.el.querySelector(`.tree-row[data-path="${CSS.escape(drag.target)}"]`)?.classList.add("drop-target");
+    }
+
+    // Spring-loaded folders: hover a closed folder to open it.
+    const hover = folder && folder.entry.is_dir && !this.expanded.has(folder.entry.path) ? folder.entry.path : null;
+    if (hover !== drag.springPath) {
+      clearTimeout(drag.springTimer);
+      drag.springPath = hover;
+      if (hover) {
+        drag.springTimer = window.setTimeout(() => {
+          if (this.drag === drag) void this.toggle(hover, true);
+        }, SPRING_OPEN_MS);
+      }
+    }
+
+    // Scroll when near the edges.
+    const box = this.el.getBoundingClientRect();
+    if (e.clientY < box.top + AUTOSCROLL_EDGE) this.el.scrollTop -= 10;
+    else if (e.clientY > box.bottom - AUTOSCROLL_EDGE) this.el.scrollTop += 10;
+  }
+
+  private async finishDrag(drop: boolean) {
+    const drag = this.drag!;
+    this.drag = null;
+    clearTimeout(drag.springTimer);
+    drag.ghost.remove();
+    this.el.classList.remove("dragging");
+    this.el.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
+    this.suppressClick = true; // the pointerup still produces a click
+    setTimeout(() => (this.suppressClick = false), 0);
+    if (!drop || !drag.target) return;
+    await this.moveInto(drag.row.entry.path, drag.target);
+  }
+
+  /** Move `path` into folder `dir` and show it there. */
+  async moveInto(path: string, dir: string) {
+    const from = parentOf(path);
+    let to: string;
+    try {
+      to = await this.callbacks.move(path, dir);
+    } catch (err) {
+      this.callbacks.error(String(err));
+      return;
+    }
+    this.movePaths(path, to);
+    this.expanded.add(dir);
+    this.saveExpanded();
+    await Promise.all(
+      [from, dir].map(async (d) => this.children.set(d, await listDir(d).catch(() => []))),
+    );
+    this.selected = to;
+    this.render();
+    this.scrollSelectedIntoView();
+  }
+
   // ---------- Expansion ----------
 
   private async toggle(path: string, open = !this.expanded.has(path)) {
@@ -331,6 +481,10 @@ export class FileTree {
   }
 
   private onClick(e: MouseEvent) {
+    if (this.suppressClick) {
+      this.suppressClick = false;
+      return;
+    }
     const target = e.target as HTMLElement;
     if (target.closest("button[data-action=open-folder]")) return this.callbacks.openFolder();
     if (target.closest(".tree-input")) return;

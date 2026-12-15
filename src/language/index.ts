@@ -1,16 +1,14 @@
 import { EditorState, type Extension } from "@codemirror/state";
+import { fractal } from "./fractal";
 
 /**
- * Language support hook. Today: comment syntax by file extension, so Toggle
- * Comment works for common files.
- *
- * Later this is where the custom language plugs in:
- *   - a Lezer grammar (`@lezer/generator`) -> LRLanguage + highlight tags
- *   - indentation and folding from the grammar (replaces indent folding)
- *   - autocompletion, snippets
- *   - diagnostics from a Rust-side parser/LSP via Tauri commands
+ * Language support by file name:
+ *   - Fractal (.frc): full support — grammar-based highlighting, indentation,
+ *     folding, completion and snippets (src/language/fractal).
+ *   - Everything else: comment syntax by extension, so Toggle Comment works.
  */
 export function languageFor(path: string | null): Extension {
+  if (path && /\.frc$/i.test(path)) return fractal();
   const tokens = path ? commentTokensFor(path) : undefined;
   return tokens ? EditorState.languageData.of(() => [{ commentTokens: tokens }]) : [];
 }

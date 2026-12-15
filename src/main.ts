@@ -8,10 +8,14 @@ import {
   undo,
 } from "@codemirror/commands";
 import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
+import { closeLintPanel, forEachDiagnostic, nextDiagnostic, openLintPanel, previousDiagnostic } from "@codemirror/lint";
+import { FractalChecker, isFractalFile } from "./checker";
+import { jumpToDefinition } from "./language/fractal";
 import { findNext, findPrevious, gotoLine, openSearchPanel } from "@codemirror/search";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { message } from "@tauri-apps/plugin-dialog";
 import { baseName, type Buffer } from "./editor/buffer";
 import { TabbedEditor } from "./editor/tabbed";
@@ -23,6 +27,7 @@ import {
   createFile,
   createFolder,
   readFile,
+  movePath,
   renamePath,
   revealPath,
   trashPath,
@@ -69,6 +74,8 @@ const ui = {
   jumpbar: $("jumpbar"),
   statusPos: $("status-pos"),
   statusLarge: $("status-large"),
+  statusChecker: $("status-checker"),
+  activityIssues: $("activity-issues"),
   statusEncoding: $("status-encoding"),
   statusLineEnding: $("status-line-ending"),
   toggleSidebar: $("toggle-sidebar"),
@@ -91,13 +98,16 @@ async function guard(action: () => unknown) {
 const editor = new TabbedEditor($("editor"), {
   changed: refresh,
   pathChanged: (buffer) => buffer.path && addRecent(buffer.path),
+  bufferEvent: (buffer, event) => checker.handle(buffer, event),
 });
+const checker = new FractalChecker(editor, () => settings, refresh);
 const tabBar = new TabBar($("tabbar"), editor, (buffer) => void guard(() => editor.close(buffer)));
 const tree = new FileTree($("navigator"), {
   openFile: (path) => void guard(() => openPath(path)),
   openFolder: () => void guard(openFolderDialog),
   create: (kind, dir, name) => (kind === "file" ? createFile(dir, name) : createFolder(dir, name)),
   rename: renameEntry,
+  move: moveEntry,
   remove: trashEntry,
   contextMenu: (entry) => void guard(() => showTreeMenu(entry)),
   error: (text) => void message(text, { title: "Fractal Editor", kind: "error" }),
@@ -137,6 +147,7 @@ function refresh() {
         : (buffer.note ?? "Ready");
 
   ui.statusLarge.hidden = !buffer?.large;
+  renderIssues(buffer);
   if (buffer) {
     const head = buffer.state.selection.main.head;
     const line = buffer.state.doc.lineAt(head);
@@ -155,6 +166,47 @@ function refresh() {
       active: buffer?.path ?? null,
     });
   }
+}
+
+/** Issue counts in the activity pill, and the checker's state in the status bar. */
+let lastIssues = "";
+function renderIssues(buffer: Buffer | null) {
+  let errors = 0;
+  let warnings = 0;
+  if (buffer) {
+    forEachDiagnostic(buffer.state, (d) => {
+      if (d.severity === "error") errors++;
+      else if (d.severity === "warning") warnings++;
+    });
+  }
+  const fractal = buffer !== null && isFractalFile(buffer.path);
+  const { compiler, failure, problem } = checker.status;
+  const checkerNote =
+    !fractal || settings.fractalDiagnostics === "off"
+      ? ""
+      : failure
+        ? "Check failed"
+        : compiler === null
+          ? problem?.includes("doesn't report errors")
+            ? "Compiler outdated · syntax errors only"
+            : "No compiler · syntax errors only"
+          : "";
+  const key = `${errors}|${warnings}|${checkerNote}|${failure}|${problem}`;
+  if (key === lastIssues) return;
+  lastIssues = key;
+
+  ui.activityIssues.hidden = errors + warnings === 0;
+  ui.activityIssues.replaceChildren();
+  for (const [count, kind] of [[errors, "error"], [warnings, "warning"]] as const) {
+    if (!count) continue;
+    const item = document.createElement("span");
+    item.className = "count";
+    item.append(icon(kind, `issue-icon ${kind}`), String(count));
+    ui.activityIssues.append(item);
+  }
+  ui.statusChecker.hidden = !checkerNote;
+  ui.statusChecker.textContent = checkerNote;
+  ui.statusChecker.title = failure ?? problem ?? "";
 }
 
 /** Xcode-style breadcrumb: workspace › folders › file. */
@@ -193,9 +245,15 @@ function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
 let settings: Settings = defaultSettings;
 
 function applySettings(next: Settings) {
+  const recheck =
+    next.fractalCompiler !== settings.fractalCompiler || next.fractalDiagnostics !== settings.fractalDiagnostics;
   settings = next;
   applyAppearance(next);
   editor.applySettings(next);
+  if (recheck) {
+    checker.status = { compiler: undefined, failure: null, problem: null };
+    checker.recheckAll();
+  }
 }
 
 const changeSettings = (patch: Partial<Settings>) => guard(() => updateSettings(patch));
@@ -265,6 +323,14 @@ async function openFolderDialog() {
 
 async function renameEntry(path: string, name: string) {
   const to = await renamePath(path, name);
+  editor.pathMoved(path, to);
+  moveRecent(path, to);
+  return to;
+}
+
+/** Drag and drop in the navigator. */
+async function moveEntry(path: string, dir: string) {
+  const to = await movePath(path, dir);
   editor.pathMoved(path, to);
   moveRecent(path, to);
   return to;
@@ -471,6 +537,9 @@ const menuActions: Record<string, () => unknown> = {
   "font-bigger": () => changeSettings({ fontSize: settings.fontSize + 1 }),
   "font-smaller": () => changeSettings({ fontSize: settings.fontSize - 1 }),
   "font-reset": () => changeSettings({ fontSize: defaultSettings.fontSize }),
+  "jump-to-definition": () => editor.run(jumpToDefinition),
+  "next-issue": () => editor.run(nextDiagnostic),
+  "previous-issue": () => editor.run(previousDiagnostic),
   "toggle-sidebar": toggleSidebar,
   "show-project-navigator": () => focusPane("project"),
   "show-find-navigator": () => focusPane("find"),
@@ -496,6 +565,18 @@ void listen<WorkspaceChange>("workspace-changed", (e) => {
   void tree.refresh(e.payload.all ? "all" : e.payload.dirs);
 });
 
+// Files and folders dragged in from Finder open like "Open With…".
+const dropOverlay = $("drop-overlay");
+void getCurrentWebview().onDragDropEvent((e) => {
+  const drag = e.payload;
+  if (drag.type === "enter" || drag.type === "over") dropOverlay.hidden = false;
+  else dropOverlay.hidden = true;
+  if (drag.type === "drop" && drag.paths.length) {
+    void appWindow.setFocus();
+    void guard(() => invoke("open_dropped", { paths: drag.paths }));
+  }
+});
+
 // ⌘P also opens Open Quickly (the menu item owns ⇧⌘O, as in Xcode).
 document.addEventListener(
   "keydown",
@@ -510,6 +591,12 @@ document.addEventListener(
 );
 
 ui.statusLineEnding.addEventListener("click", () => editor.active?.toggleLineEnding());
+ui.statusChecker.addEventListener("click", () => void invoke("open_settings_window"));
+ui.activityIssues.addEventListener("click", () => {
+  // Toggle the issues list under the editor.
+  const open = editor.view.dom.querySelector(".cm-panel-lint");
+  editor.run(open ? closeLintPanel : openLintPanel);
+});
 
 void appWindow.onCloseRequested(async (event) => {
   try {
