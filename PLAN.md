@@ -207,7 +207,12 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - The system prompt tells Claude about Fractal: the compiler's path and
   how to build and run files and projects.
 - If Claude Code exits, the next message resumes the same conversation.
-- Next: keep conversations across launches (`--resume` picker); answer
+- Conversations are saved (app data `conversations/`, newest 200) per
+  folder and come back at launch and when switching folders; the 🕘 list
+  switches between them and deletes them. The next message resumes Claude
+  Code's own session (`--resume`); if Claude Code has since deleted it
+  (after ~30 days), the panel says so and carries on in a new session.
+- Next: answer
   Claude's multiple-choice questions (AskUserQuestion) in the panel; show
   Claude's edits as an inline diff in the editor with accept / reject;
   "Ask Claude about this error" from the console and issue banners;

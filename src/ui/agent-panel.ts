@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { AgentSession, tauriBackend, type AgentBackend, type PermissionMode } from "../agent/session";
-import type { Item } from "../agent/transcript";
+import { Transcript, type Item } from "../agent/transcript";
 import { renderMarkdown } from "../agent/markdown";
 import { icon, icons } from "./icons";
 import { fileIcon } from "./fileicons";
@@ -36,6 +36,14 @@ const MODEL_KEY = "agentModel";
 const CONTEXT_KEY = "agentContext";
 const WIDTH_KEY = "agentWidth";
 const OPEN_KEY = "agentOpen";
+/** Save this long after the last change (and at the end of every turn). */
+const SAVE_DELAY_MS = 800;
+
+interface ConversationSummary {
+  id: string;
+  title: string;
+  updatedAt: number;
+}
 
 /**
  * The agent panel on the right: a conversation with Claude Code about the
@@ -60,9 +68,24 @@ export class AgentPanel {
   private checked = false;
   private includeContext = localStorage.getItem(CONTEXT_KEY) !== "off";
   private lastVersion = -1;
+  /** Key of the saved conversation (ours, not Claude Code's session id). */
+  private conversationId: string = crypto.randomUUID();
+  /** The folder the conversation belongs to (set when it starts). */
+  private conversationWorkspace: string | null = null;
+  private saveTimer: number | undefined;
+  private savedVersion = -1;
+  private readonly historyList = $("agent-history-list");
 
   constructor(private readonly deps: AgentPanelDeps) {
     this.newSession();
+    $("agent-history").innerHTML = icons.clock;
+    $("agent-history").addEventListener("click", (e) => {
+      e.stopPropagation();
+      void this.toggleHistory();
+    });
+    document.addEventListener("click", (e) => {
+      if (!this.historyList.hidden && !this.historyList.contains(e.target as Node)) this.historyList.hidden = true;
+    });
     $("agent-new").innerHTML = icons.compose;
     $("agent-close").innerHTML = icons.close;
     $("agent-new").addEventListener("click", () => void this.newConversation());
@@ -102,8 +125,12 @@ export class AgentPanel {
     });
 
     this.initResizer();
-    if (localStorage.getItem(OPEN_KEY) === "1") this.toggle(true);
     this.render();
+  }
+
+  /** Reopen if it was open last time (call once settings are loaded). */
+  restoreVisibility() {
+    if (localStorage.getItem(OPEN_KEY) === "1") this.toggle(true);
   }
 
   get visible() {
@@ -139,36 +166,158 @@ export class AgentPanel {
       : "Not sent — click to include the open file and selection";
   }
 
-  /** Stop Claude Code (app quit or workspace change). */
+  /** Stop Claude Code and save (app quit). */
   async shutdown() {
-    await this.session.stop();
+    await this.leave();
   }
 
-  /** The workspace changed: the conversation belonged to the old folder. */
+  /**
+   * The folder changed (also at startup): put the old folder's conversation
+   * away and bring back the newest one for `workspace`.
+   */
   async workspaceChanged() {
-    if (this.session.transcript.items.length) await this.newConversation();
+    await this.leave();
+    this.historyList.hidden = true;
+    this.conversationId = crypto.randomUUID();
+    this.newSession();
+    await this.restoreLatest();
+    this.render();
   }
 
-  private newSession() {
+  private newSession(transcript?: Transcript) {
     this.session = new AgentSession(
       this.deps.backend ?? tauriBackend,
       () => ({
-        cwd: this.deps.workspace(),
+        cwd: this.conversationWorkspace,
         model: this.model.value,
         permissionMode: this.mode.value as PermissionMode,
         appendSystemPrompt: this.deps.systemPrompt(),
       }),
-      () => this.render(),
+      () => this.changed(),
+      transcript,
     );
     this.rendered = new WeakMap();
     this.lastVersion = -1;
+    this.savedVersion = this.session.transcript.version;
+    this.conversationWorkspace = this.deps.workspace();
+  }
+
+  private changed() {
+    this.render();
+    this.scheduleSave();
   }
 
   private async newConversation() {
-    await this.session.stop();
+    await this.leave();
+    this.conversationId = crypto.randomUUID();
     this.newSession();
     this.render();
     this.input.focus();
+  }
+
+  /** Stop the current conversation's process and save it. */
+  private async leave() {
+    await this.session.stop();
+    await this.save();
+  }
+
+  // ---------- Saving and history ----------
+
+  private scheduleSave() {
+    window.clearTimeout(this.saveTimer);
+    const t = this.session.transcript;
+    // The end of a turn is saved at once; streaming is saved after a pause.
+    this.saveTimer = window.setTimeout(() => void this.save(), t.activity === "idle" ? 0 : SAVE_DELAY_MS);
+  }
+
+  /** Write the conversation to disk if it changed (empty ones aren't kept). */
+  async save() {
+    window.clearTimeout(this.saveTimer);
+    const t = this.session.transcript;
+    if (!t.items.length || t.version === this.savedVersion) return;
+    this.savedVersion = t.version;
+    await invoke("conversation_save", {
+      id: this.conversationId,
+      workspace: this.conversationWorkspace,
+      title: t.title,
+      data: JSON.stringify(t.snapshot()),
+    }).catch((e) => console.warn("Couldn't save the conversation:", e));
+  }
+
+  /** Show a saved conversation (Claude Code resumes it with the next message). */
+  private async openConversation(id: string) {
+    const data = await invoke<string | null>("conversation_load", { id }).catch(() => null);
+    if (data === null) return;
+    await this.leave();
+    this.conversationId = id;
+    this.newSession(Transcript.restore(JSON.parse(data)));
+    this.render();
+    this.scroll.scrollTop = this.scroll.scrollHeight;
+  }
+
+  private async listConversations(): Promise<ConversationSummary[]> {
+    return invoke<ConversationSummary[]>("conversations_list", { workspace: this.deps.workspace() }).catch(() => []);
+  }
+
+  private async toggleHistory() {
+    if (!this.historyList.hidden) {
+      this.historyList.hidden = true;
+      return;
+    }
+    await this.save();
+    const list = await this.listConversations();
+    this.historyList.replaceChildren();
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No saved conversations for this folder.";
+      this.historyList.append(empty);
+    }
+    for (const c of list) {
+      const row = document.createElement("div");
+      row.className = "row" + (c.id === this.conversationId ? " current" : "");
+      row.dataset.id = c.id;
+      const title = document.createElement("span");
+      title.className = "title";
+      title.textContent = c.title;
+      const when = document.createElement("span");
+      when.className = "when";
+      when.textContent = ago(c.updatedAt);
+      when.title = new Date(c.updatedAt).toLocaleString();
+      const remove = document.createElement("button");
+      remove.className = "remove";
+      remove.title = "Delete Conversation";
+      remove.innerHTML = icons.close;
+      remove.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void this.deleteConversation(c.id, row);
+      });
+      row.append(title, when, remove);
+      row.addEventListener("click", () => {
+        this.historyList.hidden = true;
+        if (c.id !== this.conversationId) void this.openConversation(c.id);
+      });
+      this.historyList.append(row);
+    }
+    this.historyList.hidden = false;
+  }
+
+  private async deleteConversation(id: string, row: HTMLElement) {
+    await invoke("conversation_delete", { id }).catch(() => {});
+    row.remove();
+    if (id === this.conversationId) {
+      await this.session.stop();
+      this.conversationId = crypto.randomUUID();
+      this.newSession();
+      this.render();
+    }
+    if (!this.historyList.querySelector(".row")) this.historyList.hidden = true;
+  }
+
+  /** Show the most recent conversation for the current folder, if any. */
+  private async restoreLatest() {
+    const [latest] = await this.listConversations();
+    if (latest) await this.openConversation(latest.id);
   }
 
   private async check() {
@@ -618,4 +767,14 @@ export function prettyModel(id: string): string {
   const m = /claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id);
   if (!m) return id;
   return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] && m[3].length <= 2 ? `.${m[3]}` : ""}`;
+}
+
+/** "just now", "5 min ago", "3 h ago", "yesterday", or the date. */
+export function ago(time: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - time) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 2 * 86400) return "yesterday";
+  return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }

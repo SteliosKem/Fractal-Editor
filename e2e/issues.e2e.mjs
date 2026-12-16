@@ -225,6 +225,44 @@ try {
     assert.equal(await page.locator(".agent-user").count(), 0);
   });
 
+  await check("the conversation comes back after a restart", async () => {
+    await page.reload();
+    await page.waitForSelector("#agent-panel:not([hidden])");
+    await page.waitForSelector(".agent-user", { timeout: 5000 });
+    assert.match(await page.locator(".agent-user").textContent(), /^Why is there an error\?$/);
+    assert.equal(await page.locator(".agent-done").count(), 1);
+    assert.equal(await page.locator(".agent-tool.done").count(), 2);
+  });
+
+  await check("history switches conversations, and the next message resumes Claude Code's session", async () => {
+    await page.click("#agent-new");
+    await page.waitForSelector(".agent-empty");
+    await page.click("#agent-history");
+    await page.waitForSelector("#agent-history-list:not([hidden])");
+    assert.equal(await page.locator("#agent-history-list .row").count(), 1); // the empty one isn't kept
+    assert.match(await page.locator("#agent-history-list .row .title").textContent(), /Why is there an error\?/);
+    await shot("agent-history");
+    await page.click("#agent-history-list .row");
+    await page.waitForSelector(".agent-user");
+    await page.fill("#agent-input", "Undo that");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".agent-approval", { timeout: 5000 });
+    const starts = await page.evaluate(() => window.__test.agentStarts);
+    assert.equal(starts.at(-1).resume, "fake-session");
+    await page.click(".agent-approval button:first-child"); // Deny
+    await page.waitForFunction(() => document.querySelectorAll(".agent-done").length === 2, null, { timeout: 5000 });
+    assert.equal(await page.locator(".agent-user").count(), 2);
+  });
+
+  await check("deleting the open conversation clears the panel", async () => {
+    await page.click("#agent-history");
+    await page.waitForSelector("#agent-history-list:not([hidden]) .row");
+    await page.hover("#agent-history-list .row");
+    await page.click("#agent-history-list .row .remove");
+    await page.waitForSelector(".agent-empty");
+    assert.equal(await page.locator("#agent-history-list .row").count(), 0);
+  });
+
   await check("no page errors", () => assert.deepEqual(pageErrors, []));
 } finally {
   await browser.close();

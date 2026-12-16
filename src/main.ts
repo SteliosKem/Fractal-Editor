@@ -450,9 +450,10 @@ async function openFileDialog() {
 }
 
 async function openWorkspace(path: string | null) {
-  if (path !== tree.rootPath) await agent.workspaceChanged();
+  const changed = path !== tree.rootPath;
   await setWorkspace(path);
   await tree.setRoot(path);
+  if (changed) await agent.workspaceChanged();
   find.clear();
   if (path) localStorage.setItem("workspace", path);
   else localStorage.removeItem("workspace");
@@ -771,7 +772,8 @@ panel.onChange((_, visible) => togglePanelButton.classList.toggle("on", visible)
 
 void appWindow.onCloseRequested(async (event) => {
   try {
-    if (!(await editor.confirmCloseAll())) event.preventDefault();
+    if (!(await editor.confirmCloseAll())) return event.preventDefault();
+    await agent.shutdown(); // save the conversation and stop Claude Code
   } catch (err) {
     // e.g. a save failed: keep the window open and say why.
     event.preventDefault();
@@ -844,6 +846,9 @@ async function start() {
     // The folder may have moved or been deleted since last launch.
     await openWorkspace(workspace).catch(() => openWorkspace(null));
   }
+  // Without a folder, bring back the last folder-less conversation.
+  if (!tree.rootPath) await agent.workspaceChanged();
+  agent.restoreVisibility();
   await restoreSession();
   await guard(offerRecovery);
   // Files/folders passed by the OS open on top of the restored session.

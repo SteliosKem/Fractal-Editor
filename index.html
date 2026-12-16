@@ -100,9 +100,11 @@
         <header id="agent-header" data-tauri-drag-region>
           <span id="agent-title" data-tauri-drag-region>Claude</span>
           <span class="agent-spacer" data-tauri-drag-region></span>
+          <button id="agent-history" class="tool-button" title="Conversations"></button>
           <button id="agent-new" class="tool-button" title="New Conversation"></button>
           <button id="agent-close" class="tool-button" title="Hide Agent (⌥⌘0)"></button>
         </header>
+        <div id="agent-history-list" hidden></div>
         <div id="agent-scroll">
           <div id="agent-transcript"></div>
         </div>

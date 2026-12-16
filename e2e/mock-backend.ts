@@ -75,6 +75,10 @@ const SAMPLE_TREE = [
   [".gitignore", false, false],
 ].map(([name, is_dir, ignored]) => ({ name, path: `/p/${name}`, is_dir, ignored }));
 
+/** Saved agent conversations; kept in sessionStorage so a reload (a "restart") finds them. */
+const conversations: Record<string, { id: string; workspace: string | null; title: string; updatedAt: number; data: string }> =
+  JSON.parse(sessionStorage.getItem("e2eConversations") ?? "{}");
+
 /** Fake Claude Code: reads main.frc, streams a reply, asks to edit, finishes. */
 let agent: { onmessage: (line: string) => void } | null = null;
 let agentAnswer: ((behavior: string) => void) | null = null;
@@ -164,6 +168,27 @@ mockIPC(
         setTimeout(() => send("fake-shell$ "), 10);
         return id;
       }
+      case "conversations_list":
+        return Object.values(conversations)
+          .filter((c) => c.workspace === (a.workspace ?? null))
+          .sort((x, y) => y.updatedAt - x.updatedAt)
+          .map(({ data: _data, ...summary }) => summary);
+      case "conversation_load":
+        return conversations[String(a.id)]?.data ?? null;
+      case "conversation_save":
+        conversations[String(a.id)] = {
+          id: String(a.id),
+          workspace: (a.workspace as string | null) ?? null,
+          title: String(a.title),
+          updatedAt: Date.now(),
+          data: String(a.data),
+        };
+        sessionStorage.setItem("e2eConversations", JSON.stringify(conversations));
+        return null;
+      case "conversation_delete":
+        delete conversations[String(a.id)];
+        sessionStorage.setItem("e2eConversations", JSON.stringify(conversations));
+        return null;
       case "agent_find":
         return { path: "/fake/claude", problem: null };
       case "agent_start":

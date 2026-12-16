@@ -1,5 +1,6 @@
 mod agent;
 mod commands;
+mod conversations;
 mod env;
 mod fractal;
 mod menu;
@@ -38,6 +39,9 @@ pub fn run() {
         })
         .setup(|app| {
             app.manage(watch::FileWatcher::new(app.handle().clone())?);
+            app.manage(conversations::Conversations::new(
+                app.path().app_data_dir()?.join("conversations"),
+            )?);
             app.manage(recovery::Recovery::new(
                 app.path().app_data_dir()?.join("recovery"),
             )?);
@@ -69,6 +73,10 @@ pub fn run() {
             agent::agent_start,
             agent::agent_send,
             agent::agent_stop,
+            conversations::conversations_list,
+            conversations::conversation_load,
+            conversations::conversation_save,
+            conversations::conversation_delete,
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_kill,

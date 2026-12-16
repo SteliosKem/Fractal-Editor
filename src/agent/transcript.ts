@@ -37,6 +37,17 @@ export type Item =
   | { kind: "notice"; tone: "info" | "error"; text: string }
   | { kind: "done"; durationMs: number; costUsd?: number; turns?: number; error?: string };
 
+/** What's saved to disk for a conversation (see Transcript.snapshot). */
+export interface TranscriptSnapshot {
+  version: 1;
+  sessionId: string | null;
+  model: string | null;
+  items: Item[];
+}
+
+/** Tool output longer than this is cut when saved. */
+const SAVED_RESULT_MAX = 20_000;
+
 export type Activity = "idle" | "starting" | "thinking" | "writing" | "tool" | "waiting";
 
 type Json = Record<string, unknown>;
@@ -70,6 +81,46 @@ export class Transcript {
   private tools = new Map<string, Extract<Item, { kind: "tool" }>>();
   /** The assistant text being streamed, if any. */
   private live: Extract<Item, { kind: "text" }> | null = null;
+
+  /** A plain copy to save. Unfinished work is marked as interrupted. */
+  snapshot(): TranscriptSnapshot {
+    const items = this.items.map((item): Item => {
+      if (item.kind === "text") return { ...item, streaming: false };
+      if (item.kind !== "tool") return { ...item };
+      const tool = { ...item, input: { ...item.input } };
+      if (tool.result && tool.result.length > SAVED_RESULT_MAX)
+        tool.result = `${tool.result.slice(0, SAVED_RESULT_MAX)}\n… (cut when saved)`;
+      if (tool.approval) tool.approval = { ...tool.approval, state: tool.approval.state === "pending" ? "denied" : tool.approval.state };
+      if (tool.status === "running") tool.status = "error";
+      return tool;
+    });
+    return { version: 1, sessionId: this.sessionId, model: this.model, items };
+  }
+
+  /** A transcript from a snapshot (anything unexpected is dropped). */
+  static restore(data: unknown): Transcript {
+    const t = new Transcript();
+    const snap = obj(data);
+    if (!snap || snap.version !== 1) return t;
+    t.sessionId = str(snap.sessionId) ?? null;
+    t.model = str(snap.model) ?? null;
+    const kinds = new Set(["user", "text", "tool", "notice", "done"]);
+    for (const raw of Array.isArray(snap.items) ? snap.items : []) {
+      const item = obj(raw);
+      if (!item || !kinds.has(String(item.kind))) continue;
+      const restored = item as unknown as Item;
+      if (restored.kind === "tool") t.tools.set(restored.id, restored);
+      t.items.push(restored);
+    }
+    return t;
+  }
+
+  /** The first thing the user asked, for the history list. */
+  get title(): string {
+    const first = this.items.find((i): i is Extract<Item, { kind: "user" }> => i.kind === "user");
+    const line = first?.text.trim().split("\n")[0] ?? "";
+    return line.length > 80 ? `${line.slice(0, 79)}…` : line || "New Conversation";
+  }
 
   addUser(text: string) {
     this.items.push({ kind: "user", text });

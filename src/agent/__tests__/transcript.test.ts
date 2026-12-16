@@ -153,3 +153,78 @@ describe("AgentSession", () => {
     expect(session.busy).toBe(false);
   });
 });
+
+describe("saving conversations", () => {
+  it("round-trips through a snapshot, marking unfinished work as interrupted", () => {
+    const t = new Transcript();
+    t.addUser("Fix the error\nplease");
+    t.apply(init);
+    t.apply(toolUse);
+    t.apply({
+      type: "control_request",
+      request_id: "r1",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" }, tool_use_id: "t1" },
+    });
+    t.apply(stream({ type: "content_block_start", index: 0, content_block: { type: "text" } }));
+    t.apply(stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "partial" } }));
+
+    const restored = Transcript.restore(JSON.parse(JSON.stringify(t.snapshot())));
+    expect(restored.sessionId).toBe("s-1");
+    expect(restored.model).toBe("claude-opus-5-5");
+    expect(restored.title).toBe("Fix the error");
+    expect(restored.activity).toBe("idle");
+    expect(restored.items[1]).toMatchObject({ kind: "tool", status: "error", approval: { state: "denied" } });
+    expect(restored.items[2]).toEqual({ kind: "text", text: "partial", streaming: false });
+    expect(restored.pendingApprovals()).toHaveLength(0);
+
+    // The restored tool is still matched by id when results arrive later.
+    restored.apply(toolResult);
+    expect(restored.items[1]).toMatchObject({ status: "done", result: "hi" });
+  });
+
+  it("cuts very long tool output and ignores unknown data", () => {
+    const t = new Transcript();
+    t.apply(toolUse);
+    t.apply({ ...toolResult, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "x".repeat(30_000) }] } });
+    const saved = t.snapshot();
+    expect((saved.items[0] as { result: string }).result.length).toBeLessThan(21_000);
+    expect(Transcript.restore({ version: 2, items: [] }).items).toEqual([]);
+    expect(Transcript.restore({ version: 1, items: [{ kind: "evil" }, null, { kind: "user", text: "ok" }] }).items).toEqual([
+      { kind: "user", text: "ok" },
+    ]);
+    expect(new Transcript().title).toBe("New Conversation");
+  });
+});
+
+describe("resuming", () => {
+  it("starts over (keeping the transcript) when Claude Code no longer has the conversation", async () => {
+    let onLine: (line: string) => void = () => {};
+    const sent: Record<string, any>[] = [];
+    const starts: Record<string, unknown>[] = [];
+    const backend: AgentBackend = {
+      start: async (_cwd, options, cb) => {
+        starts.push(options);
+        onLine = cb;
+        return starts.length;
+      },
+      send: async (_id, line) => {
+        sent.push(JSON.parse(line));
+      },
+      stop: async () => {},
+    };
+    const restored = Transcript.restore({ version: 1, sessionId: "gone", model: null, items: [{ kind: "user", text: "earlier" }] });
+    const session = new AgentSession(backend, () => ({ cwd: "/p", model: "", permissionMode: "default", appendSystemPrompt: "" }), () => {}, restored);
+
+    await session.send("next question");
+    expect(starts[0]).toMatchObject({ resume: "gone" });
+    onLine(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["No conversation found with session ID: gone"] }));
+    onLine(JSON.stringify({ type: "_exit", code: 1, stderr: "No conversation found with session ID: gone" }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(starts[1]).toMatchObject({ resume: null });
+    expect(sent.filter((m) => m.type === "user").map((m) => m.message.content)).toEqual(["next question", "next question"]);
+    const kinds = session.transcript.items.map((i) => i.kind);
+    expect(kinds).toEqual(["user", "user", "notice"]);
+    expect(session.transcript.items.some((i) => i.kind === "done")).toBe(false);
+  });
+});

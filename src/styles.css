@@ -1036,3 +1036,46 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 #agent-send svg { width: 22px; height: 22px; }
 #agent-send:disabled { color: var(--label-3); }
 #agent-send.stop { color: var(--label); }
+
+/* Conversation history (drops down from the agent header) */
+#agent-history-list {
+  position: absolute;
+  top: calc(var(--toolbar-height) - 4px);
+  right: 10px;
+  left: 16px;
+  max-height: 60%;
+  overflow-y: auto;
+  z-index: 5;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--editor-bg);
+  border: 1px solid var(--separator);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+#agent-history-list[hidden] { display: none; }
+#agent-history-list .empty { padding: 10px; color: var(--label-2); text-align: center; }
+#agent-history-list .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 10px;
+  border-radius: 6px;
+}
+#agent-history-list .row:hover { background: var(--fill); }
+#agent-history-list .row.current { background: var(--fill-strong); }
+#agent-history-list .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-history-list .when { flex: none; color: var(--label-2); font-size: 11px; }
+#agent-history-list .remove {
+  flex: none;
+  width: 16px; height: 16px;
+  padding: 2px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--label-2);
+  visibility: hidden;
+}
+#agent-history-list .row:hover .remove { visibility: visible; }
+#agent-history-list .remove:hover { background: var(--fill-strong); color: var(--label); }
+#agent-history-list .remove svg { width: 100%; height: 100%; }

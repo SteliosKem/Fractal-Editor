@@ -62,6 +62,7 @@ src-tauri/           backend (Rust)
   src/terminal.rs    PTY sessions (shell, builds, programs), streamed out
   src/env.rs         login-shell PATH for the programs we start
   src/agent.rs       finds and runs Claude Code, streams its JSON lines
+  src/conversations.rs  saved agent conversations
   tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```

@@ -32,18 +32,27 @@ export const tauriBackend: AgentBackend = {
  * it again with `--resume` so the conversation continues.
  */
 export class AgentSession {
-  readonly transcript = new Transcript();
+  readonly transcript: Transcript;
   private id: number | null = null;
   private starting: Promise<number> | null = null;
   private requestCounter = 0;
   /** Set by stop(): the exit that follows is expected. */
   private stopping = false;
+  /** The last message, to send again if a resume fails. */
+  private lastSent: { text: string; extra: string } | null = null;
+  /** Started with --resume and Claude Code no longer has that conversation. */
+  private resumeLost = false;
+  /** This process has said hello (system/init). */
+  private initialized = false;
 
   constructor(
     private readonly backend: AgentBackend,
     private readonly options: () => StartOptions & { cwd: string | null },
     private readonly changed: () => void,
-  ) {}
+    transcript?: Transcript,
+  ) {
+    this.transcript = transcript ?? new Transcript();
+  }
 
   get running() {
     return this.id !== null;
@@ -57,6 +66,11 @@ export class AgentSession {
   async send(text: string, extra = "") {
     this.transcript.addUser(text);
     this.changed();
+    await this.deliver(text, extra);
+  }
+
+  private async deliver(text: string, extra: string) {
+    this.lastSent = { text, extra };
     try {
       const id = await this.ensureStarted();
       await this.write(id, {
@@ -133,6 +147,8 @@ export class AgentSession {
       )
       .then((id) => {
         this.id = id;
+        this.initialized = false;
+        this.resumeLost = false;
         return id;
       })
       .finally(() => {
@@ -149,6 +165,12 @@ export class AgentSession {
       return; // not a protocol line
     }
     if (message.type === "_exit") return this.exited(message);
+    if (message.type === "system" && message.subtype === "init") this.initialized = true;
+    // Resuming a conversation Claude Code has since deleted: it fails before init.
+    if (message.type === "result" && !this.initialized && isMissingConversation(message)) {
+      this.resumeLost = true;
+      return;
+    }
     if (message.type === "control_request") {
       const request = (message.request ?? {}) as Record<string, unknown>;
       // Only permission prompts are ours to answer; refuse the rest so nothing hangs.
@@ -166,6 +188,18 @@ export class AgentSession {
 
   private exited(message: Record<string, unknown>) {
     this.id = null;
+    if (this.resumeLost && this.lastSent) {
+      // Carry on without Claude Code's copy: same panel, new session.
+      this.resumeLost = false;
+      this.transcript.sessionId = null;
+      this.transcript.notice(
+        "Claude Code no longer has the earlier part of this conversation (it keeps conversations for about 30 days), so it continues without it.",
+      );
+      this.changed();
+      const { text, extra } = this.lastSent;
+      void this.deliver(text, extra);
+      return;
+    }
     const expected = this.stopping;
     this.stopping = false;
     if (this.transcript.activity !== "idle" || !expected) {
@@ -182,6 +216,11 @@ export class AgentSession {
     }
     this.changed();
   }
+}
+
+function isMissingConversation(message: Record<string, unknown>): boolean {
+  const errors = Array.isArray(message.errors) ? message.errors.join("\n") : String(message.result ?? "");
+  return /no conversation found/i.test(errors);
 }
 
 function lastLines(text: string, count = 6): string {
