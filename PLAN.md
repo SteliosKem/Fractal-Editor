@@ -212,9 +212,15 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   switches between them and deletes them. The next message resumes Claude
   Code's own session (`--resume`); if Claude Code has since deleted it
   (after ~30 days), the panel says so and carries on in a new session.
+- Claude's edits show in the editor as an inline diff (@codemirror/merge)
+  against the file's text from before (Claude Code reports it with each
+  Edit / Write): removed lines in red above the new ones, Accept / Reject
+  on each change, and a review bar with ‹ › and Accept All / Reject All;
+  edited files open in a tab marked ✦. Further edits to the same file join
+  the same review. Rejecting is an ordinary undoable edit (the file shows
+  as Edited until saved).
 - Next: answer
-  Claude's multiple-choice questions (AskUserQuestion) in the panel; show
-  Claude's edits as an inline diff in the editor with accept / reject;
+  Claude's multiple-choice questions (AskUserQuestion) in the panel;
   "Ask Claude about this error" from the console and issue banners;
   @-mention files; images; slash commands.
 

@@ -64,6 +64,16 @@ import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
 import { fileIcon } from "./ui/fileicons";
 import { AgentPanel, type EditorContext } from "./ui/agent-panel";
+import {
+  acceptAll,
+  endReview,
+  isReviewing,
+  nextChange,
+  pendingChanges,
+  previousChange,
+  rejectAll,
+  startReview,
+} from "./editor/review";
 
 const isMac = navigator.userAgent.includes("Mac");
 document.documentElement.classList.toggle("mac", isMac);
@@ -175,6 +185,7 @@ const agent = new AgentPanel({
     }),
   openSettings: () => void invoke("open_settings_window"),
   claudePath: () => settings.claudePath,
+  fileEdited: (path, original) => void guard(() => reviewAgentEdit(path, original)),
   visibilityChanged: (visible) => {
     $("toggle-agent").classList.toggle("active", visible);
     $("toggle-agent").title = `${visible ? "Hide" : "Show"} Agent (⌥⌘0)`;
@@ -182,6 +193,56 @@ const agent = new AgentPanel({
 });
 agentContextChanged = () => agent.updateContext();
 $("toggle-agent").innerHTML = icons.sparkle;
+
+// ---------- Reviewing Claude's edits ----------
+
+/** Show Claude's edit to `path` as an inline diff against `original`. */
+async function reviewAgentEdit(path: string, original: string | null) {
+  const focused = document.activeElement as HTMLElement | null;
+  let buffer = editor.find(path);
+  if (buffer?.hasEdits) return; // the user typed meanwhile: the disk-change prompt decides
+  if (buffer) {
+    buffer.reloadFromDisk(await readFile(path)); // don't wait for the watcher
+    editor.activate(buffer);
+  } else {
+    await openPath(path);
+    buffer = editor.find(path);
+  }
+  if (!buffer || buffer.large) return;
+  startReview(buffer, original ?? "", reviewSettled);
+  reviewSettled();
+  focused?.focus(); // keep typing to Claude if that's where you were
+}
+
+/** End reviews with nothing left to decide; update the bar and tabs. */
+function reviewSettled() {
+  for (const buffer of editor.buffers) {
+    if (isReviewing(buffer.state) && pendingChanges(buffer.state) === 0) endReview(buffer);
+  }
+  refresh();
+}
+
+function renderReviewBar(buffer: Buffer | null) {
+  const count = buffer ? pendingChanges(buffer.state) : 0;
+  const bar = $("review-bar");
+  bar.hidden = !buffer || !isReviewing(buffer.state);
+  if (bar.hidden) return;
+  $("review-text").textContent = `Claude changed this file · ${count} ${count === 1 ? "change" : "changes"} to review`;
+}
+
+$("review-bar").querySelector(".review-mark")!.innerHTML = icons.sparkle;
+$("review-prev").innerHTML = icons.chevron;
+$("review-next").innerHTML = icons.chevron;
+$("review-prev").addEventListener("click", () => previousChange(editor.view) && editor.view.focus());
+$("review-next").addEventListener("click", () => nextChange(editor.view) && editor.view.focus());
+$("review-accept-all").addEventListener("click", () => {
+  if (editor.active) acceptAll(editor.active);
+  reviewSettled();
+});
+$("review-reject-all").addEventListener("click", () => {
+  if (editor.active) rejectAll(editor.active);
+  reviewSettled();
+});
 $("toggle-agent").addEventListener("click", () => agent.toggle());
 
 /** What Claude Code should know about this editor and the Fractal toolchain. */
@@ -234,6 +295,7 @@ let sessionReady = false;
 function refresh() {
   agentContextChanged();
   const buffer = editor.active;
+  renderReviewBar(buffer);
   const workspace = tree.rootPath;
   ui.main.classList.toggle("no-editor", !buffer);
   ui.newFile.disabled = ui.newFolder.disabled = !workspace;

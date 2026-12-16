@@ -50,6 +50,7 @@ src/                 frontend (TypeScript, Vite)
   runner.ts          Build / Run / Stop for Fractal projects and files
   agent/             Claude Code protocol: transcript model, session, Markdown
   ui/agent-panel.ts  the agent panel (chat, tool calls, permission prompts)
+  editor/review.ts   inline diff of the agent's edits (accept / reject)
   ui/fileicons.ts    per-file-type icons
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers

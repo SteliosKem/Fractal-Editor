@@ -2,6 +2,7 @@ import type { Buffer } from "../editor/buffer";
 import type { TabbedEditor } from "../editor/tabbed";
 import { icon } from "./icons";
 import { fileIcon } from "./fileicons";
+import { isReviewing } from "../editor/review";
 
 /** Pixels the pointer must travel before a press on a tab becomes a drag. */
 const DRAG_THRESHOLD = 4;
@@ -27,7 +28,7 @@ export class TabBar {
 
   render() {
     const { buffers, active } = this.editor;
-    const signature = buffers.map((b) => `${b.id}:${b.name}:${b.dirty}:${b === active}`).join("|");
+    const signature = buffers.map((b) => `${b.id}:${b.name}:${b.dirty}:${b === active}:${isReviewing(b.state)}`).join("|");
     if (signature === this.signature) return;
     this.signature = signature;
 
@@ -35,7 +36,8 @@ export class TabBar {
     this.el.replaceChildren(
       ...buffers.map((buffer) => {
         const tab = document.createElement("div");
-        tab.className = "tab" + (buffer === active ? " active" : "") + (buffer.dirty ? " dirty" : "");
+        tab.className =
+          "tab" + (buffer === active ? " active" : "") + (buffer.dirty ? " dirty" : "") + (isReviewing(buffer.state) ? " review" : "");
         tab.dataset.id = buffer.id;
         tab.title = buffer.path ?? buffer.name;
 

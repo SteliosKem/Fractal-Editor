@@ -1,3 +1,4 @@
+import { reviewCompartment } from "./review";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, type Command, type ViewUpdate } from "@codemirror/view";
 import { setDiagnosticsEffect } from "@codemirror/lint";
@@ -59,6 +60,7 @@ export class TabbedEditor implements BufferHost {
         baseExtensions(),
         this.config.of(configExtensions(this.settings, large)),
         this.language.of(large ? [] : languageFor(path)),
+        reviewCompartment.of([]),
         this.listener,
       ],
     });

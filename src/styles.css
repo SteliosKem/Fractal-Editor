@@ -1079,3 +1079,67 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 #agent-history-list .row:hover .remove { visibility: visible; }
 #agent-history-list .remove:hover { background: var(--fill-strong); color: var(--label); }
 #agent-history-list .remove svg { width: 100%; height: 100%; }
+
+/* ---------- Reviewing the agent's edits (inline diff) ---------- */
+#review-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 12px;
+  font-size: 12px;
+  background: color-mix(in srgb, #d97757 10%, var(--editor-bg));
+  border-bottom: 1px solid color-mix(in srgb, #d97757 30%, var(--separator));
+}
+#review-bar[hidden] { display: none; }
+#review-bar .review-mark { width: 13px; height: 13px; color: #d97757; display: grid; }
+#review-bar .review-mark svg { width: 13px; height: 13px; }
+#review-text { color: var(--label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.review-spacer { flex: 1; }
+#review-bar button {
+  border: none;
+  border-radius: 5px;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--label);
+  background: var(--fill-strong);
+  white-space: nowrap;
+}
+#review-bar button.primary { background: var(--accent); color: #fff; }
+#review-bar .review-nav { width: 22px; padding: 3px; background: none; color: var(--label-2); display: grid; place-items: center; }
+#review-bar .review-nav:hover { background: var(--fill); color: var(--label); }
+#review-bar .review-nav svg { width: 11px; height: 11px; }
+#review-prev svg { transform: rotate(180deg); }
+
+.tab.review .name::after { content: " ✦"; color: #d97757; font-size: 10px; }
+
+#editor .cm-insertedLine,
+#editor .cm-changedLine { background: color-mix(in srgb, var(--run-green) 13%, transparent); }
+#editor .cm-changedText { background: color-mix(in srgb, var(--run-green) 28%, transparent); }
+#editor .cm-deletedChunk { background: color-mix(in srgb, var(--syn-invalid) 10%, transparent); position: relative; }
+#editor .cm-deletedChunk .cm-deletedText,
+#editor .cm-deletedLine del { background: color-mix(in srgb, var(--syn-invalid) 22%, transparent); text-decoration: none; }
+#editor .cm-deletedChunk .cm-deletedLine { opacity: 0.85; }
+#editor .cm-changeGutter { width: 3px; padding: 0; }
+#editor .cm-changedLineGutter { background: var(--run-green); }
+#editor .cm-deletedLineGutter { background: var(--syn-invalid); }
+#editor .cm-chunkButtons {
+  position: absolute;
+  top: 2px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+}
+#editor .cm-chunkButtons button {
+  border: none;
+  border-radius: 5px;
+  padding: 1px 8px;
+  font: 11px var(--font-ui);
+  color: #fff;
+  cursor: default;
+}
+#editor .cm-review-accept { background: var(--run-green); }
+#editor .cm-review-reject { background: var(--syn-invalid); }

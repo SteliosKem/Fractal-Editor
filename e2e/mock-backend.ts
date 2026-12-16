@@ -79,6 +79,9 @@ const SAMPLE_TREE = [
 const conversations: Record<string, { id: string; workspace: string | null; title: string; updatedAt: number; data: string }> =
   JSON.parse(sessionStorage.getItem("e2eConversations") ?? "{}");
 
+/** File contents written by the app or the fake agent (others read as SOURCE). */
+const files: Record<string, string> = {};
+
 /** Fake Claude Code: reads main.frc, streams a reply, asks to edit, finishes. */
 let agent: { onmessage: (line: string) => void } | null = null;
 let agentAnswer: ((behavior: string) => void) | null = null;
@@ -109,7 +112,17 @@ async function agentTurn() {
     });
   });
   agentAnswer = null;
-  if (behavior === "allow") result("t2", "The file /p/main.frc has been updated.");
+  if (behavior === "allow") {
+    // Like Claude Code: write the file, report its text from before.
+    const original = files["/p/main.frc"] ?? SOURCE;
+    files["/p/main.frc"] = original.replace(input.old_string, input.new_string);
+    agentSay({
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: "t2", content: "The file /p/main.frc has been updated." }] },
+      parent_tool_use_id: null,
+      tool_use_result: { filePath: "/p/main.frc", oldString: input.old_string, newString: input.new_string, originalFile: original },
+    });
+  }
   else agentSay({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", content: "The user denied this action.", is_error: true }] }, parent_tool_use_id: null });
   assistant({ type: "text", text: behavior === "allow" ? "Fixed — `main` now returns `x`.\n\n- Removed the undefined name\n- Build with ⌘B" : "OK, I left the file unchanged." });
   agentSay({ type: "result", subtype: "success", is_error: false, duration_ms: 4200, total_cost_usd: 0.012, num_turns: 3, session_id: "fake-session" });
@@ -133,7 +146,7 @@ mockIPC(
       case "file_size":
         return SOURCE.length; // also: "the build produced the program"
       case "read_file":
-        return { text: SOURCE, encoding: "utf8", line_ending: "lf" };
+        return { text: files[String(a.path)] ?? SOURCE, encoding: "utf8", line_ending: "lf" };
       case "check_fractal":
         return {
           compiler: "/fake/Fractal",
@@ -151,6 +164,7 @@ mockIPC(
         return "/cache/builds/main";
       case "write_file":
         hooks.saved.push(String(a.path));
+        files[String(a.path)] = String(a.contents);
         return null;
       case "terminal_kill":
         exit(Number(a.id), null);

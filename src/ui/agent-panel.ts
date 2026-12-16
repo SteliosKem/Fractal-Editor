@@ -24,6 +24,8 @@ export interface AgentPanelDeps {
   /** The claudePath setting. */
   claudePath(): string;
   visibilityChanged(visible: boolean): void;
+  /** Claude changed a file; `original` is its text before (null: it created it). */
+  fileEdited?(path: string, original: string | null): void;
   backend?: AgentBackend;
 }
 
@@ -205,6 +207,18 @@ export class AgentPanel {
   private changed() {
     this.render();
     this.scheduleSave();
+    this.reportEdits();
+  }
+
+  /** Tools whose file edit was already handed to the editor. */
+  private reportedEdits = new WeakSet<object>();
+
+  private reportEdits() {
+    for (const item of this.session.transcript.items) {
+      if (item.kind !== "tool" || !item.fileChange || this.reportedEdits.has(item)) continue;
+      this.reportedEdits.add(item);
+      this.deps.fileEdited?.(item.fileChange.path, item.fileChange.original);
+    }
   }
 
   private async newConversation() {

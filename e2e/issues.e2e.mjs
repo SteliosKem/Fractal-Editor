@@ -219,6 +219,22 @@ try {
     await shot("agent-done");
   });
 
+  await check("Claude's edit shows as an inline diff; Reject puts the old line back", async () => {
+    await page.waitForSelector("#review-bar:not([hidden])", { timeout: 5000 });
+    assert.match(await page.locator("#review-text").textContent(), /Claude changed this file · 1 change to review/);
+    assert.match(await page.locator(".cm-deletedChunk").textContent(), /return undefinedName;/);
+    assert.match(await page.locator(".cm-content").textContent(), /return x;/);
+    assert.equal(await page.locator(".tab.active.review").count(), 1);
+    await shot("agent-review");
+    await page.dispatchEvent(".cm-review-reject", "mousedown");
+    await page.waitForSelector("#review-bar[hidden]", { state: "attached", timeout: 3000 });
+    const text = await page.locator(".cm-content").textContent();
+    assert.match(text, /return undefinedName;/);
+    assert.doesNotMatch(text, /return x;/);
+    assert.equal(await page.locator(".tab.review").count(), 0);
+    assert.equal(await page.locator(".tab.active.dirty").count(), 1); // the revert is an ordinary edit
+  });
+
   await check("New Conversation clears the transcript", async () => {
     await page.click("#agent-new");
     await page.waitForSelector(".agent-empty");

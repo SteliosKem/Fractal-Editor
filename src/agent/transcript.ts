@@ -33,6 +33,8 @@ export type Item =
       status: "running" | "done" | "error";
       result?: string;
       approval?: Approval;
+      /** For a file edit that went through: the file and its text before (null: created). Not saved. */
+      fileChange?: { path: string; original: string | null };
     }
   | { kind: "notice"; tone: "info" | "error"; text: string }
   | { kind: "done"; durationMs: number; costUsd?: number; turns?: number; error?: string };
@@ -87,7 +89,8 @@ export class Transcript {
     const items = this.items.map((item): Item => {
       if (item.kind === "text") return { ...item, streaming: false };
       if (item.kind !== "tool") return { ...item };
-      const tool = { ...item, input: { ...item.input } };
+      const { fileChange: _unsaved, ...rest } = item;
+      const tool = { ...rest, input: { ...item.input } };
       if (tool.result && tool.result.length > SAVED_RESULT_MAX)
         tool.result = `${tool.result.slice(0, SAVED_RESULT_MAX)}\n… (cut when saved)`;
       if (tool.approval) tool.approval = { ...tool.approval, state: tool.approval.state === "pending" ? "denied" : tool.approval.state };
@@ -187,7 +190,7 @@ export class Transcript {
         this.assistant(obj(message.message) ?? {});
         break;
       case "user":
-        this.toolResults(obj(message.message) ?? {});
+        this.toolResults(obj(message.message) ?? {}, obj(message.tool_use_result));
         break;
       case "result":
         this.result(message);
@@ -261,8 +264,11 @@ export class Transcript {
     }
   }
 
-  private toolResults(message: Json) {
+  private toolResults(message: Json, output?: Json) {
     const content = Array.isArray(message.content) ? message.content : [];
+    // Edit / Write report the file's text before the change (Claude Code 2.1).
+    const changed = output && str(output.filePath);
+    const original = output && "originalFile" in output ? output.originalFile : undefined;
     for (const raw of content) {
       const block = obj(raw);
       if (block?.type !== "tool_result") continue;
@@ -270,6 +276,8 @@ export class Transcript {
       if (!tool) continue;
       tool.result = resultText(block.content);
       tool.status = block.is_error ? "error" : "done";
+      if (!block.is_error && changed && (typeof original === "string" || original === null))
+        tool.fileChange = { path: changed, original };
       if (tool.approval?.state === "pending") tool.approval.state = "allowed";
     }
     if (this.activity !== "waiting") this.activity = "thinking";

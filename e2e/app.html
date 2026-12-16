@@ -58,6 +58,15 @@
         </header>
         <div id="tabbar" role="tablist" hidden></div>
         <div id="jumpbar"></div>
+        <div id="review-bar" hidden>
+          <span class="review-mark"></span>
+          <span id="review-text"></span>
+          <span class="review-spacer"></span>
+          <button id="review-prev" class="review-nav" title="Previous Change"></button>
+          <button id="review-next" class="review-nav" title="Next Change"></button>
+          <button id="review-reject-all" title="Put the file back as it was before Claude's edits">Reject All</button>
+          <button id="review-accept-all" class="primary" title="Keep all of Claude's edits">Accept All</button>
+        </div>
         <div id="editor">
           <div id="no-editor">No Editor</div>
         </div>
