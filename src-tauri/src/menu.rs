@@ -210,6 +210,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .fullscreen();
 
+    let product = SubmenuBuilder::new(app, "Product")
+        .item(&item(app, "run", "Run", "CmdOrCtrl+R")?)
+        .item(&item(app, "build", "Build", "CmdOrCtrl+B")?)
+        .item(&item(app, "stop", "Stop", "CmdOrCtrl+.")?);
+
     let window = SubmenuBuilder::new(app, "Window")
         .minimize()
         .maximize()
@@ -249,6 +254,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&edit.build()?)
         .item(&editor.build()?)
         .item(&view.build()?)
+        .item(&product.build()?)
         .item(&window.build()?)
         .build()
 }

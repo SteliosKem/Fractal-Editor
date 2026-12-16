@@ -1,4 +1,5 @@
 mod commands;
+mod env;
 mod fractal;
 mod menu;
 mod open;
@@ -42,6 +43,7 @@ pub fn run() {
                 app.handle().clone(),
                 app.path().app_config_dir()?,
             )?);
+            env::warm_up();
             open::queue(app.handle(), open::paths_from_args());
             Ok(())
         })
@@ -59,6 +61,7 @@ pub fn run() {
             settings::open_settings_window,
             fractal::check_fractal,
             fractal::find_fractal_compiler,
+            fractal::fractal_build_dir,
             terminal::terminal_spawn,
             terminal::terminal_write,
             terminal::terminal_resize,

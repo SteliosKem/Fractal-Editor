@@ -12,15 +12,50 @@ interface TestHooks {
   terminalWrites: string[];
   /** Emit an app event, e.g. a menu command: emit("menu", "undo"). */
   emit: typeof emit;
+  /** Make the fake compiler fail with an error, or the program never exit. */
+  buildFails: boolean;
+  programHangs: boolean;
+  /** Commands run in the Output pane, and files saved. */
+  commands: string[][];
+  saved: string[];
 }
-const hooks: TestHooks = { terminalWrites: [], emit };
+const hooks: TestHooks = {
+  terminalWrites: [],
+  emit,
+  buildFails: false,
+  programHangs: false,
+  commands: [],
+  saved: [],
+};
 (window as unknown as { __test: TestHooks }).__test = hooks;
 
 let opened = false;
-let shell: { onmessage: (data: ArrayBuffer) => void } | null = null;
+type Sink = { onmessage: (data: ArrayBuffer) => void };
+let shell: Sink | null = null;
+let shellId = 0;
+let nextId = 1;
 let line = "";
 const encoder = new TextEncoder();
-const send = (text: string) => shell?.onmessage(encoder.encode(text).buffer as ArrayBuffer);
+const sendTo = (sink: Sink | null, text: string) => sink?.onmessage(encoder.encode(text).buffer as ArrayBuffer);
+const send = (text: string) => sendTo(shell, text);
+/** The PTY session ends (as Rust reports it). */
+const exit = (id: number, code: number | null) => setTimeout(() => void emit("terminal-exit", { id, code }), 20);
+
+/** Fake compiler and program, run in the Output pane. */
+function runCommand(id: number, sink: Sink, command: string[]) {
+  hooks.commands.push(command);
+  if (command[0] === "/fake/Fractal") {
+    if (hooks.buildFails) {
+      setTimeout(() => {
+        sendTo(sink, "\x1b[91mError\x1b[0m: Undefined name 'undefinedName'\r\nmain.frc 4:11:  return undefinedName;\r\n");
+        exit(id, 1);
+      }, 20);
+    } else exit(id, 0);
+    return;
+  }
+  setTimeout(() => sendTo(sink, "Hello from Fractal!\r\n"), 20);
+  if (!hooks.programHangs) exit(id, 0);
+}
 
 mockWindows("main");
 mockIPC(
@@ -34,7 +69,7 @@ mockIPC(
         opened = true;
         return [{ path: "/p/main.frc", is_dir: false }];
       case "file_size":
-        return SOURCE.length;
+        return SOURCE.length; // also: "the build produced the program"
       case "read_file":
         return { text: SOURCE, encoding: "utf8", line_ending: "lf" };
       case "check_fractal":
@@ -47,12 +82,31 @@ mockIPC(
       case "list_recovered":
       case "list_dir":
         return [];
-      // A fake shell: echoes what's typed, "runs" a line on Enter.
-      case "terminal_spawn":
-        shell = a.onData as typeof shell;
+      case "find_fractal_compiler":
+        return { path: "/fake/Fractal", problem: null };
+      case "fractal_build_dir":
+        return "/cache/builds/main";
+      case "write_file":
+        hooks.saved.push(String(a.path));
+        return null;
+      case "terminal_kill":
+        exit(Number(a.id), null);
+        return null;
+      // Commands (build, run) go to the Output pane; otherwise a fake shell
+      // that echoes what's typed and "runs" a line on Enter.
+      case "terminal_spawn": {
+        const id = nextId++;
+        if (Array.isArray(a.command)) {
+          runCommand(id, a.onData as Sink, a.command as string[]);
+          return id;
+        }
+        shell = a.onData as Sink;
+        shellId = id;
         setTimeout(() => send("fake-shell$ "), 10);
-        return 1;
+        return id;
+      }
       case "terminal_write": {
+        if (Number(a.id) !== shellId) return null;
         const data = String(a.data);
         hooks.terminalWrites.push(data);
         if (data === "\r") {

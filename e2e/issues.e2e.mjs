@@ -121,6 +121,70 @@ try {
     assert.ok(!(await page.locator("#terminal").isVisible()));
   });
 
+  // ---------- Build & Run ----------
+  const outputText = () => page.locator("#output .xterm-rows").textContent();
+  const status = () => page.locator("#activity-status").textContent();
+  const waitForOutput = (text) =>
+    page.waitForFunction((t) => document.querySelector("#output .xterm-rows")?.textContent?.includes(t), text, { timeout: 5000 });
+
+  await check("Run saves edits, builds, then runs the program in the Output tab", async () => {
+    await page.click(".cm-content");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" ");
+    await page.click("#run-button");
+    await waitForOutput("Program exited with code 0");
+    const text = await outputText();
+    assert.match(text, /▸ Building main\.frc/);
+    assert.match(text, /✓ Build Succeeded/);
+    assert.match(text, /Hello from Fractal!/);
+    assert.equal(await status(), "Finished · exit code 0");
+    const run = await page.evaluate(() => ({ commands: window.__test.commands, saved: window.__test.saved }));
+    assert.deepEqual(run.commands, [["/fake/Fractal", "-f", "/p/main.frc", "-o", "/cache/builds/main"], ["/cache/builds/main/main"]]);
+    assert.deepEqual(run.saved, ["/p/main.frc"]);
+  });
+  await shot("output");
+
+  await check("a failed build shows the error with a link that jumps to the code", async () => {
+    await page.evaluate(() => (window.__test.buildFails = true));
+    await page.evaluate(() => window.__test.emit("menu", "build"));
+    await waitForOutput("Build Failed");
+    assert.equal(await status(), "Build Failed");
+    // Click "main.frc 4:11:" in the output.
+    const at = await page.evaluate(() => {
+      const walker = document.createTreeWalker(document.querySelector("#output .xterm-rows"), NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const i = node.textContent.indexOf("main.frc 4:11:");
+        if (i < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, i + 2);
+        range.setEnd(node, i + 3);
+        const r = range.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      }
+      return null;
+    });
+    assert.ok(at, "the location is in the output");
+    await page.mouse.move(at.x, at.y);
+    await page.waitForTimeout(200);
+    await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(200);
+    assert.match(await page.locator("#status-pos").textContent(), /Line: 4\s+Col: 12/);
+    await page.evaluate(() => (window.__test.buildFails = false));
+  });
+
+  await check("Stop ends a running program", async () => {
+    await page.evaluate(() => (window.__test.programHangs = true));
+    await page.click("#run-button");
+    await waitForOutput("Hello from Fractal!");
+    assert.match(await status(), /^Running /);
+    assert.equal(await page.locator("#stop-button").isDisabled(), false);
+    await page.click("#stop-button");
+    await waitForOutput("Stopped.");
+    assert.equal(await status(), "Stopped");
+    assert.equal(await page.locator("#stop-button").isDisabled(), true);
+    await page.evaluate(() => (window.__test.programHangs = false));
+  });
+
   await check("no page errors", () => assert.deepEqual(pageErrors, []));
 } finally {
   await browser.close();

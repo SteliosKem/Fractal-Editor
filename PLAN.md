@@ -165,10 +165,22 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - Later: several terminals; run the compiler's output (`Fractal build`) in it
   (Step 8); clickable file:line links in terminal output.
 
-## Step 8 — Tooling integration
-- Run/build command for the language with an output panel (Rust spawns the
-  process, streams stdout/stderr; clickable error locations).
-- Optional: integrated formatter on save.
+## Step 8 — Tooling integration ✅
+- Product menu: Run (⌘R), Build (⌘B), Stop (⌘.); ▶ / ■ in the toolbar.
+- Target: a workspace with `build_config.json` builds as a project
+  (`Fractal build`, program at `<BuildPath>/intermediate/<Name>`); otherwise
+  the active `.frc` file (`Fractal -f <file> -o <app cache>/builds/…`, so the
+  source folder stays clean). Edited Fractal files are saved first.
+- Output tab: the compiler's colored output and the program, each in a real
+  PTY (programs can read input); `file line:col` locations are clickable and
+  jump to the code; toolbar shows Building… / Build Succeeded / Build Failed
+  / Running … / Finished · exit code N / Stopped.
+- Programs we start get the login shell's PATH (read once, like VS Code), so
+  Homebrew's `nasm` etc. are found when the app is launched from Finder —
+  also used for compiler checks.
+- Verified with the real compiler: builds and runs (`return 42` → exit 42).
+- Not done: format on save (Fractal has no formatter yet); Clean Build
+  Folder; build settings (architecture) in the UI.
 
 ## Step 9 — Ship
 - Windows/Linux window chrome: Mica on Windows, custom window controls if

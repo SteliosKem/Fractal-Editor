@@ -739,7 +739,16 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 .console-issue.error .kind { color: var(--syn-invalid); font-weight: 600; }
 .console-issue.warning .kind { color: #e0a800; font-weight: 600; }
 
-#terminal { padding: 4px 0 0 8px; background: var(--editor-bg); }
+#terminal, #output { padding: 4px 0 0 8px; background: var(--editor-bg); }
+
+/* Run / Stop in the toolbar (Xcode-style) */
+.run-buttons { display: flex; gap: 2px; margin-right: 12px; }
+.run-buttons .tool-button svg { width: 15px; height: 15px; }
+.run-buttons .tool-button:disabled { opacity: 0.35; }
+.run-buttons .tool-button:disabled:hover { background: none; }
+#activity-status.building, #activity-status.running { color: var(--accent); }
+#activity-status.succeeded, #activity-status.finished { color: var(--syn-function); }
+#activity-status.failed { color: var(--syn-invalid); }
 
 #statusbar .status-spacer { flex: 1; }
 #toggle-panel { display: flex; align-items: center; gap: 5px; }

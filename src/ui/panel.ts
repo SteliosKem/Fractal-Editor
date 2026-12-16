@@ -1,5 +1,5 @@
 /** The bottom panel's tabs. */
-export type PanelTab = "console" | "terminal";
+export type PanelTab = "console" | "output" | "terminal";
 
 const MIN_HEIGHT = 90;
 const DEFAULT_HEIGHT = 220;
@@ -9,7 +9,7 @@ const DEFAULT_HEIGHT = 220;
  * Resizable by its top edge; open state, tab and height are remembered.
  */
 export class BottomPanel {
-  tab: PanelTab = localStorage.getItem("panelTab") === "terminal" ? "terminal" : "console";
+  tab: PanelTab = (["console", "output", "terminal"] as const).find((t) => t === localStorage.getItem("panelTab")) ?? "console";
   private listeners: ((tab: PanelTab, visible: boolean) => void)[] = [];
 
   constructor(private el: HTMLElement) {

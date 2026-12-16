@@ -1,0 +1,216 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { TabbedEditor } from "./editor/tabbed";
+import { baseName } from "./editor/buffer";
+import { isFractalFile } from "./checker";
+import { fileSize, readFile } from "./fs";
+import { isWithin } from "./paths";
+import type { Settings } from "./settings";
+import type { OutputView } from "./ui/terminal";
+import type { OutputLocation } from "./ui/xterm";
+
+export type RunnerState = "idle" | "building" | "succeeded" | "failed" | "running" | "finished" | "stopped";
+
+/** What Build compiles. */
+export interface BuildTarget {
+  /** A project (folder with build_config.json) or a single .frc file. */
+  kind: "project" | "file";
+  name: string;
+  /** Where the compiler runs. */
+  cwd: string;
+  /** Compiler arguments (after the compiler itself). */
+  args: string[];
+  /** The program the build produces. */
+  executable: string;
+  /** Where relative file names in compiler output live. */
+  sourceDir: string;
+}
+
+interface BuildConfig {
+  Name?: string;
+  SourcePath?: string;
+  BuildPath?: string;
+}
+
+const isWindows = navigator.userAgent.includes("Windows");
+const sep = isWindows ? "\\" : "/";
+const join = (...parts: string[]) => parts.filter(Boolean).join(sep).replace(/[\\/]+/g, sep);
+const dirOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")));
+
+const BOLD = "\x1b[1m";
+const DIM = "\x1b[2m";
+const RED = "\x1b[31m";
+const GREEN = "\x1b[32m";
+const RESET = "\x1b[0m";
+
+export interface RunnerDeps {
+  editor: TabbedEditor;
+  output: OutputView;
+  workspace: () => string | null;
+  settings: () => Settings;
+  /** Open a file and select a 1-based line / 0-based column. */
+  reveal: (path: string, line: number, col: number) => Promise<void>;
+  /** Show the Output tab. */
+  showOutput: () => void;
+  /** State changed (toolbar status, buttons). */
+  changed: () => void;
+}
+
+/**
+ * Build and Run (Xcode's ⌘B / ⌘R): saves Fractal files, runs the compiler
+ * — `Fractal build` for a project, `Fractal -f` for a single file — then the
+ * program, all in the Output tab.
+ */
+export class Runner {
+  state: RunnerState = "idle";
+  /** Short status for the toolbar, e.g. "Build Succeeded". */
+  message = "";
+  private target: BuildTarget | null = null;
+  /** Bumped by Stop and by each new run, so an old run stops after its current step. */
+  private generation = 0;
+
+  constructor(private deps: RunnerDeps) {
+    deps.output.linkLocations((location) => void this.openLocation(location));
+  }
+
+  get busy() {
+    return this.state === "building" || this.state === "running";
+  }
+
+  /** The build target: the workspace's project, else the active .frc file. */
+  async findTarget(): Promise<BuildTarget | string> {
+    const root = this.deps.workspace();
+    if (root) {
+      const config = await readFile(join(root, "build_config.json")).then(
+        (file) => JSON.parse(file.text) as BuildConfig,
+        () => null,
+      );
+      if (config) {
+        if (!config.Name) return "build_config.json has no \"Name\".";
+        return {
+          kind: "project",
+          name: config.Name,
+          cwd: root,
+          args: ["build"],
+          executable: join(root, config.BuildPath ?? "build", "intermediate", config.Name + (isWindows ? ".exe" : "")),
+          sourceDir: join(root, config.SourcePath ?? "src"),
+        };
+      }
+    }
+    const path = this.deps.editor.active?.path ?? null;
+    if (isFractalFile(path)) {
+      const outDir = await invoke<string>("fractal_build_dir", { path });
+      const stem = baseName(path).replace(/\.frc$/i, "");
+      return {
+        kind: "file",
+        name: baseName(path),
+        cwd: dirOf(path!),
+        args: ["-f", path!, "-o", outDir],
+        executable: join(outDir, stem + (isWindows ? ".exe" : "")),
+        sourceDir: dirOf(path!),
+      };
+    }
+    return "Open a Fractal (.frc) file, or a project folder with build_config.json, to build it.";
+  }
+
+  /** Build, and run the program if `run` and the build succeeds. */
+  async build(run = false) {
+    if (this.busy) await this.stop();
+    const generation = ++this.generation;
+    const { output } = this.deps;
+    output.clear();
+    this.deps.showOutput();
+    this.set("building", "Building…");
+
+    const target = await this.findTarget();
+    if (typeof target === "string") return this.fail(target);
+    this.target = target;
+
+    const { path: compiler, problem } = await invoke<{ path: string | null; problem: string | null }>(
+      "find_fractal_compiler",
+      { setting: this.deps.settings().fractalCompiler },
+    );
+    if (!compiler) return this.fail(problem ?? "The Fractal compiler wasn't found.");
+
+    // Like Xcode: save edited files before building.
+    if (!(await this.saveFiles(target))) return this.fail("Build cancelled: a file couldn't be saved.");
+    if (generation !== this.generation) return;
+
+    output.line(`${BOLD}▸ Building ${target.name}${RESET}  ${DIM}${[compiler, ...target.args].join(" ")}${RESET}`);
+    const started = performance.now();
+    const code = await output.run([compiler, ...target.args], target.cwd).catch((err) => {
+      output.line(`${RED}${String(err)}${RESET}`);
+      return -1;
+    });
+    if (generation !== this.generation) return; // stopped
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+
+    if (code !== 0) {
+      output.line(`${RED}${BOLD}✗ Build Failed${RESET}  ${DIM}exit code ${code ?? "unknown"} · ${seconds} s${RESET}`);
+      return this.set("failed", "Build Failed");
+    }
+    output.line(`${GREEN}${BOLD}✓ Build Succeeded${RESET}  ${DIM}${seconds} s${RESET}`);
+    if (!run) return this.set("succeeded", "Build Succeeded");
+
+    if (!(await fileSize(target.executable).then(() => true, () => false))) {
+      return this.fail(`The build didn't produce ${target.executable}.`);
+    }
+    output.line();
+    output.line(`${BOLD}▸ Running ${baseName(target.executable)}${RESET}`);
+    this.set("running", `Running ${baseName(target.executable)}`);
+    this.deps.output.focus(); // so the program can read input
+    const exit = await output.run([target.executable], target.cwd).catch((err) => {
+      output.line(`${RED}${String(err)}${RESET}`);
+      return -1;
+    });
+    if (generation !== this.generation) return;
+    output.line(`\r\n${DIM}Program exited with code ${exit ?? "unknown"}${RESET}`);
+    this.set("finished", `Finished · exit code ${exit ?? "?"}`);
+  }
+
+  /** Stop the build or the running program. */
+  async stop() {
+    if (!this.busy) return;
+    this.generation++;
+    await this.deps.output.kill();
+    this.deps.output.line(`\r\n${DIM}Stopped.${RESET}`);
+    this.set("stopped", "Stopped");
+  }
+
+  private async saveFiles(target: BuildTarget) {
+    const scope = target.kind === "project" ? target.cwd : null;
+    for (const buffer of this.deps.editor.buffers) {
+      if (!buffer.hasEdits || !isFractalFile(buffer.path)) continue;
+      if (scope && !isWithin(buffer.path!, scope)) continue;
+      try {
+        if (!(await buffer.save())) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** A `file line:col` link in the output: find the file and go there. */
+  private async openLocation({ file, line, col }: OutputLocation) {
+    const name = baseName(file);
+    const candidates = [
+      ...(/^([/\\]|[A-Za-z]:)/.test(file) ? [file] : []),
+      ...this.deps.editor.buffers.filter((b) => b.path && baseName(b.path) === name).map((b) => b.path!),
+      ...(this.target ? [join(this.target.sourceDir, file), join(this.target.cwd, file)] : []),
+    ];
+    for (const path of candidates) {
+      if (await fileSize(path).then(() => true, () => false)) return this.deps.reveal(path, line, col);
+    }
+  }
+
+  private fail(reason: string) {
+    this.deps.output.line(`${RED}${BOLD}✗ ${reason}${RESET}`);
+    this.set("failed", "Build Failed");
+  }
+
+  private set(state: RunnerState, message: string) {
+    this.state = state;
+    this.message = message;
+    this.deps.changed();
+  }
+}

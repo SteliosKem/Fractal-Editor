@@ -84,18 +84,9 @@ fn is_executable(path: &Path) -> bool {
     meta.is_file()
 }
 
-/// Folders to look in. Apps started from Finder don't get the shell's PATH,
-/// so the usual install locations are added explicitly.
+/// Folders to look in (the login shell's PATH and install folders; see env.rs).
 fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    if let Some(home) = home {
-        dirs.extend([".local/bin", "bin", ".cargo/bin"].map(|d| home.join(d)));
-    }
-    dirs
+    crate::env::path_dirs().to_vec()
 }
 
 fn expand_home(path: &str) -> PathBuf {
@@ -304,6 +295,7 @@ pub fn run_compiler(
     let result = (|| {
         std::fs::write(&file, source).map_err(|e| e.to_string())?;
         let mut child = Command::new(compiler)
+            .env("PATH", crate::env::path_var())
             .arg("-f")
             .arg(&file)
             .arg("-o")
@@ -405,6 +397,30 @@ pub async fn check_fractal(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Where to build a single .frc file (outside the user's folders): a
+/// folder per source file in the app's cache.
+#[tauri::command]
+pub fn fractal_build_dir<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: PathBuf,
+) -> Result<PathBuf, String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use tauri::Manager;
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    let stem = check_file_name(Some(&path))
+        .trim_end_matches(".frc")
+        .to_string();
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("builds")
+        .join(format!("{stem}-{:016x}", hasher.finish()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
 }
 
 /// Which compiler this setting would use, or why none (for the settings window).

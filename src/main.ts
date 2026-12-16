@@ -12,7 +12,8 @@ import { forEachDiagnostic, nextDiagnostic, previousDiagnostic } from "@codemirr
 import { FractalChecker, isFractalFile } from "./checker";
 import { BottomPanel } from "./ui/panel";
 import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
-import { TerminalView } from "./ui/terminal";
+import { OutputView, TerminalView } from "./ui/terminal";
+import { Runner } from "./runner";
 import { jumpToDefinition } from "./language/fractal";
 import { findNext, findPrevious, gotoLine, openSearchPanel } from "@codemirror/search";
 import { invoke } from "@tauri-apps/api/core";
@@ -79,6 +80,8 @@ const ui = {
   statusLarge: $("status-large"),
   statusChecker: $("status-checker"),
   activityIssues: $("activity-issues"),
+  runButton: $("run-button") as HTMLButtonElement,
+  stopButton: $("stop-button") as HTMLButtonElement,
   statusEncoding: $("status-encoding"),
   statusLineEnding: $("status-line-ending"),
   toggleSidebar: $("toggle-sidebar"),
@@ -106,8 +109,28 @@ const editor = new TabbedEditor($("editor"), {
 const checker = new FractalChecker(editor, () => settings, refresh);
 const panel = new BottomPanel($("bottom-panel"));
 const terminal = new TerminalView($("terminal"), () => tree.rootPath);
+const output = new OutputView($("output"));
 panel.onChange((tab, visible) => {
   if (visible && tab === "terminal") terminal.show();
+  if (visible && tab === "output") output.show();
+});
+$("output-clear").addEventListener("click", () => output.clear());
+
+const runner = new Runner({
+  editor,
+  output,
+  workspace: () => tree.rootPath,
+  settings: () => settings,
+  reveal: async (path, line, col) => {
+    await openPath(path);
+    const buffer = editor.find(path);
+    if (!buffer || editor.active !== buffer) return;
+    const l = buffer.state.doc.line(Math.min(Math.max(line, 1), buffer.state.doc.lines));
+    const at = Math.min(l.from + col, l.to);
+    editor.select(at, at);
+  },
+  showOutput: () => panel.show("output"),
+  changed: () => refresh(),
 });
 $("terminal-restart").addEventListener("click", () => void terminal.restart().then(() => terminal.focus()));
 const devConsole = new DevConsole($("console"), document.querySelectorAll<HTMLButtonElement>(".panel-filter"), (issue) => {
@@ -152,7 +175,13 @@ function refresh() {
   ui.projectName.textContent = workspace ? baseName(workspace) : "Fractal Editor";
   ui.projectSubtitle.textContent = buffer?.name ?? "No Editor";
   ui.activityName.textContent = buffer?.name ?? "Fractal Editor";
-  ui.activityStatus.textContent = !buffer
+  // A build or run in progress (or its result) takes the status, like Xcode.
+  ui.activityStatus.className = runner.state === "idle" ? "" : runner.state;
+  ui.runButton.disabled = false;
+  ui.stopButton.disabled = !runner.busy;
+  ui.activityStatus.textContent = runner.state !== "idle"
+    ? runner.message
+    : !buffer
     ? "Ready"
     : buffer.missingOnDisk
       ? "Deleted on Disk"
@@ -286,7 +315,9 @@ function applySettings(next: Settings) {
   settings = next;
   applyAppearance(next);
   editor.applySettings(next);
-  terminal.applyTheme(next.fontFamily ? `${next.fontFamily}, monospace` : undefined, next.fontSize);
+  const font = next.fontFamily ? `${next.fontFamily}, monospace` : undefined;
+  terminal.applyTheme(font, next.fontSize);
+  output.applyTheme(font, next.fontSize);
   if (recheck) {
     checker.status = { compiler: undefined, failure: null, problem: null, checkedAt: null };
     checker.recheckAll();
@@ -577,6 +608,9 @@ const menuActions: Record<string, () => unknown> = {
   "jump-to-definition": () => editor.run(jumpToDefinition),
   "next-issue": () => editor.run(nextDiagnostic),
   "previous-issue": () => editor.run(previousDiagnostic),
+  build: () => runner.build(false),
+  run: () => runner.build(true),
+  stop: () => runner.stop(),
   "toggle-console": () => panel.toggle("console"),
   "toggle-terminal": () => panel.toggle("terminal"),
   "toggle-sidebar": toggleSidebar,
@@ -641,6 +675,10 @@ document.addEventListener(
 ui.statusLineEnding.addEventListener("click", () => editor.active?.toggleLineEnding());
 ui.statusChecker.addEventListener("click", () => void invoke("open_settings_window"));
 ui.activityIssues.addEventListener("click", () => panel.toggle("console"));
+ui.runButton.append(icon("play"));
+ui.stopButton.append(icon("stop"));
+ui.runButton.addEventListener("click", () => void guard(() => runner.build(true)));
+ui.stopButton.addEventListener("click", () => void guard(() => runner.stop()));
 
 const togglePanelButton = $("toggle-panel");
 togglePanelButton.append(icon("panel"), "Console");

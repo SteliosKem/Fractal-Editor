@@ -49,6 +49,8 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "FractalEditor");
+        // Tools installed with Homebrew etc. (apps from Finder get a minimal PATH).
+        cmd.env("PATH", crate::env::path_var());
         // Apps started from Finder have no locale; shells then mangle UTF-8.
         if std::env::var_os("LANG").is_none() {
             cmd.env("LANG", "en_US.UTF-8");
@@ -147,15 +149,18 @@ struct TerminalExit {
     code: Option<u32>,
 }
 
-/// Start a shell in `cwd` (default: home). Output goes to `on_data`; when it
-/// ends, a `terminal-exit` event is emitted. Returns the terminal's id.
+/// Start a shell (or `command`, e.g. a build or the program being run) in
+/// `cwd` (default: home). Output goes to `on_data`; when it ends, a
+/// `terminal-exit` event is emitted. Returns the terminal's id.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn terminal_spawn<R: Runtime>(
     app: AppHandle<R>,
     cwd: Option<PathBuf>,
     cols: u16,
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
+    command: Option<Vec<String>>,
     terminals: State<'_, Terminals>,
 ) -> Result<u32, String> {
     let home = std::env::var_os("HOME")
@@ -165,12 +170,19 @@ pub fn terminal_spawn<R: Runtime>(
         .filter(|d| d.is_dir())
         .or(home)
         .unwrap_or_else(|| PathBuf::from("/"));
-    let (shell, args) = default_shell();
+    let (program, args): (String, Vec<String>) = match command {
+        Some(command) if !command.is_empty() => (command[0].clone(), command[1..].to_vec()),
+        _ => {
+            let (shell, args) = default_shell();
+            (shell, args.into_iter().map(String::from).collect())
+        }
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let id = terminals.next_id.fetch_add(1, Ordering::Relaxed) + 1;
     let sessions = terminals.sessions.clone();
 
     let session = Session::spawn(
-        &shell,
+        &program,
         &args,
         &cwd,
         (cols, rows),

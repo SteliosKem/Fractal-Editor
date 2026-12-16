@@ -40,6 +40,10 @@
 
       <main id="main">
         <header id="toolbar" data-tauri-drag-region>
+          <div class="run-buttons">
+            <button id="run-button" class="tool-button" title="Run (⌘R)"></button>
+            <button id="stop-button" class="tool-button" title="Stop (⌘.)" disabled></button>
+          </div>
           <div class="toolbar-title">
             <div id="project-name">Fractal Editor</div>
             <div id="project-subtitle"></div>
@@ -61,11 +65,15 @@
           <header id="panel-bar">
             <div class="panel-tabs" role="tablist">
               <button class="panel-tab" data-tab="console">Console<span id="console-badge" class="badge" hidden></span></button>
+              <button class="panel-tab" data-tab="output">Output</button>
               <button class="panel-tab" data-tab="terminal">Terminal</button>
             </div>
             <div class="panel-actions" data-tab="console">
               <button class="panel-filter" data-severity="error" title="Show Errors">Errors</button>
               <button class="panel-filter" data-severity="warning" title="Show Warnings">Warnings</button>
+            </div>
+            <div class="panel-actions" data-tab="output">
+              <button id="output-clear" class="panel-button" title="Clear the Output">Clear</button>
             </div>
             <div class="panel-actions" data-tab="terminal">
               <button id="terminal-restart" class="panel-button" title="Restart the Shell">Restart</button>
@@ -73,6 +81,7 @@
             <button id="panel-close" class="panel-button" title="Hide (⇧⌘Y)">✕</button>
           </header>
           <div id="console" class="panel-body" data-tab="console" tabindex="0"></div>
+          <div id="output" class="panel-body" data-tab="output"></div>
           <div id="terminal" class="panel-body" data-tab="terminal"></div>
         </section>
         <footer id="statusbar">
