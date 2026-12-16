@@ -21,6 +21,8 @@ export interface Settings {
   fractalCompiler: string;
   /** When to check Fractal files with the compiler. */
   fractalDiagnostics: "whileTyping" | "onSave" | "off";
+  /** Claude Code for the agent panel; empty = look it up. */
+  claudePath: string;
 }
 
 export const defaultSettings: Settings = {
@@ -40,6 +42,7 @@ export const defaultSettings: Settings = {
   largeFileMb: 5,
   fractalCompiler: "",
   fractalDiagnostics: "whileTyping",
+  claudePath: "",
 };
 
 interface SettingsInfo {

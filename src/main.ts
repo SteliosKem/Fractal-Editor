@@ -62,6 +62,8 @@ import { FindNavigator, type MatchLocation } from "./ui/find";
 import { QuickOpen, type QuickOpenItem } from "./ui/quickopen";
 import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
+import { fileIcon } from "./ui/fileicons";
+import { AgentPanel, type EditorContext } from "./ui/agent-panel";
 
 const isMac = navigator.userAgent.includes("Mac");
 document.documentElement.classList.toggle("mac", isMac);
@@ -101,6 +103,8 @@ async function guard(action: () => unknown) {
 
 // ---------- Editor, tabs, navigator ----------
 
+/** Set once the agent panel exists (refresh runs before that). */
+let agentContextChanged = () => {};
 const editor = new TabbedEditor($("editor"), {
   changed: refresh,
   pathChanged: (buffer) => buffer.path && addRecent(buffer.path),
@@ -156,11 +160,79 @@ const quickOpen = new QuickOpen(
   quickOpenSuggestions,
 );
 
+const agent = new AgentPanel({
+  workspace: () => tree.rootPath,
+  systemPrompt: agentSystemPrompt,
+  context: editorContext,
+  beforeSend: saveEditedFiles,
+  open: (path, line) =>
+    void guard(async () => {
+      await openPath(path);
+      const buffer = editor.find(path);
+      if (!line || !buffer || editor.active !== buffer) return;
+      const l = buffer.state.doc.line(Math.min(Math.max(line, 1), buffer.state.doc.lines));
+      editor.select(l.from, l.from);
+    }),
+  openSettings: () => void invoke("open_settings_window"),
+  claudePath: () => settings.claudePath,
+  visibilityChanged: (visible) => {
+    $("toggle-agent").classList.toggle("active", visible);
+    $("toggle-agent").title = `${visible ? "Hide" : "Show"} Agent (⌥⌘0)`;
+  },
+});
+agentContextChanged = () => agent.updateContext();
+$("toggle-agent").innerHTML = icons.sparkle;
+$("toggle-agent").addEventListener("click", () => agent.toggle());
+
+/** What Claude Code should know about this editor and the Fractal toolchain. */
+function agentSystemPrompt(): string {
+  const compiler = checker.status.compiler;
+  return [
+    "You are running inside Fractal Editor, a code editor made for the Fractal programming language",
+    "(statically typed, compiles to x86-64 NASM assembly; sources end in .frc; https://github.com/SteliosKem/Fractal).",
+    compiler
+      ? `The Fractal compiler is at ${compiler}.`
+      : "The Fractal compiler was not found; if you need it, ask the user where it is.",
+    "Compile and run one file with `<compiler> -f <file.frc> -o <output folder>` (the program is <output folder>/<file name without .frc>).",
+    "A folder with a build_config.json is a project: build it with `<compiler> build` run from that folder.",
+    "The compiler prints errors as `Error: message` followed by `file line:col`.",
+    "The user sees your file edits in the editor as you make them. Keep changes focused on what they ask.",
+  ].join(" ");
+}
+
+/** The open file and selection, for the agent (relative to the workspace). */
+function editorContext(): EditorContext | null {
+  const buffer = editor.active;
+  if (!buffer?.path) return null;
+  const root = tree.rootPath;
+  const rel = root && buffer.path.startsWith(root + "/") ? buffer.path.slice(root.length + 1) : buffer.path;
+  const sel = buffer.state.selection.main;
+  const doc = buffer.state.doc;
+  if (sel.empty) {
+    return { label: baseName(buffer.path), text: `<editor-context>The user has ${rel} open in the editor (cursor on line ${doc.lineAt(sel.head).number}).</editor-context>` };
+  }
+  const from = doc.lineAt(sel.from).number;
+  const to = doc.lineAt(sel.to).number;
+  const selected = doc.sliceString(sel.from, Math.min(sel.to, sel.from + 8000));
+  return {
+    label: `${baseName(buffer.path)}:${from}${to !== from ? `-${to}` : ""}`,
+    text: `<editor-context>The user has ${rel} open with lines ${from}-${to} selected:\n\`\`\`\n${selected}\n\`\`\`</editor-context>`,
+  };
+}
+
+/** Save edited files (with a path) so Claude Code reads what's on screen. */
+async function saveEditedFiles() {
+  for (const buffer of editor.buffers) {
+    if (buffer.path && buffer.hasEdits) await buffer.save().catch(() => false);
+  }
+}
+
 let lastTitle = "";
 /** Set once startup has restored tabs, so the half-restored state isn't saved. */
 let sessionReady = false;
 
 function refresh() {
+  agentContextChanged();
   const buffer = editor.active;
   const workspace = tree.rootPath;
   ui.main.classList.toggle("no-editor", !buffer);
@@ -300,7 +372,7 @@ function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
     crumb.className = "crumb";
     const label = document.createElement("span");
     label.textContent = part;
-    crumb.append(icon(last ? "file" : "folder", last ? "" : "folder"), label);
+    crumb.append(fileIcon(part, !last), label);
     ui.jumpbar.append(crumb);
   });
 }
@@ -308,6 +380,7 @@ function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
 // ---------- Settings ----------
 
 let settings: Settings = defaultSettings;
+let previousClaudePath = "";
 
 function applySettings(next: Settings) {
   const recheck =
@@ -318,6 +391,10 @@ function applySettings(next: Settings) {
   const font = next.fontFamily ? `${next.fontFamily}, monospace` : undefined;
   terminal.applyTheme(font, next.fontSize);
   output.applyTheme(font, next.fontSize);
+  if (next.claudePath !== previousClaudePath) {
+    previousClaudePath = next.claudePath;
+    agent.recheck();
+  }
   if (recheck) {
     checker.status = { compiler: undefined, failure: null, problem: null, checkedAt: null };
     checker.recheckAll();
@@ -373,6 +450,7 @@ async function openFileDialog() {
 }
 
 async function openWorkspace(path: string | null) {
+  if (path !== tree.rootPath) await agent.workspaceChanged();
   await setWorkspace(path);
   await tree.setRoot(path);
   find.clear();
@@ -620,6 +698,7 @@ const menuActions: Record<string, () => unknown> = {
   "open-quickly": () => quickOpen.show(),
   "next-tab": () => editor.cycle(1),
   "previous-tab": () => editor.cycle(-1),
+  "toggle-agent": () => agent.toggle(),
 };
 
 /** Menu commands that act on the editor's text. */
@@ -633,6 +712,11 @@ void listen<string>("menu", (e) => {
   const id = e.payload;
   // ⌘Z etc. while typing in the terminal belong to the terminal, not the editor.
   if (EDITOR_COMMANDS.has(id) && $("bottom-panel").contains(document.activeElement)) return;
+  // …and in the agent's message field, to the field.
+  if (EDITOR_COMMANDS.has(id) && $("agent-panel").contains(document.activeElement)) {
+    if (id === "undo" || id === "redo") document.execCommand(id);
+    return;
+  }
   if (id.startsWith("recent:")) return void guard(() => openRecent(id.slice("recent:".length)));
   void guard(() => menuActions[id]?.());
 });

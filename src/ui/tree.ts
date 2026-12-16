@@ -1,6 +1,7 @@
 import { listDir, type DirEntry } from "../fs";
 import { isWithin } from "../paths";
 import { icon } from "./icons";
+import { fileIcon } from "./fileicons";
 
 export type NewItemKind = "file" | "folder";
 
@@ -350,7 +351,7 @@ export class FileTree {
     ghost.className = "drag-ghost";
     const name = document.createElement("span");
     name.textContent = row.entry.name;
-    ghost.append(icon(row.entry.is_dir ? "folder" : "file", row.entry.is_dir ? "folder" : ""), name);
+    ghost.append(fileIcon(row.entry.name, row.entry.is_dir), name);
     document.body.append(ghost);
     this.drag = { row, ghost, target: null, springTimer: undefined, springPath: null };
     this.el.classList.add("dragging");
@@ -648,7 +649,7 @@ export class FileTree {
       name.textContent = entry.name;
     }
 
-    row.append(chevron, icon(entry.is_dir ? "folder" : "file", entry.is_dir ? "folder" : ""), name);
+    row.append(chevron, fileIcon(entry.name, entry.is_dir, open), name);
     this.el.append(row);
     if (renaming) this.appendEditError(depth);
 

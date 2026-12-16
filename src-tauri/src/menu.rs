@@ -192,6 +192,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "CmdOrCtrl+Shift+Y",
         )?)
         .item(&item(app, "toggle-terminal", "Show Terminal", "Ctrl+`")?)
+        .item(&item(app, "toggle-agent", "Show Agent", "Alt+CmdOrCtrl+0")?)
         .separator()
         .item(&MenuItemBuilder::with_id("toggle-word-wrap", "Wrap Lines").build(app)?)
         .item(&item(

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { icon } from "./icons";
+import { fileIcon } from "./fileicons";
 
 export interface QuickOpenItem {
   path: string;
@@ -129,7 +129,7 @@ export class QuickOpen {
         text.className = "qo-text";
         text.append(highlight(chars, slash + 1, chars.length, matched, "qo-name"));
         if (slash > 0) text.append(highlight(chars, 0, slash, matched, "qo-dir"));
-        row.append(icon("file"), text);
+        row.append(fileIcon(item.relative.slice(item.relative.lastIndexOf("/") + 1)), text);
         return row;
       }),
     );

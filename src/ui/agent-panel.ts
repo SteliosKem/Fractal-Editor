@@ -1,0 +1,621 @@
+import { invoke } from "@tauri-apps/api/core";
+import { AgentSession, tauriBackend, type AgentBackend, type PermissionMode } from "../agent/session";
+import type { Item } from "../agent/transcript";
+import { renderMarkdown } from "../agent/markdown";
+import { icon, icons } from "./icons";
+import { fileIcon } from "./fileicons";
+
+export interface EditorContext {
+  /** Shown on the chip, e.g. "main.frc" or "main.frc:3-7". */
+  label: string;
+  /** Sent with the message (not shown in the transcript). */
+  text: string;
+}
+
+export interface AgentPanelDeps {
+  workspace(): string | null;
+  /** Instructions added to Claude Code's system prompt. */
+  systemPrompt(): string;
+  context(): EditorContext | null;
+  /** Save edited files so Claude reads what the user sees. */
+  beforeSend(): Promise<void>;
+  open(path: string, line?: number): void;
+  openSettings(): void;
+  /** The claudePath setting. */
+  claudePath(): string;
+  visibilityChanged(visible: boolean): void;
+  backend?: AgentBackend;
+}
+
+type ToolItem = Extract<Item, { kind: "tool" }>;
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const MODE_KEY = "agentMode";
+const MODEL_KEY = "agentModel";
+const CONTEXT_KEY = "agentContext";
+const WIDTH_KEY = "agentWidth";
+const OPEN_KEY = "agentOpen";
+
+/**
+ * The agent panel on the right: a conversation with Claude Code about the
+ * open project. Messages go to an AgentSession; the transcript re-renders
+ * from its items, reusing elements for items that haven't changed.
+ */
+export class AgentPanel {
+  private session!: AgentSession;
+  private readonly el = $("agent-panel");
+  private readonly scroll = $("agent-scroll");
+  private readonly list = $("agent-transcript");
+  private readonly input = $<HTMLTextAreaElement>("agent-input");
+  private readonly sendButton = $<HTMLButtonElement>("agent-send");
+  private readonly status = $("agent-status");
+  private readonly mode = $<HTMLSelectElement>("agent-mode");
+  private readonly model = $<HTMLSelectElement>("agent-model");
+  private readonly chip = $<HTMLButtonElement>("agent-context");
+  private readonly title = $("agent-title");
+  /** Rendered elements by item, with the signature they were built from. */
+  private rendered = new WeakMap<Item, { sig: string; el: HTMLElement }>();
+  private problem: string | null = null;
+  private checked = false;
+  private includeContext = localStorage.getItem(CONTEXT_KEY) !== "off";
+  private lastVersion = -1;
+
+  constructor(private readonly deps: AgentPanelDeps) {
+    this.newSession();
+    $("agent-new").innerHTML = icons.compose;
+    $("agent-close").innerHTML = icons.close;
+    $("agent-new").addEventListener("click", () => void this.newConversation());
+    $("agent-close").addEventListener("click", () => this.toggle(false));
+
+    this.mode.value = localStorage.getItem(MODE_KEY) ?? "default";
+    this.model.value = localStorage.getItem(MODEL_KEY) ?? "";
+    this.mode.addEventListener("change", () => {
+      localStorage.setItem(MODE_KEY, this.mode.value);
+      void this.session.setPermissionMode(this.mode.value as PermissionMode);
+    });
+    this.model.addEventListener("change", () => {
+      localStorage.setItem(MODEL_KEY, this.model.value);
+      void this.session.setModel(this.model.value);
+      this.renderTitle();
+    });
+
+    this.chip.addEventListener("click", () => {
+      this.includeContext = !this.includeContext;
+      localStorage.setItem(CONTEXT_KEY, this.includeContext ? "on" : "off");
+      this.updateContext();
+    });
+
+    this.input.addEventListener("input", () => this.autosize());
+    this.input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        void this.submit();
+      } else if (e.key === "Escape" && this.session.busy) {
+        e.preventDefault();
+        void this.session.interrupt();
+      }
+    });
+    this.sendButton.addEventListener("click", () => {
+      if (this.session.busy) void this.session.interrupt();
+      else void this.submit();
+    });
+
+    this.initResizer();
+    if (localStorage.getItem(OPEN_KEY) === "1") this.toggle(true);
+    this.render();
+  }
+
+  get visible() {
+    return !this.el.hidden;
+  }
+
+  toggle(show = !this.visible) {
+    this.el.hidden = !show;
+    localStorage.setItem(OPEN_KEY, show ? "1" : "0");
+    this.deps.visibilityChanged(show);
+    if (show) {
+      void this.check();
+      this.updateContext();
+      this.input.focus();
+    }
+  }
+
+  /** Focus the message field, opening the panel if needed. */
+  focus() {
+    if (!this.visible) this.toggle(true);
+    else this.input.focus();
+  }
+
+  /** Re-read the chip (the active file or selection changed). */
+  updateContext() {
+    const context = this.visible ? this.deps.context() : null;
+    this.chip.hidden = !context;
+    if (!context) return;
+    this.chip.replaceChildren(fileIcon(context.label.replace(/:.*$/, "")), context.label);
+    this.chip.classList.toggle("off", !this.includeContext);
+    this.chip.title = this.includeContext
+      ? "Claude sees this file and selection — click to leave it out"
+      : "Not sent — click to include the open file and selection";
+  }
+
+  /** Stop Claude Code (app quit or workspace change). */
+  async shutdown() {
+    await this.session.stop();
+  }
+
+  /** The workspace changed: the conversation belonged to the old folder. */
+  async workspaceChanged() {
+    if (this.session.transcript.items.length) await this.newConversation();
+  }
+
+  private newSession() {
+    this.session = new AgentSession(
+      this.deps.backend ?? tauriBackend,
+      () => ({
+        cwd: this.deps.workspace(),
+        model: this.model.value,
+        permissionMode: this.mode.value as PermissionMode,
+        appendSystemPrompt: this.deps.systemPrompt(),
+      }),
+      () => this.render(),
+    );
+    this.rendered = new WeakMap();
+    this.lastVersion = -1;
+  }
+
+  private async newConversation() {
+    await this.session.stop();
+    this.newSession();
+    this.render();
+    this.input.focus();
+  }
+
+  private async check() {
+    if (this.checked) return;
+    this.checked = true;
+    const info = await invoke<{ path: string | null; problem: string | null }>("agent_find", {
+      setting: this.deps.claudePath(),
+    }).catch((e) => ({ path: null, problem: String(e) }));
+    this.problem = info.problem;
+    this.render();
+  }
+
+  /** The claude path setting changed: look again. */
+  recheck() {
+    this.checked = false;
+    if (this.visible) void this.check();
+  }
+
+  private async submit() {
+    const text = this.input.value.trim();
+    if (!text || this.session.busy) return;
+    if (this.problem) {
+      this.checked = false;
+      await this.check();
+      if (this.problem) return;
+    }
+    this.input.value = "";
+    this.autosize();
+    const context = this.includeContext ? this.deps.context() : null;
+    await this.deps.beforeSend().catch(() => {});
+    await this.session.send(text, context?.text ?? "");
+  }
+
+  private autosize() {
+    this.input.style.height = "auto";
+    this.input.style.height = `${Math.min(this.input.scrollHeight, 180)}px`;
+  }
+
+  private renderTitle() {
+    const model = this.session.transcript.model;
+    const chosen = this.model.selectedOptions[0]?.textContent ?? "";
+    const label = this.model.value ? chosen : model ? prettyModel(model) : "";
+    this.title.replaceChildren(icon("sparkle"), "Claude");
+    if (label) {
+      const span = document.createElement("span");
+      span.className = "model";
+      span.textContent = label;
+      this.title.append(span);
+    }
+  }
+
+  // ---------- Rendering ----------
+
+  private render() {
+    const t = this.session.transcript;
+    const busy = this.session.busy;
+    this.sendButton.innerHTML = busy ? icons.stopCircle : icons.send;
+    this.sendButton.classList.toggle("stop", busy);
+    this.sendButton.title = busy ? "Stop (Esc)" : "Send (⏎)";
+    this.renderTitle();
+
+    const activity = t.activity;
+    this.status.hidden = activity === "idle";
+    this.status.classList.toggle("waiting", activity === "waiting");
+    this.status.textContent =
+      activity === "starting"
+        ? "Starting Claude Code…"
+        : activity === "waiting"
+          ? "Waiting for your approval"
+          : activity === "writing"
+            ? "Writing…"
+            : activity === "tool"
+              ? "Working…"
+              : "Thinking…";
+
+    if (t.version === this.lastVersion && this.list.childElementCount) return;
+    this.lastVersion = t.version;
+
+    const nearBottom = this.scroll.scrollHeight - this.scroll.scrollTop - this.scroll.clientHeight < 60;
+    if (!t.items.length) {
+      this.list.replaceChildren(this.emptyState());
+      return;
+    }
+    const children = t.items.map((item) => {
+      const sig = signature(item);
+      const cached = this.rendered.get(item);
+      if (cached && cached.sig === sig) return cached.el;
+      const el = this.renderItem(item, cached?.el);
+      this.rendered.set(item, { sig, el });
+      return el;
+    });
+    // Replace only what changed (keeps <details> open state and selections).
+    children.forEach((el, i) => {
+      if (this.list.children[i] !== el) this.list.insertBefore(el, this.list.children[i] ?? null);
+    });
+    while (this.list.children.length > children.length) this.list.lastElementChild!.remove();
+    if (nearBottom || t.activity === "waiting") this.scroll.scrollTop = this.scroll.scrollHeight;
+  }
+
+  private emptyState(): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "agent-empty";
+    box.append(icon("sparkle"));
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = "Claude Code";
+    box.append(title);
+    if (this.problem) {
+      const problem = document.createElement("div");
+      problem.className = "problem";
+      problem.append(renderMarkdown(this.problem));
+      const settings = document.createElement("button");
+      settings.textContent = "Open Settings…";
+      settings.addEventListener("click", () => this.deps.openSettings());
+      box.append(problem, settings);
+    } else {
+      const hint = document.createElement("div");
+      hint.textContent = this.deps.workspace()
+        ? "Ask Claude to explain, write or fix code in this project. It can read and edit files and run commands — you approve each change."
+        : "Open a folder to let Claude work on a project. It can read and edit files and run commands — you approve each change.";
+      box.append(hint);
+    }
+    return box;
+  }
+
+  private renderItem(item: Item, previous?: HTMLElement): HTMLElement {
+    switch (item.kind) {
+      case "user": {
+        const el = document.createElement("div");
+        el.className = "agent-user";
+        el.textContent = item.text;
+        return el;
+      }
+      case "text": {
+        const el = document.createElement("div");
+        el.className = "agent-text" + (item.streaming ? " streaming" : "");
+        el.append(renderMarkdown(item.text, { openLink: (href) => this.openLink(href) }));
+        return el;
+      }
+      case "notice": {
+        const el = document.createElement("div");
+        el.className = `agent-notice ${item.tone}`;
+        el.textContent = item.text;
+        return el;
+      }
+      case "done": {
+        const el = document.createElement("div");
+        el.className = "agent-done" + (item.error ? " error" : "");
+        el.textContent = item.error ?? `Done in ${duration(item.durationMs)}`;
+        if (item.costUsd !== undefined) el.title = `${item.turns ?? "?"} turns · API cost $${item.costUsd.toFixed(4)}`;
+        return el;
+      }
+      case "tool":
+        return this.renderTool(item, previous);
+    }
+  }
+
+  private renderTool(tool: ToolItem, previous?: HTMLElement): HTMLElement {
+    const el = document.createElement("details");
+    const waiting = tool.approval?.state === "pending";
+    el.className = `agent-tool ${tool.status}` + (waiting ? " waiting" : "");
+    // Keep a row the user opened open; open rows that need an answer.
+    el.open = waiting || (previous instanceof HTMLDetailsElement && previous.open) || tool.name === "ExitPlanMode";
+
+    const summary = document.createElement("summary");
+    const status = document.createElement("span");
+    status.className = "status";
+    if (tool.status === "done") status.append(icon("check"));
+    if (tool.status === "error") status.append(icon("close"));
+    const { verb, what, mono, path } = describe(tool, this.deps.workspace());
+    const verbEl = document.createElement("span");
+    verbEl.className = "verb";
+    verbEl.textContent = verb;
+    const whatEl = document.createElement("span");
+    whatEl.className = "what" + (mono ? " mono" : "");
+    if (path) {
+      const a = document.createElement("a");
+      a.href = "#";
+      a.textContent = what;
+      a.title = path;
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.deps.open(path);
+      });
+      whatEl.append(a);
+    } else {
+      whatEl.textContent = what;
+      whatEl.title = what;
+    }
+    const chevron = icon("chevron", "chevron-mark");
+    chevron.style.width = chevron.style.height = "10px";
+    summary.append(status, verbEl, whatEl, chevron);
+    el.append(summary);
+
+    if (tool.name === "TodoWrite") el.append(todos(tool.input));
+    el.append(this.toolBody(tool));
+    if (waiting) el.append(this.approval(tool));
+    return el;
+  }
+
+  private toolBody(tool: ToolItem): HTMLElement {
+    const body = document.createElement("div");
+    body.className = "body";
+    const input = tool.input;
+    const block = (text: string, className = "block") => {
+      const pre = document.createElement("pre");
+      pre.className = className;
+      pre.textContent = clip(text);
+      return pre;
+    };
+    const label = (text: string) => {
+      const span = document.createElement("div");
+      span.className = "label";
+      span.textContent = text;
+      return span;
+    };
+    switch (tool.name) {
+      case "Bash":
+        body.append(block(`$ ${String(input.command ?? "")}`));
+        if (input.description) body.prepend(label(String(input.description)));
+        break;
+      case "Edit":
+        body.append(diff(String(input.old_string ?? ""), String(input.new_string ?? "")));
+        break;
+      case "MultiEdit":
+        for (const edit of (input.edits as { old_string?: string; new_string?: string }[]) ?? [])
+          body.append(diff(String(edit.old_string ?? ""), String(edit.new_string ?? "")));
+        break;
+      case "Write":
+        body.append(block(String(input.content ?? "")));
+        break;
+      case "ExitPlanMode": {
+        const plan = renderMarkdown(String(input.plan ?? ""), { openLink: (h) => this.openLink(h) });
+        plan.classList.add("agent-text");
+        body.append(plan);
+        break;
+      }
+      case "TodoWrite":
+        break;
+      default:
+        if (Object.keys(input).length) body.append(block(JSON.stringify(input, null, 2)));
+    }
+    const showResult = tool.result && !["Edit", "MultiEdit", "Write", "TodoWrite", "ExitPlanMode"].includes(tool.name);
+    if (showResult || (tool.status === "error" && tool.result)) {
+      body.append(label(tool.status === "error" ? "Error" : "Output"), block(tool.result!));
+    }
+    return body;
+  }
+
+  private approval(tool: ToolItem): HTMLElement {
+    const approval = tool.approval!;
+    const box = document.createElement("div");
+    box.className = "agent-approval";
+    const question = document.createElement("div");
+    question.className = "question";
+    const plan = tool.name === "ExitPlanMode";
+    question.textContent = plan ? "Start working on this plan?" : `Allow Claude to ${askVerb(tool)}?`;
+    box.append(question);
+    if (approval.reason) {
+      const reason = document.createElement("div");
+      reason.className = "reason";
+      reason.textContent = approval.reason;
+      box.append(reason);
+    }
+    const buttons = document.createElement("div");
+    buttons.className = "buttons";
+    const button = (text: string, onClick: () => void, primary = false) => {
+      const b = document.createElement("button");
+      b.textContent = text;
+      if (primary) b.className = "primary";
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        onClick();
+      });
+      buttons.append(b);
+      return b;
+    };
+    button(plan ? "Keep Planning" : "Deny", () => void this.session.answer(approval.requestId, false));
+    if (approval.suggestions.length && !plan)
+      button("Always Allow", () => void this.session.answer(approval.requestId, true, true)).title =
+        "Allow this and similar actions for the rest of the conversation";
+    button(plan ? "Approve" : "Allow", () => void this.session.answer(approval.requestId, true), true);
+    box.append(buttons);
+    return box;
+  }
+
+  private openLink(href: string) {
+    const match = /^(?:file:\/\/)?([^#?]+?)(?::(\d+))?(?:#L(\d+))?$/.exec(href);
+    if (!match || /^[a-z]+:\/\//i.test(href.replace(/^file:\/\//, ""))) return;
+    const workspace = this.deps.workspace();
+    const path = match[1].startsWith("/") || !workspace ? match[1] : `${workspace}/${match[1]}`;
+    const line = Number(match[2] ?? match[3]) || undefined;
+    this.deps.open(path, line);
+  }
+
+  private initResizer() {
+    const resizer = $("agent-resizer");
+    const setWidth = (w: number) => {
+      const width = Math.round(Math.min(Math.max(w, 280), Math.max(320, window.innerWidth * 0.6)));
+      document.getElementById("app")!.style.setProperty("--agent-width", `${width}px`);
+      return width;
+    };
+    setWidth(Number(localStorage.getItem(WIDTH_KEY)) || 380);
+    resizer.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      resizer.setPointerCapture(e.pointerId);
+      const move = (ev: PointerEvent) => localStorage.setItem(WIDTH_KEY, String(setWidth(window.innerWidth - ev.clientX)));
+      const up = () => {
+        resizer.removeEventListener("pointermove", move);
+        resizer.removeEventListener("pointerup", up);
+      };
+      resizer.addEventListener("pointermove", move);
+      resizer.addEventListener("pointerup", up);
+    });
+  }
+}
+
+// ---------- Helpers ----------
+
+/** Everything that affects how an item looks (re-render when it changes). */
+function signature(item: Item): string {
+  switch (item.kind) {
+    case "text":
+      return `${item.streaming}:${item.text.length}`;
+    case "tool":
+      return `${item.status}:${item.approval?.state ?? ""}:${item.result?.length ?? -1}:${JSON.stringify(item.input).length}`;
+    default:
+      return "static";
+  }
+}
+
+function relative(path: string, workspace: string | null): string {
+  if (workspace && path.startsWith(workspace + "/")) return path.slice(workspace.length + 1);
+  return path;
+}
+
+/** One-line summary of a tool call: a verb and what it acts on. */
+export function describe(
+  tool: { name: string; input: Record<string, unknown> },
+  workspace: string | null,
+): { verb: string; what: string; mono?: boolean; path?: string } {
+  const input = tool.input;
+  const file = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : null;
+  const s = (v: unknown) => (typeof v === "string" ? v : "");
+  switch (tool.name) {
+    case "Read":
+      return { verb: "Read", what: file ? relative(file, workspace) : "", path: file ?? undefined };
+    case "Edit":
+    case "MultiEdit":
+      return { verb: "Edit", what: file ? relative(file, workspace) : "", path: file ?? undefined };
+    case "Write":
+      return { verb: "Write", what: file ? relative(file, workspace) : "", path: file ?? undefined };
+    case "NotebookEdit":
+      return { verb: "Edit", what: file ? relative(file, workspace) : "", path: file ?? undefined };
+    case "Bash":
+      return { verb: "Run", what: s(input.command).split("\n")[0], mono: true };
+    case "Grep":
+      return { verb: "Search", what: `“${s(input.pattern)}”${input.path ? ` in ${relative(s(input.path), workspace)}` : ""}` };
+    case "Glob":
+      return { verb: "Find files", what: s(input.pattern), mono: true };
+    case "WebFetch":
+      return { verb: "Fetch", what: s(input.url) };
+    case "WebSearch":
+      return { verb: "Search the web", what: s(input.query) };
+    case "TodoWrite":
+      return { verb: "Update tasks", what: "" };
+    case "Task":
+    case "Agent":
+      return { verb: "Agent", what: s(input.description) };
+    case "ExitPlanMode":
+      return { verb: "Plan", what: "" };
+    default:
+      return { verb: tool.name.replace(/^mcp__([^_]+)__/, "$1: "), what: "" };
+  }
+}
+
+function askVerb(tool: ToolItem): string {
+  const { verb, what } = describe(tool, null);
+  const name = what.split("/").pop() ?? what;
+  switch (tool.name) {
+    case "Bash":
+      return "run this command";
+    case "Edit":
+    case "MultiEdit":
+      return `edit ${name}`;
+    case "Write":
+      return `write ${name}`;
+    case "WebFetch":
+      return `fetch ${what}`;
+    default:
+      return `use ${verb}${what ? ` (${what})` : ""}`;
+  }
+}
+
+function todos(input: Record<string, unknown>): HTMLElement {
+  const ul = document.createElement("ul");
+  ul.className = "agent-todos";
+  for (const todo of (input.todos as { content?: string; status?: string }[]) ?? []) {
+    const li = document.createElement("li");
+    li.className = todo.status ?? "pending";
+    li.textContent = todo.content ?? "";
+    ul.append(li);
+  }
+  return ul;
+}
+
+/** Old → new as lines: shared lines at the ends as context, the rest removed / added. */
+export function diff(before: string, after: string): HTMLElement {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const pre = document.createElement("pre");
+  pre.className = "block diff";
+  const line = (text: string, className: string, mark: string) => {
+    const span = document.createElement("span");
+    span.className = className;
+    span.textContent = `${mark} ${text}`;
+    pre.append(span);
+  };
+  a.slice(Math.max(0, start - 2), start).forEach((l) => line(l, "ctx", " "));
+  a.slice(start, endA).forEach((l) => line(l, "del", "-"));
+  b.slice(start, endB).forEach((l) => line(l, "add", "+"));
+  a.slice(endA, endA + 2).forEach((l) => line(l, "ctx", " "));
+  return pre;
+}
+
+function clip(text: string, max = 6000): string {
+  return text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters)` : text;
+}
+
+function duration(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+/** "claude-opus-5-5" → "Opus 5.5". */
+export function prettyModel(id: string): string {
+  const m = /claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id);
+  if (!m) return id;
+  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] && m[3].length <= 2 ? `.${m[3]}` : ""}`;
+}

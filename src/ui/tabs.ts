@@ -1,6 +1,7 @@
 import type { Buffer } from "../editor/buffer";
 import type { TabbedEditor } from "../editor/tabbed";
 import { icon } from "./icons";
+import { fileIcon } from "./fileicons";
 
 /** Pixels the pointer must travel before a press on a tab becomes a drag. */
 const DRAG_THRESHOLD = 4;
@@ -49,7 +50,7 @@ export class TabBar {
         dot.className = "dot";
         close.append(icon("close", "x"), dot);
 
-        tab.append(icon("file"), name, close);
+        tab.append(fileIcon(buffer.name), name, close);
         return tab;
       }),
     );

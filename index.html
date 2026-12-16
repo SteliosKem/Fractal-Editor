@@ -47,6 +47,7 @@
             <div id="project-name">Fractal Editor</div>
             <div id="project-subtitle"></div>
           </div>
+          <button id="toggle-agent" class="tool-button" title="Show Agent (⌥⌘0)"></button>
           <div id="activity">
             <span id="activity-name"></span>
             <span class="activity-divider"></span>
@@ -93,6 +94,43 @@
           <button id="status-line-ending" class="status-item" title="Toggle line endings (LF / CRLF)"></button>
         </footer>
       </main>
+
+      <aside id="agent-panel" hidden>
+        <div id="agent-resizer"></div>
+        <header id="agent-header" data-tauri-drag-region>
+          <span id="agent-title" data-tauri-drag-region>Claude</span>
+          <span class="agent-spacer" data-tauri-drag-region></span>
+          <button id="agent-new" class="tool-button" title="New Conversation"></button>
+          <button id="agent-close" class="tool-button" title="Hide Agent (⌥⌘0)"></button>
+        </header>
+        <div id="agent-scroll">
+          <div id="agent-transcript"></div>
+        </div>
+        <div id="agent-composer">
+          <div id="agent-status" hidden></div>
+          <div id="agent-card">
+            <textarea id="agent-input" rows="1" placeholder="Ask Claude to explain, write or fix code…" spellcheck="true"></textarea>
+            <div id="agent-controls">
+              <button id="agent-context" class="agent-chip" title="Include the open file and selection"></button>
+              <span class="agent-spacer"></span>
+              <select id="agent-mode" title="Permissions">
+                <option value="default">Ask First</option>
+                <option value="acceptEdits">Accept Edits</option>
+                <option value="plan">Plan Only</option>
+                <option value="auto">Auto</option>
+              </select>
+              <select id="agent-model" title="Model">
+                <option value="">Default Model</option>
+                <option value="opus">Opus</option>
+                <option value="sonnet">Sonnet</option>
+                <option value="haiku">Haiku</option>
+                <option value="fable">Fable</option>
+              </select>
+              <button id="agent-send" title="Send (⏎)"></button>
+            </div>
+          </div>
+        </div>
+      </aside>
     </div>
 
     <div id="drop-overlay" hidden>

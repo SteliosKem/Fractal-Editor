@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { icon } from "./icons";
+import { fileIcon } from "./fileicons";
 
 interface LineMatch {
   line: number;
@@ -145,7 +146,7 @@ export class FindNavigator {
     const count = document.createElement("span");
     count.className = "count";
     count.textContent = String(file.matches.length);
-    header.append(chevron, icon("file"), name, dir, count);
+    header.append(chevron, fileIcon(name.textContent ?? ""), name, dir, count);
 
     const list = document.createElement("div");
     list.className = "find-matches";

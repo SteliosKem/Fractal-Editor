@@ -185,6 +185,46 @@ try {
     await page.evaluate(() => (window.__test.programHangs = false));
   });
 
+  await check("the agent panel opens from the toolbar and shows the open file as context", async () => {
+    await page.click("#toggle-agent");
+    await page.waitForSelector("#agent-panel:not([hidden])");
+    assert.match(await page.locator("#agent-context").textContent(), /main\.frc/);
+    assert.match(await page.locator(".agent-empty").textContent(), /Claude Code/);
+  });
+
+  await check("a message streams a reply, asks before editing, and Allow continues", async () => {
+    await page.fill("#agent-input", "Why is there an error?");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".agent-approval", { timeout: 5000 });
+    const sent = await page.evaluate(() => window.__test.agentSent);
+    assert.equal(sent[0].type, "user");
+    assert.match(sent[0].message.content, /^Why is there an error\?\n\n<editor-context>The user has (\/p\/)?main\.frc open/);
+    const starts = await page.evaluate(() => window.__test.agentStarts);
+    assert.match(starts[0].appendSystemPrompt, /Fractal Editor/);
+    assert.match(await page.locator(".agent-user").textContent(), /^Why is there an error\?$/);
+    assert.match(await page.locator(".agent-text").first().textContent(), /never declared/);
+    assert.match(await page.locator(".agent-approval .question").textContent(), /Allow Claude to edit main\.frc\?/);
+    assert.equal(await page.locator(".agent-tool.waiting .diff .del").textContent(), "-     return undefinedName;");
+    assert.match(await page.locator("#agent-status").textContent(), /approval/);
+    await shot("agent-approval");
+    await page.click(".agent-approval button.primary");
+    await page.waitForSelector(".agent-done", { timeout: 5000 });
+    const answer = (await page.evaluate(() => window.__test.agentSent)).find((m) => m.type === "control_response");
+    assert.deepEqual(answer.response.response.behavior, "allow");
+    assert.equal(answer.response.request_id, "perm-1");
+    assert.equal(await page.locator(".agent-approval").count(), 0);
+    assert.match(await page.locator(".agent-done").textContent(), /Done in 4s/);
+    assert.equal(await page.locator(".agent-tool.done").count(), 2);
+    assert.equal(await page.locator("#agent-status").isHidden(), true);
+    await shot("agent-done");
+  });
+
+  await check("New Conversation clears the transcript", async () => {
+    await page.click("#agent-new");
+    await page.waitForSelector(".agent-empty");
+    assert.equal(await page.locator(".agent-user").count(), 0);
+  });
+
   await check("no page errors", () => assert.deepEqual(pageErrors, []));
 } finally {
   await browser.close();

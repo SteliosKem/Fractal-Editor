@@ -71,7 +71,7 @@ pub struct CompilerInfo {
 
 // ---------- Finding the compiler ----------
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -89,7 +89,7 @@ fn search_dirs() -> Vec<PathBuf> {
     crate::env::path_dirs().to_vec()
 }
 
-fn expand_home(path: &str) -> PathBuf {
+pub(crate) fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(path),

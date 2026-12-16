@@ -8,6 +8,8 @@ import { defaultSettings } from "../src/settings";
 export const SOURCE = "<define>\nfn main(): i32 {\n    let x: i32 = 5;\n    return undefinedName;\n}\n<!define>\n";
 
 interface TestHooks {
+  agentStarts: unknown[];
+  agentSent: Record<string, any>[];
   /** Everything written to the terminal (keystrokes). */
   terminalWrites: string[];
   /** Emit an app event, e.g. a menu command: emit("menu", "undo"). */
@@ -21,6 +23,8 @@ interface TestHooks {
 }
 const hooks: TestHooks = {
   terminalWrites: [],
+  agentStarts: [],
+  agentSent: [],
   emit,
   buildFails: false,
   programHangs: false,
@@ -57,6 +61,56 @@ function runCommand(id: number, sink: Sink, command: string[]) {
   if (!hooks.programHangs) exit(id, 0);
 }
 
+const SAMPLE_TREE = [
+  ["build", true, true],
+  ["src", true, false],
+  ["build_config.json", false, false],
+  ["main.frc", false, false],
+  ["math.frc", false, false],
+  ["README.md", false, false],
+  ["runtime.c", false, false],
+  ["runtime.h", false, false],
+  ["notes.txt", false, false],
+  ["logo.png", false, false],
+  [".gitignore", false, false],
+].map(([name, is_dir, ignored]) => ({ name, path: `/p/${name}`, is_dir, ignored }));
+
+/** Fake Claude Code: reads main.frc, streams a reply, asks to edit, finishes. */
+let agent: { onmessage: (line: string) => void } | null = null;
+let agentAnswer: ((behavior: string) => void) | null = null;
+const agentSay = (message: object) => agent?.onmessage(JSON.stringify(message));
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const delta = (text: string) => ({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } }, parent_tool_use_id: null });
+async function agentTurn() {
+  const assistant = (block: object) => agentSay({ type: "assistant", message: { content: [block] }, parent_tool_use_id: null });
+  const result = (id: string, content: string) =>
+    agentSay({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] }, parent_tool_use_id: null });
+  await pause(30);
+  assistant({ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/p/main.frc" } });
+  result("t1", "<define>\nfn main(): i32 { ... }");
+  agentSay({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, parent_tool_use_id: null });
+  for (const part of ["`undefinedName` is never ", "declared. I'll return **x** instead:"]) {
+    agentSay(delta(part));
+    await pause(20);
+  }
+  assistant({ type: "text", text: "`undefinedName` is never declared. I'll return **x** instead:" });
+  const input = { file_path: "/p/main.frc", old_string: "    return undefinedName;", new_string: "    return x;" };
+  assistant({ type: "tool_use", id: "t2", name: "Edit", input });
+  const behavior = await new Promise<string>((resolve) => {
+    agentAnswer = resolve;
+    agentSay({
+      type: "control_request",
+      request_id: "perm-1",
+      request: { subtype: "can_use_tool", tool_name: "Edit", input, tool_use_id: "t2", permission_suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] },
+    });
+  });
+  agentAnswer = null;
+  if (behavior === "allow") result("t2", "The file /p/main.frc has been updated.");
+  else agentSay({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", content: "The user denied this action.", is_error: true }] }, parent_tool_use_id: null });
+  assistant({ type: "text", text: behavior === "allow" ? "Fixed — `main` now returns `x`.\n\n- Removed the undefined name\n- Build with ⌘B" : "OK, I left the file unchanged." });
+  agentSay({ type: "result", subtype: "success", is_error: false, duration_ms: 4200, total_cost_usd: 0.012, num_turns: 3, session_id: "fake-session" });
+}
+
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
@@ -67,7 +121,11 @@ mockIPC(
       case "take_pending_opens":
         if (opened) return [];
         opened = true;
-        return [{ path: "/p/main.frc", is_dir: false }];
+        // With __e2eTree set (screenshots), also open /p as the workspace.
+        return [
+          ...((window as { __e2eTree?: boolean }).__e2eTree ? [{ path: "/p", is_dir: true }] : []),
+          { path: "/p/main.frc", is_dir: false },
+        ];
       case "file_size":
         return SOURCE.length; // also: "the build produced the program"
       case "read_file":
@@ -79,8 +137,9 @@ mockIPC(
           failure: null,
           problem: null,
         };
-      case "list_recovered":
       case "list_dir":
+        return a.path === "/p" ? SAMPLE_TREE : [];
+      case "list_recovered":
         return [];
       case "find_fractal_compiler":
         return { path: "/fake/Fractal", problem: null };
@@ -105,6 +164,23 @@ mockIPC(
         setTimeout(() => send("fake-shell$ "), 10);
         return id;
       }
+      case "agent_find":
+        return { path: "/fake/claude", problem: null };
+      case "agent_start":
+        agent = a.onLine as { onmessage: (line: string) => void };
+        hooks.agentStarts.push(a.options);
+        setTimeout(() => agentSay({ type: "system", subtype: "init", session_id: "fake-session", model: "claude-opus-5-5" }), 10);
+        return 1;
+      case "agent_send": {
+        const message = JSON.parse(String(a.line));
+        hooks.agentSent.push(message);
+        if (message.type === "user") void agentTurn();
+        if (message.type === "control_response") agentAnswer?.(message.response.response.behavior);
+        return null;
+      }
+      case "agent_stop":
+        agentSay({ type: "_exit", code: null, stderr: "" });
+        return null;
       case "terminal_write": {
         if (Number(a.id) !== shellId) return null;
         const data = String(a.data);

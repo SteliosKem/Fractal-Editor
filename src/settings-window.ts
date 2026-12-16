@@ -15,7 +15,8 @@ type Control =
   | { kind: "number"; key: Key; min: number; max: number; step: number; unit?: string }
   | { kind: "text"; key: Key; placeholder: string; suggestions?: string[]; browse?: string }
   | { kind: "preview" }
-  | { kind: "compilerStatus" };
+  | { kind: "compilerStatus" }
+  | { kind: "agentStatus" };
 
 interface Row {
   label: string;
@@ -132,6 +133,26 @@ const panes: Pane[] = [
           },
         ],
         note: "Without a compiler, only syntax errors are shown.",
+      },
+    ],
+  },
+  {
+    id: "agent",
+    title: "Agent",
+    icon: svg('<path d="M12 2.5c.5 4.3 2.7 6.5 7 7-4.3.5-6.5 2.7-7 7-.5-4.3-2.7-6.5-7-7 4.3-.5 6.5-2.7 7-7z"/><path d="M18.5 15.5c.2 1.8 1.1 2.7 2.9 2.9-1.8.2-2.7 1.1-2.9 2.9-.2-1.8-1.1-2.7-2.9-2.9 1.8-.2 2.7-1.1 2.9-2.9z"/>'),
+    rows: [
+      {
+        label: "Claude Code:",
+        controls: [
+          {
+            kind: "text",
+            key: "claudePath",
+            placeholder: "claude (found automatically)",
+            browse: "Choose the Claude Code program (claude)",
+          },
+          { kind: "agentStatus" },
+        ],
+        note: "The agent panel (⌥⌘0) runs Claude Code in your project folder with your Claude login. Leave empty to use the claude on your PATH, or the copy inside the VS Code extension.",
       },
     ],
   },
@@ -338,6 +359,25 @@ function renderControl(control: Control): Node {
         asked = setting;
         status.textContent = "Looking…";
         void invoke<{ path: string | null; problem: string | null }>("find_fractal_compiler", { setting }).then(
+          ({ path, problem }) => {
+            if (asked !== setting) return;
+            status.textContent = path ? `Using ${path}` : (problem ?? "Not found.");
+            status.classList.toggle("warning", !path);
+          },
+        );
+      });
+      return status;
+    }
+    case "agentStatus": {
+      const status = document.createElement("div");
+      status.className = "note";
+      let asked: string | null = null;
+      syncers.push(() => {
+        const setting = String(settings.claudePath);
+        if (setting === asked) return;
+        asked = setting;
+        status.textContent = "Looking…";
+        void invoke<{ path: string | null; problem: string | null }>("agent_find", { setting }).then(
           ({ path, problem }) => {
             if (asked !== setting) return;
             status.textContent = path ? `Using ${path}` : (problem ?? "Not found.");

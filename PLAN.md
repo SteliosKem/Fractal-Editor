@@ -182,6 +182,37 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - Not done: format on save (Fractal has no formatter yet); Clean Build
   Folder; build settings (architecture) in the UI.
 
+## Polish: file icons and run buttons ✅
+- Per-type file icons (navigator, tabs, jump bar, Open Quickly, Find): an
+  orange Sierpinski badge for `.frc`, coloured labels for common languages,
+  pictures for images and text; open folders show as open. Labels turn white
+  on a selected row.
+- Run is green and Stop red (grey when disabled).
+
+## Agent panel: Claude Code 🚧
+- Right-hand panel (⌥⌘0, ✦ in the toolbar), resizable, remembers width and
+  whether it was open.
+- Runs Claude Code headless in the workspace (`claude -p --input-format
+  stream-json --output-format stream-json --permission-prompt-tool stdio`),
+  with the user's own Claude login. Found on PATH, in the usual install
+  folders, or inside the VS Code extension; Settings › Agent can point at it.
+- Chat: streamed Markdown replies, tool calls as rows (Read / Edit with a
+  diff / Run with output / Search / tasks / plans), Allow / Always Allow /
+  Deny for anything Claude Code asks about; Stop (Esc) interrupts the turn;
+  New Conversation. Permission mode (Ask First / Accept Edits / Plan Only /
+  Auto) and model can change mid-conversation.
+- Context: the open file and selection go with each message (chip, can be
+  switched off); edited files are saved first so Claude reads what's on
+  screen; Claude's edits show up through the file watcher.
+- The system prompt tells Claude about Fractal: the compiler's path and
+  how to build and run files and projects.
+- If Claude Code exits, the next message resumes the same conversation.
+- Next: keep conversations across launches (`--resume` picker); answer
+  Claude's multiple-choice questions (AskUserQuestion) in the panel; show
+  Claude's edits as an inline diff in the editor with accept / reject;
+  "Ask Claude about this error" from the console and issue banners;
+  @-mention files; images; slash commands.
+
 ## Step 9 — Ship
 - Windows/Linux window chrome: Mica on Windows, custom window controls if
   decorations are turned off.

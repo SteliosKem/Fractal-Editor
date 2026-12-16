@@ -1,3 +1,4 @@
+mod agent;
 mod commands;
 mod env;
 mod fractal;
@@ -21,6 +22,7 @@ pub fn run() {
         .manage(open::PendingOpens::default())
         .manage(workspace::Workspace::default())
         .manage(terminal::Terminals::default())
+        .manage(agent::Agents::default())
         .menu(menu::build)
         .on_menu_event(menu::forward)
         .on_window_event(|window, event| {
@@ -63,6 +65,10 @@ pub fn run() {
             fractal::find_fractal_compiler,
             fractal::fractal_build_dir,
             terminal::terminal_spawn,
+            agent::agent_find,
+            agent::agent_start,
+            agent::agent_send,
+            agent::agent_stop,
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_kill,
@@ -89,6 +95,7 @@ pub fn run() {
         tauri::RunEvent::Exit => {
             handle.state::<recovery::Recovery>().cleanup();
             handle.state::<terminal::Terminals>().kill_all();
+            handle.state::<agent::Agents>().kill_all();
         }
         // Finder "Open With…", drag onto the Dock icon, file associations.
         #[cfg(target_os = "macos")]

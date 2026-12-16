@@ -48,6 +48,9 @@ src/                 frontend (TypeScript, Vite)
   ui/xterm.ts        xterm.js panes backed by Rust PTYs
   ui/terminal.ts     Terminal (shell) and Output (build / run) panes
   runner.ts          Build / Run / Stop for Fractal projects and files
+  agent/             Claude Code protocol: transcript model, session, Markdown
+  ui/agent-panel.ts  the agent panel (chat, tool calls, permission prompts)
+  ui/fileicons.ts    per-file-type icons
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
@@ -58,6 +61,7 @@ src-tauri/           backend (Rust)
   src/fractal.rs     Fractal compiler: discovery, checking, output parsing
   src/terminal.rs    PTY sessions (shell, builds, programs), streamed out
   src/env.rs         login-shell PATH for the programs we start
+  src/agent.rs       finds and runs Claude Code, streams its JSON lines
   tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```
@@ -90,6 +94,7 @@ src-tauri/           backend (Rust)
 | Show Console | Cmd/Ctrl+Shift+Y |
 | Show Terminal | Ctrl+` |
 | Toggle Navigator | Cmd/Ctrl+0 |
+| Show Agent (Claude Code) | Cmd/Ctrl+Alt+0 |
 | Project / Find Navigator | Cmd/Ctrl+1 / Cmd/Ctrl+3 |
 
 See [PLAN.md](PLAN.md) for the roadmap.
