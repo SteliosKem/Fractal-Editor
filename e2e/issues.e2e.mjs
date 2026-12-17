@@ -321,6 +321,74 @@ try {
     }
   });
 
+  await check("a launch with a folder but no open files also shows the welcome screen", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1000, height: 600 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eEmpty = true;
+      localStorage.setItem("workspace", "/p"); // the folder from last time
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector("#welcome:not([hidden])", { timeout: 5000 });
+      assert.equal(await fresh.locator("#project-name").textContent(), "p"); // the folder is open behind it
+      assert.equal(await fresh.locator(".tab").count(), 0);
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  await check("assembly and other languages are highlighted", async () => {
+    const asm = readFileSync("src/language/__tests__/fixtures/hello.asm", "utf8");
+    const rust = 'fn main() {\n    // say hi\n    let name = "Fractal";\n    println!("Hello, {name}!");\n}\n';
+    const fresh = await browser.newPage({ viewport: { width: 1000, height: 560 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript((files) => {
+      window.__e2eFiles = files;
+    }, { "/p/main.rs": rust, "/p/build/intermediate/Hello.asm": asm });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector(".tab.active");
+      // The last opened (Hello.asm) is active: NASM is built in.
+      await fresh.waitForFunction(() => document.querySelectorAll(".cm-line span").length > 20);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/asm.png` });
+      const colors = await fresh.evaluate(() => {
+        const color = (text) => {
+          const span = [...document.querySelectorAll(".cm-line span")].find((s) => s.textContent === text);
+          return span ? getComputedStyle(span).color : null;
+        };
+        return { mov: color("mov"), rbp: color("rbp"), section: color("section"), str: color('"Hello, Fractal!"') };
+      });
+      assert.ok(colors.mov && colors.rbp && colors.section && colors.str, JSON.stringify(colors));
+      assert.equal(new Set(Object.values(colors)).size, 4, "instruction, register, directive and string differ");
+      // Rust arrives lazily.
+      await fresh.click(".tab >> text=main.rs");
+      await fresh.waitForFunction(() =>
+        [...document.querySelectorAll(".cm-line span")].some((s) => s.textContent === "fn"),
+      );
+      // Line numbers line up with the text after the language arrives.
+      await fresh.waitForTimeout(300);
+      const tops = await fresh.evaluate(() => {
+        const top = (el) => Math.round(el.getBoundingClientRect().top);
+        const lines = [...document.querySelectorAll(".cm-content .cm-line")].slice(0, 5).map(top);
+        const numbers = [...document.querySelectorAll(".cm-lineNumbers .cm-gutterElement")]
+          .filter((el) => /^\d+$/.test(el.textContent) && getComputedStyle(el).visibility !== "hidden")
+          .slice(0, 5)
+          .map(top);
+        return { lines, numbers };
+      });
+      assert.deepEqual(tops.numbers, tops.lines);
+      const comment = await fresh.evaluate(() => {
+        const span = [...document.querySelectorAll(".cm-line span")].find((s) => s.textContent === "// say hi");
+        return span && getComputedStyle(span).color;
+      });
+      assert.ok(comment, "the comment is highlighted");
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/rust.png` });
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("no page errors", () => assert.deepEqual(pageErrors, []));
 } finally {
   await browser.close();

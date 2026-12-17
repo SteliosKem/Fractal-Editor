@@ -40,6 +40,7 @@ src/                 frontend (TypeScript, Vite)
   ui/tree.ts         navigator file tree
   ui/icons.ts        inline SVG icons
   language/          languages by file type (languageFor)
+  language/nasm.ts   NASM assembly highlighting (others load lazily)
   language/fractal/  Fractal: Lezer grammar, highlighting, indentation,
                      folding, completion, snippets, symbols, hover, jump
   checker.ts         runs the Fractal compiler and shows its issues

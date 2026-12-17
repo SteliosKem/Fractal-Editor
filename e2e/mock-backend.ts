@@ -80,7 +80,7 @@ const conversations: Record<string, { id: string; workspace: string | null; titl
   JSON.parse(sessionStorage.getItem("e2eConversations") ?? "{}");
 
 /** File contents written by the app or the fake agent (others read as SOURCE). */
-const files: Record<string, string> = {};
+const files: Record<string, string> = { ...((window as { __e2eFiles?: Record<string, string> }).__e2eFiles ?? {}) };
 
 /** Fake Claude Code: reads main.frc, streams a reply, asks to edit, finishes. */
 let agent: { onmessage: (line: string) => void } | null = null;
@@ -139,6 +139,8 @@ mockIPC(
         if (opened) return [];
         opened = true;
         if ((window as { __e2eEmpty?: boolean }).__e2eEmpty) return []; // a launch with nothing to open
+        if ((window as { __e2eFiles?: object }).__e2eFiles)
+          return Object.keys((window as unknown as { __e2eFiles: object }).__e2eFiles).map((path) => ({ path, is_dir: false }));
         // With __e2eTree set (screenshots), also open /p as the workspace.
         return [
           ...((window as { __e2eTree?: boolean }).__e2eTree ? [{ path: "/p", is_dir: true }] : []),

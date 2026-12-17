@@ -1289,3 +1289,9 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 }
 .np-card button.primary { background: var(--accent); color: #fff; }
 .np-card button:disabled { opacity: 0.45; }
+
+/* Text cursor where text can be edited (the app otherwise uses the arrow). */
+#editor .cm-scroller, #editor .cm-content { cursor: text; }
+#editor .cm-gutters, #editor .cm-chunkButtons { cursor: default; }
+#editor .cm-jump-link { cursor: pointer; }
+textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agent-tool pre.block { cursor: text; }

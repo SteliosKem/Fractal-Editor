@@ -1,7 +1,7 @@
 import { Compartment, EditorState, StateEffect, Text, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { message } from "@tauri-apps/plugin-dialog";
-import { languageFor } from "../language";
+import { languageFor, loadLanguage } from "../language";
 import { pickFileToSave, writeFile, type Encoding, type LineEnding, type LoadedFile } from "../fs";
 import type { Snapshot } from "../recovery";
 import type { Settings } from "../settings";
@@ -72,6 +72,24 @@ export class Buffer {
     this.lineEnding = this.savedLineEnding = file?.line_ending ?? defaultLineEnding;
     this.state = host.createState(file?.text ?? "", path, this.large);
     this.saved = this.state.doc;
+    this.loadLanguage();
+  }
+
+  /** Set the language for the current path (and fetch a fuller one if there is one). */
+  private applyLanguage() {
+    this.dispatch({ effects: this.host.language.reconfigure(this.large ? [] : languageFor(this.path)) });
+    this.loadLanguage();
+  }
+
+  /** Languages other than Fractal and NASM arrive a moment later (lazy-loaded). */
+  private loadLanguage() {
+    const path = this.path;
+    if (this.large || !path) return;
+    void loadLanguage(path)
+      .then((language) => {
+        if (language && this.path === path) this.dispatch({ effects: this.host.language.reconfigure(language) });
+      })
+      .catch((err) => console.warn(`Couldn't load highlighting for ${path}:`, err));
   }
 
   get name() {
@@ -147,7 +165,7 @@ export class Buffer {
   /** The file was renamed or moved (not by saving): follow it. */
   moveTo(path: string) {
     this.path = path;
-    this.dispatch({ effects: this.host.language.reconfigure(this.large ? [] : languageFor(path)) });
+    this.applyLanguage();
     this.host.changed();
   }
 
@@ -170,7 +188,7 @@ export class Buffer {
     const path = await pickFileToSave(this.path ?? this.untitledName);
     if (!path) return false;
     await this.saveTo(path);
-    this.dispatch({ effects: this.host.language.reconfigure(this.large ? [] : languageFor(path)) });
+    this.applyLanguage();
     return true;
   }
 

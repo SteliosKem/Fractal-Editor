@@ -230,10 +230,21 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   layout as `Fractal create`: build_config.json, src/<Name>.frc (a
   hello-world that builds and runs with the real compiler), build/, and a
   .gitignore; then opens the folder and the main file.
-- Welcome screen (Window › Welcome, ⇧⌘1, and at launch when nothing is
-  restored): Create New Project / Open Existing Project / Open File, recent
+- Welcome screen (Window › Welcome, ⇧⌘1, and at launch when no files are
+  restored — a restored folder stays open behind it): Create New Project / Open Existing Project / Open File, recent
   projects (missing ones are dropped), "Show at launch" checkbox.
 - Later: project templates (library, multi-file), `git init` option.
+
+## Other languages ✅
+- NASM assembly (.asm, .nasm, .inc — what the compiler emits) built in:
+  instructions, registers, labels (with or without `:`), directives,
+  size keywords, `%` macros, NASM number forms, strings, `;` comments.
+- GNU assembly (.s) and ~100 other languages from @codemirror/language-data
+  (Rust, C/C++, Python, JS/TS, JSON, Markdown, HTML/CSS, YAML, TOML, shell,
+  Go, Swift, SQL, Dockerfile, CMake, …), each loaded on first use so
+  startup stays fast; dotfiles like .zshrc / .gitignore are matched too.
+- Later: indentation/folding rules for assembly; an x86 instruction
+  reference on hover.
 
 ## Step 9 — Ship
 - Windows/Linux window chrome: Mica on Windows, custom window controls if

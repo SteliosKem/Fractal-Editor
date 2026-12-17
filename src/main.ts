@@ -948,8 +948,8 @@ async function start() {
   sessionReady = true;
   refresh();
   startSnapshots(editor);
-  // Nothing to come back to: offer to start something.
-  if (WelcomeScreen.showAtLaunch && !tree.rootPath && editor.buffers.length === 0) welcome.show();
+  // No files came back (even if a folder did): offer to start something.
+  if (WelcomeScreen.showAtLaunch && editor.buffers.length === 0) welcome.show();
 }
 
 void guard(start);
