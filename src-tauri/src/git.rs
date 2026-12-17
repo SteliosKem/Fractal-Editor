@@ -687,6 +687,214 @@ pub async fn git_file_at(root: PathBuf, rev: String, path: PathBuf) -> Option<St
     .flatten()
 }
 
+// ---------- Blame ----------
+
+#[derive(Serialize, Debug, PartialEq, Clone)]
+pub struct BlameLine {
+    /// "0000000…" for lines that aren't committed yet.
+    pub hash: String,
+    pub author: String,
+    pub date: i64,
+    pub summary: String,
+}
+
+/// Parse `git blame --porcelain`: one entry per line of the file, in order.
+pub fn parse_blame(out: &str) -> Vec<BlameLine> {
+    use std::collections::HashMap;
+    let mut commits: HashMap<String, BlameLine> = HashMap::new();
+    let mut lines = Vec::new();
+    let mut current: Option<String> = None;
+    for line in out.lines() {
+        if let Some(_content) = line.strip_prefix('\t') {
+            if let Some(hash) = current.take() {
+                lines.push(commits.get(&hash).cloned().unwrap_or(BlameLine {
+                    hash,
+                    author: String::new(),
+                    date: 0,
+                    summary: String::new(),
+                }));
+            }
+            continue;
+        }
+        let mut parts = line.splitn(2, ' ');
+        let key = parts.next().unwrap_or("");
+        let value = parts.next().unwrap_or("");
+        if key.len() == 40 && key.chars().all(|c| c.is_ascii_hexdigit()) {
+            current = Some(key.to_string());
+            commits.entry(key.to_string()).or_insert_with(|| BlameLine {
+                hash: key.to_string(),
+                author: String::new(),
+                date: 0,
+                summary: String::new(),
+            });
+            continue;
+        }
+        let Some(hash) = &current else { continue };
+        let entry = commits.get_mut(hash).unwrap();
+        match key {
+            "author" => entry.author = value.to_string(),
+            "author-time" => entry.date = value.parse().unwrap_or(0),
+            "summary" => entry.summary = value.to_string(),
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// Who last changed each line of `path`. With `contents`, blame that text
+/// (the editor's, unsaved edits included) instead of the file on disk.
+#[tauri::command]
+pub async fn git_blame(path: PathBuf, contents: Option<String>) -> Result<Vec<BlameLine>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = path.parent().ok_or("No folder")?;
+        let root = toplevel(dir).ok_or("This file isn't in a Git repository.")?;
+        let real = std::fs::canonicalize(&path).unwrap_or(path.clone());
+        let root_real = std::fs::canonicalize(&root).unwrap_or(root.clone());
+        let rel = real
+            .strip_prefix(&root_real)
+            .map_err(|_| "Outside the repository.")?;
+        let rel = rel.to_string_lossy().into_owned();
+        let mut cmd = Command::new("git");
+        cmd.args(["blame", "--porcelain"])
+            .current_dir(&root)
+            .env("PATH", crate::env::path_var())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if contents.is_some() {
+            cmd.args(["--contents", "-"])
+                .stdin(std::process::Stdio::piped());
+        }
+        cmd.args(["--", &rel]);
+        let mut child = cmd.spawn().map_err(|e| format!("Couldn't run git: {e}"))?;
+        if let Some(text) = contents {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(text.as_bytes());
+            });
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(
+                if err.contains("no such path") || err.contains("no such ref") {
+                    "This file isn't committed yet.".into()
+                } else {
+                    err.trim().trim_start_matches("fatal: ").to_string()
+                },
+            );
+        }
+        Ok(parse_blame(&String::from_utf8_lossy(&out.stdout)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------- Merges, rebases, cherry-picks in progress ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Operation {
+    /// "merge", "rebase", "cherry-pick" or "revert".
+    pub kind: String,
+    /// What's coming in (branch / commit), when git says.
+    pub incoming: Option<String>,
+    /// The prepared commit message (MERGE_MSG), comments removed.
+    pub message: Option<String>,
+}
+
+fn git_dir(root: &Path) -> Option<PathBuf> {
+    let dir = git_ok(root, &["rev-parse", "--absolute-git-dir"]).ok()?;
+    Some(PathBuf::from(dir.trim()))
+}
+
+/// The operation in progress in the repository, if any.
+#[tauri::command]
+pub async fn git_operation(root: PathBuf) -> Option<Operation> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = git_dir(&root)?;
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        let message = read("MERGE_MSG").map(|m| {
+            m.lines()
+                .filter(|l| !l.starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string()
+        });
+        let kind = if dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists() {
+            "rebase"
+        } else if dir.join("MERGE_HEAD").exists() {
+            "merge"
+        } else if dir.join("CHERRY_PICK_HEAD").exists() {
+            "cherry-pick"
+        } else if dir.join("REVERT_HEAD").exists() {
+            "revert"
+        } else {
+            return None;
+        };
+        let incoming = match kind {
+            "merge" => message
+                .as_deref()
+                .and_then(|m| m.lines().next())
+                .and_then(|l| l.split('\'').nth(1))
+                .map(String::from),
+            "rebase" => read("rebase-merge/onto").map(|o| o.trim().chars().take(7).collect()),
+            _ => None,
+        };
+        Some(Operation {
+            kind: kind.into(),
+            incoming,
+            message,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Abort or continue the operation in progress. Continuing never opens an
+/// editor (git's prepared message is used).
+#[tauri::command]
+pub async fn git_operation_action(
+    root: PathBuf,
+    kind: String,
+    action: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !["merge", "rebase", "cherry-pick", "revert"].contains(&kind.as_str())
+            || !["abort", "continue"].contains(&action.as_str())
+        {
+            return Err("Unknown operation".into());
+        }
+        let flag = format!("--{action}");
+        let out = Command::new("git")
+            .args([kind.as_str(), flag.as_str()])
+            .current_dir(&root)
+            .env("PATH", crate::env::path_var())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", "true")
+            .output()
+            .map_err(|e| format!("Couldn't run git: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stderr),
+                String::from_utf8_lossy(&out.stdout)
+            );
+            Err(text
+                .trim()
+                .trim_start_matches("fatal: ")
+                .trim_start_matches("error: ")
+                .to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -992,6 +1200,73 @@ mod tests {
                     .await
                     .is_err()
             ); // nothing left
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn blame_and_a_merge_conflict_in_a_real_repo() {
+        let dir = repo("blame");
+        std::fs::write(dir.join("a.frc"), "one\ntwo\n").unwrap();
+        git_ok(&dir, &["add", "."]).unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
+        tauri::async_runtime::block_on(async {
+            // Blame the editor's text: an unsaved third line isn't committed yet.
+            let blame = git_blame(dir.join("a.frc"), Some("one\ntwo\nthree\n".into()))
+                .await
+                .unwrap();
+            assert_eq!(blame.len(), 3);
+            assert_eq!(
+                (blame[0].summary.as_str(), blame[0].author.as_str()),
+                ("First", "Test")
+            );
+            assert!(blame[0].date > 0);
+            assert!(blame[2].hash.starts_with("0000000"));
+            assert_eq!(git_blame(dir.join("a.frc"), None).await.unwrap().len(), 2);
+
+            // A conflict: both branches change line 1.
+            git_ok(&dir, &["switch", "--quiet", "-c", "other"]).unwrap();
+            std::fs::write(dir.join("a.frc"), "theirs\ntwo\n").unwrap();
+            git_ok(&dir, &["commit", "--quiet", "-am", "Theirs"]).unwrap();
+            git_ok(&dir, &["switch", "--quiet", "main"]).unwrap();
+            std::fs::write(dir.join("a.frc"), "ours\ntwo\n").unwrap();
+            git_ok(&dir, &["commit", "--quiet", "-am", "Ours"]).unwrap();
+            assert!(git_ok(&dir, &["merge", "--quiet", "other"]).is_err());
+
+            let op = git_operation(dir.clone()).await.unwrap();
+            assert_eq!(op.kind, "merge");
+            assert_eq!(op.incoming.as_deref(), Some("other"));
+            assert!(
+                op.message
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("Merge branch 'other'")
+            );
+            let status = git_status(dir.clone()).await.unwrap().unwrap();
+            assert_eq!(
+                (status.files[0].index, status.files[0].worktree),
+                ('U', 'U')
+            );
+            assert!(
+                std::fs::read_to_string(dir.join("a.frc"))
+                    .unwrap()
+                    .contains("<<<<<<< HEAD")
+            );
+
+            // Resolve, stage, continue (no editor opens).
+            std::fs::write(dir.join("a.frc"), "both\ntwo\n").unwrap();
+            git_stage(dir.clone(), vec![dir.join("a.frc")])
+                .await
+                .unwrap();
+            git_operation_action(dir.clone(), "merge".into(), "continue".into())
+                .await
+                .unwrap();
+            assert_eq!(git_operation(dir.clone()).await, None);
+            assert!(
+                git_ok(&dir, &["log", "-1", "--format=%s"])
+                    .unwrap()
+                    .starts_with("Merge branch 'other'")
+            );
         });
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -181,6 +181,13 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "previous-issue",
             "Jump to Previous Issue",
             "CmdOrCtrl+Shift+'",
+        )?)
+        .separator()
+        .item(&item(
+            app,
+            "toggle-blame",
+            "Show Authors",
+            "Ctrl+Shift+CmdOrCtrl+A",
         )?);
 
     let view = SubmenuBuilder::new(app, "View")

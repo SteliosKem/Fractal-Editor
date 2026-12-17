@@ -1797,3 +1797,72 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .git-text-button:hover { background: var(--accent); color: #fff; }
 .git-file.git-stash .git-row-buttons { gap: 3px; padding-right: 4px; }
 .git-note { padding: 10px 8px 12px; color: var(--label-2); text-align: center; font-size: 12px; }
+
+/* ---------- Merge conflicts in the editor ---------- */
+#editor .cm-conflict-ours { background: color-mix(in srgb, var(--git-bar-modified) 13%, transparent); }
+#editor .cm-conflict-theirs { background: color-mix(in srgb, var(--git-added) 13%, transparent); }
+#editor .cm-conflict-base { background: color-mix(in srgb, var(--label) 6%, transparent); }
+#editor .cm-conflict-marker { color: var(--label-2); background: color-mix(in srgb, var(--label) 9%, transparent); font-weight: 600; }
+#editor .cm-conflict-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  margin-top: 4px;
+  font: 11px var(--font-ui);
+  color: var(--label-2);
+  background: color-mix(in srgb, var(--git-conflict) 10%, var(--editor-bg));
+  border-top: 1px solid color-mix(in srgb, var(--git-conflict) 40%, transparent);
+}
+#editor .cm-conflict-label { margin-right: 6px; font-weight: 600; color: var(--git-conflict); }
+#editor .cm-conflict-button {
+  height: 19px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  font: inherit;
+  background: var(--fill-strong);
+  color: var(--label);
+  cursor: default;
+}
+#editor .cm-conflict-button:hover { background: var(--label-3); }
+#editor .cm-conflict-button.ours { box-shadow: inset 3px 0 0 var(--git-bar-modified); }
+#editor .cm-conflict-button.theirs { box-shadow: inset 3px 0 0 var(--git-added); }
+
+/* ---------- Blame (Show Authors) ---------- */
+#editor .cm-blame-gutter { width: 170px; font: 11px var(--font-ui); color: var(--label-2); }
+#editor .cm-blame-gutter .cm-gutterElement { padding: 0; cursor: pointer; }
+#editor .cm-blame-line {
+  display: flex;
+  gap: 6px;
+  height: 100%;
+  padding: 0 8px 0 7px;
+  border-left: 3px solid color-mix(in srgb, var(--accent) calc(15% + var(--blame-age) * 70%), transparent);
+  overflow: hidden;
+  white-space: nowrap;
+}
+#editor .cm-blame-line.first { border-top: 1px solid var(--separator); }
+#editor .cm-blame-gutter .cm-gutterElement:hover .cm-blame-line { background: var(--fill); color: var(--label); }
+#editor .cm-blame-author { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#editor .cm-blame-when { flex: none; color: var(--label-3); font-variant-numeric: tabular-nums; }
+
+/* ---------- Merge / rebase in progress (Source Control) ---------- */
+#git-operation {
+  margin: 0 10px 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--git-conflict) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--git-conflict) 35%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+#git-operation[hidden] { display: none; }
+.git-operation-text { display: flex; flex-direction: column; gap: 2px; }
+.git-operation-text span { color: var(--label-2); font-size: 11px; }
+.git-operation-buttons { display: flex; justify-content: flex-end; gap: 6px; }
+.git-operation-buttons button { height: 21px; padding: 0 12px; border: none; border-radius: 5px; font: inherit; background: var(--fill-strong); color: var(--label); }
+.git-operation-buttons button.primary { background: var(--accent); color: #fff; }
+.git-operation-buttons button:disabled { opacity: 0.45; }
+.git-conflicts .git-group-head { color: var(--git-conflict); }

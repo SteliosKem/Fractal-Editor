@@ -70,6 +70,8 @@ src/                 frontend (TypeScript, Vite)
   ui/branches.ts     the branch picker (switch / create)
   ui/history.ts      commit history (and per-file history)
   ui/prompt.ts       a one-line question sheet
+  editor/blame.ts    Show Authors (git blame) column
+  editor/conflicts.ts  merge-conflict tinting and Accept actions
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
@@ -123,6 +125,7 @@ src-tauri/           backend (Rust)
 | Show Agent (Claude Code) | Cmd/Ctrl+Alt+0 |
 | Project / Source Control / Find Navigator | Cmd/Ctrl+1 / 2 / 3 |
 | Compare with Last Commit | Cmd/Ctrl+Alt+Shift+Enter |
+| Show Authors (blame) | Ctrl+Shift+Cmd+A |
 
 See [PLAN.md](PLAN.md) for the roadmap.
 

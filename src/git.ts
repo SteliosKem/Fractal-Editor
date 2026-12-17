@@ -63,12 +63,17 @@ export function decorationOf(file: GitFile): Decoration | null {
   return kind ? { kind, letter: LETTER[kind] } : null;
 }
 
-/** Changes in the index (staged) vs only in the working tree. */
+/** An unresolved merge conflict. */
+export function isConflict(file: GitFile): boolean {
+  return file.index === "U" || file.worktree === "U";
+}
+
+/** Changes in the index (staged) vs only in the working tree (conflicts are neither). */
 export function isStaged(file: GitFile): boolean {
-  return file.index !== "." && file.index !== "?" && file.index !== "U";
+  return !isConflict(file) && file.index !== "." && file.index !== "?";
 }
 export function isUnstaged(file: GitFile): boolean {
-  return file.worktree !== "." || file.index === "?" || file.index === "U";
+  return !isConflict(file) && (file.worktree !== "." || file.index === "?");
 }
 
 /**

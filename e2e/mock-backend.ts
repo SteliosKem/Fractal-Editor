@@ -106,6 +106,8 @@ function replaceLines(text: string, query: string, replacement: string, caseSens
 
 /** main.frc as last committed: line 4 differs from SOURCE. */
 const HEAD_SOURCE = SOURCE.replace("return undefinedName;", "return 0;");
+const CONFLICTED = "<define>\nfn main(): i32 {\n<<<<<<< HEAD\n    return 0;\n=======\n    return 1;\n>>>>>>> feature\n}\n<!define>\n";
+let gitOperation: { kind: string; incoming: string; message: string } | null = null;
 const gitBranches = ["main", "feature/login"];
 const gitStashes: { message: string; date: number }[] = [];
 const gitRepo = {
@@ -116,7 +118,9 @@ const gitRepo = {
   ahead: 1,
   behind: 0,
   files: [
-    { path: "/p/main.frc", orig: null, index: ".", worktree: "M" },
+    (window as { __e2eConflict?: boolean }).__e2eConflict
+      ? { path: "/p/main.frc", orig: null, index: "U", worktree: "U" }
+      : { path: "/p/main.frc", orig: null, index: ".", worktree: "M" },
     { path: "/p/README.md", orig: null, index: "A", worktree: "." },
     { path: "/p/notes.txt", orig: null, index: "?", worktree: "?" },
   ],
@@ -124,6 +128,10 @@ const gitRepo = {
 
 /** File contents written by the app or the fake agent (others read as SOURCE). */
 const files: Record<string, string> = { ...((window as { __e2eFiles?: Record<string, string> }).__e2eFiles ?? {}) };
+if ((window as { __e2eConflict?: boolean }).__e2eConflict) {
+  files["/p/main.frc"] = CONFLICTED;
+  gitOperation = { kind: "merge", incoming: "feature", message: "Merge branch 'feature'" };
+}
 
 /** Fake Claude Code: reads main.frc, streams a reply, asks to edit, finishes. */
 let agent: { onmessage: (line: string) => void } | null = null;
@@ -264,7 +272,10 @@ mockIPC(
       case "git_stage":
         hooks.commands.push(`git stage ${(a.paths as string[]).join(" ")}`);
         for (const f of gitRepo.files)
-          if ((a.paths as string[]).includes(f.path)) {
+          if ((a.paths as string[]).includes(f.path) && f.index === "U") {
+            f.index = "M";
+            f.worktree = ".";
+          } else if ((a.paths as string[]).includes(f.path)) {
             f.index = f.index === "?" ? "A" : f.worktree === "." ? f.index : f.worktree;
             f.worktree = ".";
           }
@@ -291,6 +302,21 @@ mockIPC(
         gitBranches.push(String(a.name));
         gitRepo.branch = String(a.name);
         return null;
+      case "git_operation":
+        return gitOperation;
+      case "git_operation_action":
+        hooks.commands.push(`git ${a.kind} --${a.action}`);
+        gitOperation = null;
+        return null;
+      case "git_blame": {
+        const lines = String(files[String(a.path)] ?? SOURCE).split("\n").slice(0, -1);
+        return lines.map((_, i) => ({
+          hash: (i < 2 ? "c1" : "c3").padEnd(40, "0"),
+          author: i < 2 ? "Ann" : "Bob",
+          date: i < 2 ? 1_600_000_000 : 1_700_000_000,
+          summary: i < 2 ? "First" : "Return the answer",
+        }));
+      }
       case "git_stashes":
         return gitStashes.map((s, index) => ({ ...s, index }));
       case "git_stash_push":

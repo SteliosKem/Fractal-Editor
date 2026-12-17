@@ -557,6 +557,58 @@ try {
     }
   });
 
+  await check("Git: a merge conflict resolved in the editor; blame", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 760 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eTree = true;
+      window.__e2eConflict = true; // main.frc has conflict markers; a merge is in progress
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector(".cm-conflict-bar", { timeout: 5000 });
+      assert.match(await fresh.locator(".cm-conflict-bar").textContent(), /Merge conflictAccept CurrentAccept IncomingAccept BothCompare/);
+      assert.equal(await fresh.locator(".cm-conflict-ours").count(), 1);
+      assert.equal(await fresh.locator(".cm-conflict-theirs").count(), 1);
+
+      await fresh.evaluate(() => window.__test.emit("menu", "show-source-control"));
+      await fresh.waitForSelector("#git-operation:not([hidden])");
+      assert.match(await fresh.locator("#git-operation").textContent(), /Merging “feature” into main1 file has conflicts/);
+      assert.equal(await fresh.locator('#git-operation button:text("Continue")').isDisabled(), true);
+      assert.equal(await fresh.locator(".git-conflicts .git-file .name").textContent(), "main.frc");
+      assert.equal(await fresh.inputValue("#git-message"), "Merge branch 'feature'");
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-conflict.png` });
+
+      await fresh.locator(".cm-conflict-button.theirs").dispatchEvent("mousedown");
+      await fresh.waitForSelector(".cm-conflict-bar", { state: "detached" });
+      const text = await fresh.locator(".cm-content").textContent();
+      assert.match(text, /return 1;/);
+      assert.doesNotMatch(text, /<<<<<<<|return 0;/);
+
+      await fresh.locator(".git-conflicts .git-file").hover();
+      await fresh.click('.git-conflicts button[title="Mark Resolved (stage)"]');
+      await fresh.waitForFunction(() => !document.querySelector(".git-conflicts"));
+      const commands = await fresh.evaluate(() => window.__test.commands);
+      assert.ok(commands.includes("git stage /p/main.frc"));
+      assert.ok((await fresh.evaluate(() => window.__test.saved)).includes("/p/main.frc"), "saved before staging");
+      await fresh.waitForFunction(() => !document.querySelector('#git-operation button.primary')?.disabled);
+      await fresh.click('#git-operation button:text("Continue")');
+      await fresh.waitForSelector("#git-operation", { state: "hidden" });
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git merge --continue"));
+
+      // Blame: authors beside the lines; off again.
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-blame"));
+      await fresh.waitForSelector(".cm-blame-gutter .cm-blame-author");
+      assert.deepEqual(await fresh.locator(".cm-blame-author").allTextContents(), ["Ann", "Bob"]);
+      assert.match(await fresh.locator(".cm-blame-line.first").first().getAttribute("title"), /First\nAnn/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-blame.png` });
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-blame"));
+      await fresh.waitForSelector(".cm-blame-gutter", { state: "detached" });
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("assembly and other languages are highlighted", async () => {
     const asm = readFileSync("src/language/__tests__/fixtures/hello.asm", "utf8");
     const rust = 'fn main() {\n    // say hi\n    let name = "Fractal";\n    println!("Hello, {name}!");\n}\n';

@@ -1,5 +1,6 @@
 import { reviewCompartment } from "./review";
 import { gitCompartment } from "./gitgutter";
+import { blameCompartment } from "./blame";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, type Command, type ViewUpdate } from "@codemirror/view";
 import { setDiagnosticsEffect } from "@codemirror/lint";
@@ -63,6 +64,7 @@ export class TabbedEditor implements BufferHost {
         this.language.of(large ? [] : languageFor(path)),
         reviewCompartment.of([]),
         gitCompartment.of([]),
+        blameCompartment.of([]),
         this.listener,
       ],
     });

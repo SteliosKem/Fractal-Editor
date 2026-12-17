@@ -301,8 +301,19 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   date; click one for its files, click a file for that commit's change
   side by side (both sides read-only). Show File History filters to the
   open file, following renames.
-- Next: blame, merge-conflict helpers, deleting / renaming branches, tags,
-  checking out a past commit.
+- Blame (Editor › Show Authors, ⌃⇧⌘A): a column with the author and age
+  of each group of lines (a bar that fades with age), the commit message on
+  hover, and that commit's change on click. Blames the editor's text, so
+  unsaved lines read "Not committed yet"; follows edits and tab switches.
+- Merge conflicts: conflict blocks (diff3 too) are tinted — current blue,
+  incoming green — with a bar: Accept Current / Accept Incoming / Accept
+  Both / Compare. Source Control shows a Merge Conflicts group (Mark
+  Resolved stages, warning if markers remain) and a banner for a merge /
+  rebase / cherry-pick / revert in progress with Abort (asks) and Continue
+  (after the conflicts; never opens an editor). A merge's prepared message
+  fills the commit box.
+- Next: deleting / renaming branches, tags, checking out a past commit,
+  starting a merge / rebase from the app.
 
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a

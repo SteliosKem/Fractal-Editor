@@ -1,10 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
-import { decorationOf, isStaged, isUnstaged, type GitFile, type GitState } from "../git";
+import { decorationOf, isConflict, isStaged, isUnstaged, type GitFile, type GitState } from "../git";
 import { fileIcon } from "./fileicons";
 import { icon, icons } from "./icons";
 import { HistoryView, type Commit, type CommitFile } from "./history";
 import { prompt } from "./prompt";
 import { ago } from "./agent-panel";
+
+interface Operation {
+  kind: "merge" | "rebase" | "cherry-pick" | "revert";
+  incoming: string | null;
+  message: string | null;
+}
 
 interface Stash {
   index: number;
@@ -28,6 +34,8 @@ export interface ScmActions {
   trash(path: string): Promise<void>;
   /** Save edited files before committing (resolves false if cancelled). */
   saveAll(): Promise<boolean>;
+  /** Does the file (as open in the editor, else on disk) still have conflict markers? */
+  hasConflictMarkers(path: string): Promise<boolean>;
 }
 
 /**
@@ -133,11 +141,14 @@ export class SourceControlView {
       }
     }
 
+    const conflicts = status.files.filter(isConflict);
     const staged = status.files.filter(isStaged);
     const unstaged = status.files.filter(isUnstaged);
     // (#git-empty is for "not a repository"; a clean tree gets a note at the top of the list.)
     this.empty.hidden = true;
-    if (staged.length + unstaged.length === 0) {
+    if (conflicts.length) this.list.append(this.conflictGroup(conflicts, status.root));
+    void this.loadOperation(status.root, conflicts.length);
+    if (staged.length + unstaged.length + conflicts.length === 0) {
       const note = document.createElement("div");
       note.className = "git-note";
       note.textContent = status.commit ? "No changes since the last commit." : "No files yet — add some, then commit.";
@@ -151,6 +162,129 @@ export class SourceControlView {
     this.renderStashes();
     void this.loadStashes(status.root);
     this.updateCommitButton();
+  }
+
+  // ---------- Merges in progress ----------
+
+  private operation: Operation | null = null;
+
+  private async loadOperation(root: string, conflicts: number) {
+    this.operation = await invoke<Operation | null>("git_operation", { root }).catch(() => null);
+    const banner = $("git-operation");
+    banner.hidden = !this.operation;
+    banner.replaceChildren();
+    const op = this.operation;
+    if (!op) return;
+    const branch = this.git.status?.branch ?? "HEAD";
+    const what =
+      op.kind === "merge"
+        ? `Merging ${op.incoming ? `“${op.incoming}”` : "a branch"} into ${branch}`
+        : op.kind === "rebase"
+          ? `Rebasing ${branch}${op.incoming ? ` onto ${op.incoming}` : ""}`
+          : op.kind === "cherry-pick"
+            ? "Cherry-picking a commit"
+            : "Reverting a commit";
+    const text = document.createElement("div");
+    text.className = "git-operation-text";
+    const title = document.createElement("b");
+    title.textContent = what;
+    const detail = document.createElement("span");
+    detail.textContent = conflicts
+      ? `${conflicts} ${conflicts === 1 ? "file has" : "files have"} conflicts — resolve them, then mark them resolved.`
+      : "No conflicts left. Continue to finish.";
+    text.append(title, detail);
+    const buttons = document.createElement("div");
+    buttons.className = "git-operation-buttons";
+    const abort = document.createElement("button");
+    abort.textContent = "Abort";
+    abort.title = `Stop the ${op.kind} and go back to how things were`;
+    abort.addEventListener("click", () => void this.operationAction("abort"));
+    const cont = document.createElement("button");
+    cont.className = "primary";
+    cont.textContent = "Continue";
+    cont.disabled = conflicts > 0;
+    cont.title = conflicts ? "Resolve the conflicts first" : `Finish the ${op.kind}`;
+    cont.addEventListener("click", () => void this.operationAction("continue"));
+    buttons.append(abort, cont);
+    banner.append(text, buttons);
+    // A merge's prepared message, ready to commit with.
+    if (op.kind === "merge" && op.message && !this.message.value.trim()) {
+      this.message.value = op.message;
+      this.updateCommitButton();
+    }
+  }
+
+  private async operationAction(action: "abort" | "continue") {
+    const root = this.git.status?.root;
+    const op = this.operation;
+    if (!root || !op) return;
+    if (action === "abort") {
+      const ok = await this.actions.confirm(
+        `Abort the ${op.kind}?\n\nFiles go back to how they were before it started; conflict resolutions are lost.`,
+        `Abort ${op.kind[0].toUpperCase()}${op.kind.slice(1)}`,
+        "Abort",
+      );
+      if (!ok) return;
+    } else if (!(await this.actions.saveAll())) {
+      return;
+    }
+    await this.run(() => invoke("git_operation_action", { root, kind: op.kind, action }));
+    if (action === "continue" || action === "abort") {
+      if (op.message && this.message.value === op.message) this.message.value = "";
+      this.updateCommitButton();
+    }
+  }
+
+  private conflictGroup(files: GitFile[], root: string): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "git-group git-conflicts";
+    const head = document.createElement("div");
+    head.className = "git-group-head";
+    const name = document.createElement("span");
+    name.textContent = "Merge Conflicts";
+    const count = document.createElement("span");
+    count.className = "git-count";
+    count.textContent = String(files.length);
+    head.append(name, count);
+    box.append(head);
+    for (const file of files) {
+      const rel = file.path.slice(root.length + 1);
+      const slash = rel.lastIndexOf("/");
+      const row = document.createElement("div");
+      row.className = "git-file git-conflict";
+      row.title = `${rel}\nClick to open and resolve`;
+      const fileName = document.createElement("span");
+      fileName.className = "name";
+      fileName.textContent = rel.slice(slash + 1);
+      const dir = document.createElement("span");
+      dir.className = "dir";
+      dir.textContent = slash > 0 ? rel.slice(0, slash) : "";
+      const buttons = document.createElement("span");
+      buttons.className = "git-row-buttons";
+      buttons.append(this.button("check", "Mark Resolved (stage)", () => this.markResolved(file)));
+      const letter = document.createElement("span");
+      letter.className = "git-badge";
+      letter.textContent = "!";
+      row.append(fileIcon(fileName.textContent ?? ""), fileName, dir, buttons, letter);
+      row.addEventListener("click", () => this.actions.open(file.path));
+      box.append(row);
+    }
+    return box;
+  }
+
+  private async markResolved(file: GitFile) {
+    const root = this.git.status?.root;
+    if (!root) return;
+    if (!(await this.actions.saveAll())) return;
+    if (await this.actions.hasConflictMarkers(file.path)) {
+      const ok = await this.actions.confirm(
+        "This file still contains conflict markers (<<<<<<<). Mark it resolved anyway?",
+        "Mark Resolved",
+        "Mark Resolved",
+      );
+      if (!ok) return;
+    }
+    await this.run(() => invoke("git_stage", { root, paths: [file.path] }));
   }
 
   // ---------- Stash ----------

@@ -74,6 +74,7 @@ import { setGitBase } from "./editor/gitgutter";
 import { CompareView } from "./editor/compare";
 import { BranchPicker } from "./ui/branches";
 import type { Commit, CommitFile } from "./ui/history";
+import { isBlameShown, setBlame, type BlameLine } from "./editor/blame";
 import {
   acceptAll,
   endReview,
@@ -343,6 +344,7 @@ function refresh() {
   if (gitReady) {
     gitBasesForNewTabs();
     syncGitWithEditor();
+    syncBlame();
   }
   const buffer = editor.active;
   renderReviewBar(buffer);
@@ -884,6 +886,7 @@ const menuActions: Record<string, () => unknown> = {
   "git-stash": () => scm.stash(),
   "git-history": () => showHistory(false),
   "git-file-history": () => showHistory(true),
+  "toggle-blame": () => toggleBlame(),
   "find-in-workspace": () => focusPane("find"),
   "open-quickly": () => quickOpen.show(),
   "next-tab": () => editor.cycle(1),
@@ -954,6 +957,11 @@ const scm = new SourceControlView(git, {
   saveAll: async () => {
     await saveEditedFiles();
     return true;
+  },
+  hasConflictMarkers: async (path) => {
+    const open = editor.find(path);
+    const text = open ? open.state.doc.toString() : (await readFile(path).catch(() => null))?.text ?? "";
+    return /^<<<<<<< /m.test(text) && /^>>>>>>> /m.test(text);
   },
 });
 
@@ -1093,6 +1101,62 @@ async function compareCommit(commit: Commit, file: CommitFile) {
   );
 }
 
+// ---------- Blame (Editor › Show Authors) ----------
+
+let blameOn = false;
+let blamedDoc: unknown = null;
+let blameTimer: number | undefined;
+
+/** Blame the active file (the editor's text, unsaved lines included). */
+async function updateBlame(explicit = false) {
+  const buffer = editor.active;
+  if (!blameOn || !buffer?.path || buffer.large) return;
+  blamedDoc = buffer.state.doc;
+  try {
+    const lines = await invoke<BlameLine[]>("git_blame", {
+      path: buffer.path,
+      contents: buffer.hasEdits ? buffer.state.doc.toString() : null,
+    });
+    if (editor.buffers.includes(buffer) && blameOn) setBlame(buffer, lines);
+  } catch (err) {
+    setBlame(buffer, null);
+    // Say why only when asked for (not on every tab switch to, say, a new file).
+    if (explicit) {
+      blameOn = false;
+      await message(String(err), { title: "Show Authors", kind: "info" });
+    }
+  }
+}
+
+function toggleBlame() {
+  blameOn = !blameOn;
+  if (blameOn) void updateBlame(true);
+  else for (const b of editor.buffers) setBlame(b, null);
+}
+
+/** Follow edits and tab switches while blame is on. */
+function syncBlame() {
+  const buffer = editor.active;
+  if (!blameOn || !buffer || buffer.state.doc === blamedDoc) return;
+  window.clearTimeout(blameTimer);
+  const fresh = !isBlameShown(buffer);
+  blameTimer = window.setTimeout(() => void updateBlame(), fresh ? 0 : 600);
+}
+
+window.addEventListener("blame-open", (e) => {
+  const info = (e as CustomEvent<BlameLine>).detail;
+  const path = editor.active?.path;
+  if (!path) return;
+  const commit = { hash: info.hash, short: info.hash.slice(0, 7), subject: info.summary, body: "", author: info.author, email: "", date: info.date, refs: [], parents: [`${info.hash}^`] };
+  void guard(() => compareCommit(commit, { path, orig: null, status: "M" }));
+});
+
+window.addEventListener("conflict-compare", (e) => {
+  const d = (e as CustomEvent<{ ours: string; theirs: string; oursLabel: string; theirsLabel: string }>).detail;
+  const path = editor.active?.path ?? "conflict.txt";
+  compare.openTexts(path, d.ours, d.theirs, { left: `Current (${d.oursLabel})`, right: `Incoming (${d.theirsLabel})` }, editor.active);
+});
+
 /** Source Control › Show History (all) / Show File History (the open file). */
 async function showHistory(file: boolean) {
   await git.refresh();
@@ -1119,7 +1183,13 @@ function syncGitWithEditor() {
 }
 
 gitReady = true;
-void listen("repo-changed", () => git.refreshSoon(300));
+void listen("repo-changed", () => {
+  git.refreshSoon(300);
+  if (blameOn) {
+    blamedDoc = null; // a commit changes the authors
+    syncBlame();
+  }
+});
 window.addEventListener("focus", () => git.refreshSoon(0));
 
 // Files and folders dragged in from Finder open like "Open With…".
