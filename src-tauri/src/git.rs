@@ -303,6 +303,159 @@ pub async fn git_sync(root: PathBuf, action: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+// ---------- Branches ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Branch {
+    /// "main", or "origin/feature" for a remote branch.
+    pub name: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    /// The upstream branch was deleted on the remote.
+    pub gone: bool,
+    /// Last commit: Unix time and subject line.
+    pub date: i64,
+    pub subject: String,
+}
+
+#[derive(Serialize, Debug, PartialEq, Default)]
+pub struct Branches {
+    pub current: Option<String>,
+    pub local: Vec<Branch>,
+    /// Remote branches (without the remotes' HEAD pointers).
+    pub remote: Vec<Branch>,
+}
+
+/// Parse `git for-each-ref` output (fields separated by NUL, one ref per line).
+pub fn parse_branches(out: &str, current: Option<String>) -> Branches {
+    let mut branches = Branches {
+        current,
+        ..Default::default()
+    };
+    for line in out.lines() {
+        let f: Vec<&str> = line.split('\0').collect();
+        if f.len() < 5 {
+            continue;
+        }
+        let (refname, upstream, track, date, subject) = (f[0], f[1], f[2], f[3], f[4]);
+        let number = |key: &str| {
+            track
+                .split(", ")
+                .find_map(|p| {
+                    p.trim_matches(['[', ']'])
+                        .strip_prefix(key)
+                        .map(|n| n.trim().parse().unwrap_or(0))
+                })
+                .unwrap_or(0)
+        };
+        let mut branch = Branch {
+            name: String::new(),
+            upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
+            ahead: number("ahead"),
+            behind: number("behind"),
+            gone: track.contains("gone"),
+            date: date.parse().unwrap_or(0),
+            subject: subject.to_string(),
+        };
+        if let Some(name) = refname.strip_prefix("refs/heads/") {
+            branch.name = name.to_string();
+            branches.local.push(branch);
+        } else if let Some(name) = refname.strip_prefix("refs/remotes/") {
+            if name.ends_with("/HEAD") {
+                continue;
+            }
+            branch.name = name.to_string();
+            branch.upstream = None;
+            branches.remote.push(branch);
+        }
+    }
+    // Most recently used first.
+    branches.local.sort_by_key(|b| std::cmp::Reverse(b.date));
+    branches.remote.sort_by_key(|b| std::cmp::Reverse(b.date));
+    branches
+}
+
+#[tauri::command]
+pub async fn git_branches(root: PathBuf) -> Result<Branches, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = git_ok(
+            &root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(subject)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?;
+        let current = git_ok(&root, &["branch", "--show-current"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        Ok(parse_branches(&out, current))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Switch to a branch: a local one, or a remote one ("origin/feature"),
+/// which gets a local branch tracking it.
+#[tauri::command]
+pub async fn git_switch(root: PathBuf, name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let local = git(
+            &root,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{name}"),
+            ],
+        )?
+        .status
+        .success();
+        if local {
+            return git_ok(&root, &["switch", "--quiet", &name]).map(|_| ());
+        }
+        let remote = git(
+            &root,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/{name}"),
+            ],
+        )?
+        .status
+        .success();
+        if remote {
+            return git_ok(&root, &["switch", "--quiet", "--track", &name]).map(|_| ());
+        }
+        Err(format!("There's no branch named “{name}”."))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Create a branch (from `start`, default the current commit) and switch to it.
+#[tauri::command]
+pub async fn git_create_branch(
+    root: PathBuf,
+    name: String,
+    start: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = name.trim();
+        if git_ok(&root, &["check-ref-format", "--branch", name]).is_err() {
+            return Err(format!("“{name}” isn't a valid branch name."));
+        }
+        let mut args = vec!["switch", "--quiet", "--create", name];
+        if let Some(start) = start.as_deref().filter(|s| !s.is_empty()) {
+            args.push(start);
+        }
+        git_ok(&root, &args).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,6 +585,79 @@ mod tests {
                 None
             );
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parses_branches() {
+        let out = "refs/heads/main\x00origin/main\x00[ahead 2, behind 1]\x00200\x00Second\n\
+                   refs/heads/old\x00origin/old\x00[gone]\x00100\x00First\n\
+                   refs/heads/new\x00\x00\x00300\x00Third\n\
+                   refs/remotes/origin/HEAD\x00\x00\x00200\x00Second\n\
+                   refs/remotes/origin/main\x00\x00\x00200\x00Second\n\
+                   refs/remotes/origin/feature\x00\x00\x00250\x00Feature\n";
+        let b = parse_branches(out, Some("main".into()));
+        assert_eq!(
+            b.local.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["new", "main", "old"]
+        );
+        let main = &b.local[1];
+        assert_eq!(
+            (main.ahead, main.behind, main.upstream.as_deref()),
+            (2, 1, Some("origin/main"))
+        );
+        assert!(b.local[2].gone);
+        assert_eq!(
+            b.remote.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["origin/feature", "origin/main"]
+        );
+    }
+
+    #[test]
+    fn creates_and_switches_branches() {
+        let dir = repo("branches");
+        std::fs::write(dir.join("a.frc"), "one\n").unwrap();
+        git_ok(&dir, &["add", "."]).unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
+        tauri::async_runtime::block_on(async {
+            git_create_branch(dir.clone(), "feature/x".into(), None)
+                .await
+                .unwrap();
+            assert_eq!(
+                git_branches(dir.clone()).await.unwrap().current.as_deref(),
+                Some("feature/x")
+            );
+            assert!(
+                git_create_branch(dir.clone(), "bad name..".into(), None)
+                    .await
+                    .unwrap_err()
+                    .contains("valid")
+            );
+            assert!(
+                git_create_branch(dir.clone(), "feature/x".into(), None)
+                    .await
+                    .is_err()
+            ); // exists
+
+            // Switching with conflicting local changes: git refuses and says why.
+            std::fs::write(dir.join("a.frc"), "two\n").unwrap();
+            git_ok(&dir, &["commit", "--quiet", "-am", "Second"]).unwrap();
+            std::fs::write(dir.join("a.frc"), "three\n").unwrap();
+            let err = git_switch(dir.clone(), "main".into()).await.unwrap_err();
+            assert!(err.contains("overwritten"), "{err}");
+            git_ok(&dir, &["checkout", "--quiet", "--", "a.frc"]).unwrap();
+
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+            let b = git_branches(dir.clone()).await.unwrap();
+            assert_eq!(b.current.as_deref(), Some("main"));
+            assert_eq!(b.local.len(), 2);
+            assert!(
+                git_switch(dir.clone(), "nope".into())
+                    .await
+                    .unwrap_err()
+                    .contains("no branch")
+            );
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

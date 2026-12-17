@@ -204,12 +204,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .item(&item(
             app,
-            "compare",
-            "Compare with Last Commit",
-            "Alt+Shift+CmdOrCtrl+Enter",
-        )?)
-        .item(&item(
-            app,
             "show-find-navigator",
             "Show Find Navigator",
             "CmdOrCtrl+3",
@@ -245,6 +239,23 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, "run", "Run", "CmdOrCtrl+R")?)
         .item(&item(app, "build", "Build", "CmdOrCtrl+B")?)
         .item(&item(app, "stop", "Stop", "CmdOrCtrl+.")?);
+
+    // Xcode's Source Control menu.
+    let source_control = SubmenuBuilder::new(app, "Source Control")
+        .item(&item(app, "git-commit", "Commit…", "Alt+CmdOrCtrl+C")?)
+        .item(&MenuItemBuilder::with_id("git-pull", "Pull").build(app)?)
+        .item(&MenuItemBuilder::with_id("git-push", "Push").build(app)?)
+        .item(&MenuItemBuilder::with_id("git-fetch", "Fetch").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("switch-branch", "Switch Branch…").build(app)?)
+        .item(&MenuItemBuilder::with_id("new-branch", "New Branch…").build(app)?)
+        .separator()
+        .item(&item(
+            app,
+            "compare",
+            "Compare with Last Commit",
+            "Alt+Shift+CmdOrCtrl+Enter",
+        )?);
 
     let window = SubmenuBuilder::new(app, "Window")
         .minimize()
@@ -293,6 +304,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&editor.build()?)
         .item(&view.build()?)
         .item(&product.build()?)
+        .item(&source_control.build()?)
         .item(&window.build()?)
         .build()
 }

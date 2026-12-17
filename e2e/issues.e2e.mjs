@@ -479,7 +479,28 @@ try {
       assert.match(await fresh.locator(".git-flash").textContent(), /Committed def5678 Add notes/);
       assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git commit Add notes"));
       assert.equal(await fresh.inputValue("#git-message"), "");
+      assert.equal(await fresh.locator("#git-commit").isDisabled(), true, "no message, no commit");
       assert.match(await fresh.locator("#status-git").textContent(), /main ↑2/);
+
+      // Branches: the picker lists them, switches, and creates new ones.
+      await fresh.click("#status-git");
+      await fresh.waitForSelector("#branch-picker:not([hidden]) .bp-item");
+      const rows = await fresh.locator(".bp-item .qo-name").allTextContents();
+      assert.deepEqual(rows, ["maincurrent", "feature/login", "origin/experiment"]);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/branches.png` });
+      await fresh.fill("#branch-input", "login");
+      await fresh.press("#branch-input", "Enter"); // "login" isn't a branch: the first row creates it
+      await fresh.waitForFunction(() => /login/.test(document.querySelector("#status-git").textContent));
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git create login"));
+
+      await fresh.evaluate(() => window.__test.emit("menu", "switch-branch"));
+      await fresh.waitForSelector("#branch-picker:not([hidden]) .bp-item");
+      await fresh.fill("#branch-input", "feature");
+      await fresh.press("#branch-input", "ArrowDown"); // past "Create branch “feature”"
+      await fresh.press("#branch-input", "Enter");
+      await fresh.waitForFunction(() => /feature\/login/.test(document.querySelector("#status-git").textContent));
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git switch feature/login"));
+      assert.match(await fresh.locator("#git-branch").textContent(), /feature\/login/);
     } finally {
       await fresh.close();
     }

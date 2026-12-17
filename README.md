@@ -67,6 +67,7 @@ src/                 frontend (TypeScript, Vite)
   ui/scm.ts          the Source Control navigator
   editor/gitgutter.ts  change bars vs HEAD, with peek and revert
   editor/compare.ts  side-by-side comparison with the last commit
+  ui/branches.ts     the branch picker (switch / create)
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend

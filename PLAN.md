@@ -285,8 +285,16 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - New Project can make the project a Git repository with a first commit
   (on by default); if the commit can't be made (no user.name / email),
   the repository is still created and the reason is shown.
-- Next: branches (switch / create), stash, blame, merge-conflict helpers,
-  history.
+- Branches: a picker (Source Control › Switch Branch… / New Branch…, or
+  click the branch in the status bar or Source Control) lists local and
+  remote branches with their last commit and ↑↓; ⏎ switches, a new name
+  creates it from the current commit. A remote-only branch is checked out
+  as a local branch tracking it. Unsaved edits are saved first (asks);
+  git's own refusal (e.g. changes that would be overwritten) is shown.
+- Source Control menu: Commit… (⌥⌘C), Pull, Push, Fetch, Switch Branch…,
+  New Branch…, Compare with Last Commit.
+- Next: stash, blame, merge-conflict helpers, history, deleting / renaming
+  branches.
 
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a

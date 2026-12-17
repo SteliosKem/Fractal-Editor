@@ -72,6 +72,7 @@ import { GitState } from "./git";
 import { SourceControlView } from "./ui/scm";
 import { setGitBase } from "./editor/gitgutter";
 import { CompareView } from "./editor/compare";
+import { BranchPicker } from "./ui/branches";
 import {
   acceptAll,
   endReview,
@@ -873,6 +874,12 @@ const menuActions: Record<string, () => unknown> = {
   "show-find-navigator": () => focusPane("find"),
   "show-source-control": () => focusPane("git"),
   compare: () => compareWithHead(),
+  "switch-branch": () => pickBranch(),
+  "new-branch": () => pickBranch(true),
+  "git-commit": () => focusPane("git"),
+  "git-pull": () => scm.sync("pull"),
+  "git-push": () => scm.sync("push"),
+  "git-fetch": () => scm.sync("fetch"),
   "find-in-workspace": () => focusPane("find"),
   "open-quickly": () => quickOpen.show(),
   "next-tab": () => editor.cycle(1),
@@ -958,7 +965,8 @@ function renderGitStatus() {
   item.replaceChildren(icon("branch"), `${status.branch ?? status.commit ?? "detached"}${sync}`);
   item.title = `Source Control (⌘2)${status.upstream ? ` — tracking ${status.upstream}` : ""}`;
 }
-$("status-git").addEventListener("click", () => focusPane("git"));
+$("status-git").addEventListener("click", () => void guard(() => pickBranch()));
+$("git-branch").addEventListener("click", () => void guard(() => pickBranch()));
 
 /** Compare each open file with its last commit (the change bars). */
 const gitBased = new WeakSet<Buffer>();
@@ -976,6 +984,57 @@ async function updateGitBases(only?: Buffer[]) {
 function gitBasesForNewTabs() {
   const fresh = editor.buffers.filter((b) => !gitBased.has(b));
   if (fresh.length && git.status) void updateGitBases(fresh);
+}
+
+// ---------- Branches ----------
+
+/** Unsaved edits would be lost to (or block) a branch switch: offer to save them first. */
+async function saveBeforeSwitching(): Promise<boolean> {
+  const edited = editor.buffers.filter((b) => b.path && b.hasEdits);
+  if (!edited.length) return true;
+  const names = edited.length === 1 ? `“${edited[0].name}” has` : `${edited.length} files have`;
+  const choice = await message(`${names} unsaved changes. Save before switching branches?`, {
+    title: "Switch Branch",
+    kind: "warning",
+    buttons: { ok: "Save and Switch", cancel: "Cancel" },
+  });
+  if (choice !== "Save and Switch" && choice !== "Ok") return false;
+  await saveEditedFiles();
+  return true;
+}
+
+const branchPicker = new BranchPicker({
+  root: () => git.status?.root ?? null,
+  switchTo: async (name) => {
+    const root = git.status?.root;
+    if (!root || !(await saveBeforeSwitching())) return;
+    try {
+      await invoke("git_switch", { root, name });
+    } catch (err) {
+      await message(String(err), { title: `Couldn't switch to ${name}`, kind: "error" });
+    }
+    await git.refresh();
+  },
+  create: async (name) => {
+    const root = git.status?.root;
+    if (!root || !(await saveBeforeSwitching())) return;
+    try {
+      await invoke("git_create_branch", { root, name, start: null });
+    } catch (err) {
+      await message(String(err), { title: "Couldn't create the branch", kind: "error" });
+    }
+    await git.refresh();
+  },
+});
+
+/** Open the branch picker (or say why not). */
+async function pickBranch(create = false) {
+  await git.refresh();
+  if (!git.status) {
+    await message("Open a folder that's a Git repository to work with branches.", { title: "Branches", kind: "info" });
+    return;
+  }
+  await branchPicker.show(create);
 }
 
 // ---------- Side-by-side comparison ----------

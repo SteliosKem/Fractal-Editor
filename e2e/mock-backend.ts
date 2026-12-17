@@ -106,6 +106,7 @@ function replaceLines(text: string, query: string, replacement: string, caseSens
 
 /** main.frc as last committed: line 4 differs from SOURCE. */
 const HEAD_SOURCE = SOURCE.replace("return undefinedName;", "return 0;");
+const gitBranches = ["main", "feature/login"];
 const gitRepo = {
   root: "/p",
   branch: "main",
@@ -269,6 +270,25 @@ mockIPC(
         return null;
       case "git_unstage":
         for (const f of gitRepo.files) if ((a.paths as string[]).includes(f.path)) [f.index, f.worktree] = [".", f.index];
+        return null;
+      case "git_branches":
+        return {
+          current: gitRepo.branch,
+          local: gitBranches.map((name, i) => ({ name, upstream: null, ahead: 0, behind: 0, gone: false, date: 1_700_000_000 - i, subject: "work" })),
+          remote: [{ name: "origin/experiment", upstream: null, ahead: 0, behind: 0, gone: false, date: 1_600_000_000, subject: "try" }],
+        };
+      case "git_switch": {
+        const name = String(a.name);
+        hooks.commands.push(`git switch ${name}`);
+        const local = name.replace(/^origin\//, "");
+        if (!gitBranches.includes(local)) gitBranches.push(local);
+        gitRepo.branch = local;
+        return null;
+      }
+      case "git_create_branch":
+        hooks.commands.push(`git create ${a.name}`);
+        gitBranches.push(String(a.name));
+        gitRepo.branch = String(a.name);
         return null;
       case "git_commit":
         hooks.commands.push(`git commit ${a.message}`);

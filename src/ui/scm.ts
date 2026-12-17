@@ -81,7 +81,9 @@ export class SourceControlView {
 
     const branch = $("git-branch");
     branch.replaceChildren(icon("branch"), status.branch ?? `(detached at ${status.commit ?? "?"})`);
-    branch.title = status.upstream ? `Tracking ${status.upstream}` : "No upstream branch (Push publishes it to origin)";
+    branch.title =
+      (status.upstream ? `Tracking ${status.upstream}` : "No upstream branch (Push publishes it to origin)") +
+      " — click to switch or create a branch";
     $("git-pull").title = status.behind ? `Pull ${status.behind} commit${status.behind === 1 ? "" : "s"}` : "Pull";
     $("git-push").title = status.ahead ? `Push ${status.ahead} commit${status.ahead === 1 ? "" : "s"}` : "Push";
     for (const [id, n] of [["git-pull", status.behind], ["git-push", status.ahead]] as const) {
@@ -251,19 +253,21 @@ export class SourceControlView {
     if (summary) {
       this.message.value = "";
       $<HTMLInputElement>("git-amend").checked = false;
+      this.updateCommitButton();
       this.flash(`Committed ${summary}`);
     }
   }
 
-  private async sync(action: "pull" | "push") {
+  /** Pull, push or fetch (from the buttons or the Source Control menu). */
+  async sync(action: "pull" | "push" | "fetch") {
     const root = this.git.status?.root;
-    if (!root) return;
-    const button = $<HTMLButtonElement>(action === "pull" ? "git-pull" : "git-push");
-    button.classList.add("busy");
+    if (!root) return this.actions.error("This folder isn't a Git repository.");
+    const button = action === "fetch" ? null : $<HTMLButtonElement>(action === "pull" ? "git-pull" : "git-push");
+    button?.classList.add("busy");
     try {
       await this.run(() => invoke<string>("git_sync", { root, action }));
     } finally {
-      button.classList.remove("busy");
+      button?.classList.remove("busy");
     }
   }
 

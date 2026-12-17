@@ -229,7 +229,17 @@ mod tests {
         drop(crashed); // no cleanup(): simulates a crash; the OS lock is released
 
         let next = Recovery::new(root.clone()).unwrap();
-        let found = next.recovered();
+        // Another test spawning a process right now briefly shares our file
+        // descriptors (between fork and exec), and with them the dropped
+        // session's lock: give that a moment to pass.
+        let mut found = next.recovered();
+        for _ in 0..50 {
+            if !found.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            found = next.recovered();
+        }
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].snapshot.text, "unsaved work");
         assert!(found[0].snapshot.saved_at > 0);
