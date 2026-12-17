@@ -297,6 +297,18 @@ mockIPC(
         gitRepo.branch = local;
         return null;
       }
+      case "git_delete_branch": {
+        const name = String(a.name);
+        if (name === "main" && !a.force) throw "the branch 'main' is not fully merged.";
+        hooks.commands.push(`git branch ${a.force ? "-D" : "-d"} ${name}`);
+        gitBranches.splice(gitBranches.indexOf(name), 1);
+        return null;
+      }
+      case "git_rename_branch":
+        hooks.commands.push(`git branch -m ${a.from} ${a.to}`);
+        gitBranches[gitBranches.indexOf(String(a.from))] = String(a.to);
+        if (gitRepo.branch === a.from) gitRepo.branch = String(a.to);
+        return null;
       case "git_create_branch":
         hooks.commands.push(`git create ${a.name}`);
         gitBranches.push(String(a.name));
@@ -410,7 +422,8 @@ mockIPC(
       }
       case "plugin:dialog|message":
         hooks.dialogs.push(String(a.message));
-        return a.title === "Replace All" ? "Replace" : null;
+        if (a.title === "Replace All") return "Replace";
+        return a.title === "Delete Branch" ? "Ok" : null; // confirm branch deletions
       default:
         return null;
     }

@@ -312,8 +312,13 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   rebase / cherry-pick / revert in progress with Abort (asks) and Continue
   (after the conflicts; never opens an editor). A merge's prepared message
   fills the commit box.
-- Next: deleting / renaming branches, tags, checking out a past commit,
-  starting a merge / rebase from the app.
+- Deleting / renaming branches: from the branch picker (hover a local
+  branch: pencil / trash, or F2 / ⌘⌫ on the selected one) and Source
+  Control › Rename Branch… (the current branch). Deleting asks; a branch
+  whose commits aren't merged anywhere asks again before forcing. The
+  current branch can be renamed but not deleted. Local branches only.
+- Next: tags, checking out a past commit, starting a merge / rebase from
+  the app, deleting branches on the remote.
 
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a

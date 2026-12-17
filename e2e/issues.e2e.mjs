@@ -501,6 +501,38 @@ try {
       await fresh.waitForFunction(() => /feature\/login/.test(document.querySelector("#status-git").textContent));
       assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git switch feature/login"));
       assert.match(await fresh.locator("#git-branch").textContent(), /feature\/login/);
+
+      // Delete a merged branch; an unmerged one needs a second yes (force).
+      await fresh.click("#status-git");
+      await fresh.waitForSelector("#branch-picker:not([hidden]) .bp-item");
+      assert.equal(
+        await fresh.locator('.bp-item:has-text("feature/login") .bp-button[title^="Delete"]').count(),
+        0,
+        "the current branch can't be deleted",
+      );
+      const login = fresh.locator(".bp-item", { has: fresh.locator('.qo-name:text-is("login")') });
+      await login.hover();
+      if (process.env.E2E_SHOTS) await fresh.locator("#branch-picker .qo-panel").screenshot({ path: `${process.env.E2E_SHOTS}/branch-manage.png` });
+      await login.locator('.bp-button[title^="Delete"]').dispatchEvent("mousedown");
+      await fresh.waitForFunction(() => window.__test.commands.includes("git branch -d login"));
+      await fresh.waitForSelector("#branch-picker:not([hidden])");
+      await fresh.waitForFunction(() => ![...document.querySelectorAll(".bp-item .qo-name")].some((n) => n.textContent === "login"));
+      const main = fresh.locator(".bp-item", { has: fresh.locator('.qo-name:text-is("main")') });
+      await main.hover();
+      await main.locator('.bp-button[title^="Delete"]').dispatchEvent("mousedown");
+      await fresh.waitForFunction(() => window.__test.commands.includes("git branch -D main"));
+      const dialogs = await fresh.evaluate(() => window.__test.dialogs);
+      assert.ok(dialogs.some((d) => /“main” has commits that aren't in any other branch/.test(d)));
+      await fresh.press("#branch-input", "Escape");
+
+      // Rename the current branch (Source Control › Rename Branch…).
+      await fresh.evaluate(() => window.__test.emit("menu", "rename-branch"));
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      assert.equal(await fresh.inputValue("#prompt-input"), "feature/login");
+      await fresh.fill("#prompt-input", "feature/sign in");
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForFunction(() => /feature\/sign-in/.test(document.querySelector("#status-git").textContent));
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git branch -m feature/login feature/sign-in"));
     } finally {
       await fresh.close();
     }

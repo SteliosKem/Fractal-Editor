@@ -102,6 +102,8 @@ pub fn run() {
             git::git_branches,
             git::git_switch,
             git::git_create_branch,
+            git::git_delete_branch,
+            git::git_rename_branch,
             git::git_stashes,
             git::git_stash_push,
             git::git_stash_action,

@@ -456,6 +456,32 @@ pub async fn git_create_branch(
     .map_err(|e| e.to_string())?
 }
 
+/// Delete a local branch. Without `force`, git refuses one whose commits
+/// aren't merged anywhere ("not fully merged"); the app then asks.
+#[tauri::command]
+pub async fn git_delete_branch(root: PathBuf, name: String, force: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let flag = if force { "-D" } else { "-d" };
+        git_ok(&root, &["branch", flag, "--", &name]).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Rename a local branch (its upstream setting moves with it).
+#[tauri::command]
+pub async fn git_rename_branch(root: PathBuf, from: String, to: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let to = to.trim();
+        if git_ok(&root, &["check-ref-format", "--branch", to]).is_err() {
+            return Err(format!("“{to}” isn't a valid branch name."));
+        }
+        git_ok(&root, &["branch", "-m", &from, to]).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ---------- Stash ----------
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -1267,6 +1293,67 @@ mod tests {
                     .unwrap()
                     .starts_with("Merge branch 'other'")
             );
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deletes_and_renames_branches() {
+        let dir = repo("delete");
+        std::fs::write(dir.join("a.frc"), "one\n").unwrap();
+        git_ok(&dir, &["add", "."]).unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
+        tauri::async_runtime::block_on(async {
+            git_create_branch(dir.clone(), "merged".into(), None)
+                .await
+                .unwrap();
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+            git_delete_branch(dir.clone(), "merged".into(), false)
+                .await
+                .unwrap();
+
+            // A branch with its own commit: refused without force, deleted with it.
+            git_create_branch(dir.clone(), "work".into(), None)
+                .await
+                .unwrap();
+            std::fs::write(dir.join("a.frc"), "two\n").unwrap();
+            git_ok(&dir, &["commit", "--quiet", "-am", "Work"]).unwrap();
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+            let err = git_delete_branch(dir.clone(), "work".into(), false)
+                .await
+                .unwrap_err();
+            assert!(err.contains("not fully merged"), "{err}");
+            git_delete_branch(dir.clone(), "work".into(), true)
+                .await
+                .unwrap();
+
+            // The current branch can't be deleted; it can be renamed.
+            assert!(
+                git_delete_branch(dir.clone(), "main".into(), true)
+                    .await
+                    .is_err()
+            );
+            git_rename_branch(dir.clone(), "main".into(), "trunk".into())
+                .await
+                .unwrap();
+            assert_eq!(
+                git_branches(dir.clone()).await.unwrap().current.as_deref(),
+                Some("trunk")
+            );
+            assert!(
+                git_rename_branch(dir.clone(), "trunk".into(), "bad..name".into())
+                    .await
+                    .unwrap_err()
+                    .contains("valid")
+            );
+            let names: Vec<_> = git_branches(dir.clone())
+                .await
+                .unwrap()
+                .local
+                .into_iter()
+                .map(|b| b.name)
+                .collect();
+            assert_eq!(names, ["trunk"]);
         });
         std::fs::remove_dir_all(&dir).unwrap();
     }

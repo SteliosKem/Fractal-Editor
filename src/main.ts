@@ -72,7 +72,8 @@ import { GitState } from "./git";
 import { SourceControlView } from "./ui/scm";
 import { setGitBase } from "./editor/gitgutter";
 import { CompareView } from "./editor/compare";
-import { BranchPicker } from "./ui/branches";
+import { BranchPicker, branchNameFrom } from "./ui/branches";
+import { prompt } from "./ui/prompt";
 import type { Commit, CommitFile } from "./ui/history";
 import { isBlameShown, setBlame, type BlameLine } from "./editor/blame";
 import {
@@ -879,6 +880,7 @@ const menuActions: Record<string, () => unknown> = {
   compare: () => compareWithHead(),
   "switch-branch": () => pickBranch(),
   "new-branch": () => pickBranch(true),
+  "rename-branch": () => renameBranch(),
   "git-commit": () => focusPane("git"),
   "git-pull": () => scm.sync("pull"),
   "git-push": () => scm.sync("push"),
@@ -1028,6 +1030,8 @@ const branchPicker = new BranchPicker({
     }
     await git.refresh();
   },
+  rename: (name) => renameBranch(name),
+  remove: (name) => deleteBranch(name),
   create: async (name) => {
     const root = git.status?.root;
     if (!root || !(await saveBeforeSwitching())) return;
@@ -1039,6 +1043,49 @@ const branchPicker = new BranchPicker({
     await git.refresh();
   },
 });
+
+/** Rename a branch (default: the current one). */
+async function renameBranch(name = git.status?.branch ?? null) {
+  const root = git.status?.root;
+  if (!root || !name) return;
+  const answer = await prompt({ title: `Rename Branch “${name}”`, value: name, confirm: "Rename" });
+  const to = answer ? branchNameFrom(answer.value) : "";
+  if (!to || to === name) return;
+  try {
+    await invoke("git_rename_branch", { root, from: name, to });
+  } catch (err) {
+    await message(String(err), { title: "Couldn't rename the branch", kind: "error" });
+  }
+  await git.refresh();
+}
+
+/** Delete a local branch: asks, and asks again if its commits aren't merged anywhere. */
+async function deleteBranch(name: string) {
+  const root = git.status?.root;
+  if (!root) return;
+  const ask = (text: string, yes: string) =>
+    message(text, { title: "Delete Branch", kind: "warning", buttons: { ok: yes, cancel: "Cancel" } }).then(
+      (c) => c === yes || c === "Ok",
+    );
+  if (!(await ask(`Delete the branch “${name}”?`, "Delete"))) return;
+  try {
+    await invoke("git_delete_branch", { root, name, force: false });
+  } catch (err) {
+    if (!/not fully merged/i.test(String(err))) {
+      await message(String(err), { title: "Couldn't delete the branch", kind: "error" });
+    } else if (
+      await ask(
+        `“${name}” has commits that aren't in any other branch. Delete it anyway?\n\nThose commits will be lost (git can still recover them for a while with reflog).`,
+        "Delete Anyway",
+      )
+    ) {
+      await invoke("git_delete_branch", { root, name, force: true }).catch((e) =>
+        message(String(e), { title: "Couldn't delete the branch", kind: "error" }),
+      );
+    }
+  }
+  await git.refresh();
+}
 
 /** Open the branch picker (or say why not). */
 async function pickBranch(create = false) {

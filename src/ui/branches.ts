@@ -25,6 +25,9 @@ export interface BranchActions {
   root(): string | null;
   switchTo(name: string): Promise<void>;
   create(name: string): Promise<void>;
+  rename(name: string): Promise<void>;
+  /** Delete a local branch (asks first). */
+  remove(name: string): Promise<void>;
 }
 
 type Row =
@@ -84,6 +87,11 @@ export class BranchPicker {
       } else if (e.key === "Escape") {
         e.preventDefault();
         this.hide();
+      } else if (e.key === "F2" || ((e.metaKey || e.ctrlKey) && e.key === "Backspace")) {
+        const row = this.rows[this.selected];
+        if (row?.kind !== "local") return;
+        e.preventDefault();
+        void this.manage(e.key === "F2" ? "rename" : "remove", row.branch.name);
       }
     });
     this.el.addEventListener("mousedown", (e) => {
@@ -157,6 +165,25 @@ export class BranchPicker {
       }
       text.append(name, detail);
       item.append(text);
+      if (row.kind === "local") {
+        const buttons = document.createElement("span");
+        buttons.className = "bp-buttons";
+        const button = (iconName: "pencil" | "trash", title: string, action: "rename" | "remove") => {
+          const b = document.createElement("button");
+          b.className = "bp-button";
+          b.title = title;
+          b.append(icon(iconName));
+          b.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void this.manage(action, row.branch.name);
+          });
+          buttons.append(b);
+        };
+        button("pencil", "Rename Branch… (F2)", "rename");
+        if (row.branch.name !== this.branches.current) button("trash", "Delete Branch… (⌘⌫)", "remove");
+        item.append(buttons);
+      }
       item.addEventListener("mousedown", (e) => {
         e.preventDefault();
         void this.choose(row);
@@ -169,6 +196,23 @@ export class BranchPicker {
       empty.textContent = "No branches match.";
       this.results.append(empty);
     }
+  }
+
+  /** Rename or delete, then come back to the (updated) list. */
+  private async manage(action: "rename" | "remove", name: string) {
+    if (this.busy) return;
+    if (action === "remove" && name === this.branches.current) return;
+    this.busy = true;
+    const filter = this.input.value;
+    this.hide(); // the question sheets sit below the picker
+    try {
+      await (action === "rename" ? this.actions.rename(name) : this.actions.remove(name));
+    } finally {
+      this.busy = false;
+    }
+    await this.show();
+    this.input.value = filter;
+    this.render();
   }
 
   private async choose(row: Row | undefined) {

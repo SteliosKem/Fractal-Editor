@@ -1866,3 +1866,12 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .git-operation-buttons button.primary { background: var(--accent); color: #fff; }
 .git-operation-buttons button:disabled { opacity: 0.45; }
 .git-conflicts .git-group-head { color: var(--git-conflict); }
+
+/* Branch picker: rename / delete on hover */
+.bp-item { position: relative; }
+.bp-item .qo-text { flex: 1; }
+.bp-buttons { display: none; gap: 2px; margin-left: auto; }
+.bp-item:hover .bp-buttons, .bp-item.selected .bp-buttons { display: flex; }
+.bp-button { width: 24px; height: 22px; padding: 4px; border: none; border-radius: 5px; background: none; color: inherit; opacity: 0.75; }
+.bp-button:hover { opacity: 1; background: rgba(127, 127, 127, 0.2); }
+.bp-button .icon { width: 14px; height: 14px; }
