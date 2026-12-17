@@ -1,0 +1,68 @@
+# Checks every push to main and every pull request: types, unit tests,
+# the frontend build, Rust formatting / lints / tests, and (on macOS, whose
+# WebKit the app uses) the end-to-end tests.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages (WebKitGTK for Tauri)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: pnpm install --frozen-lockfile
+      - name: Frontend types, tests and build
+        run: |
+          pnpm exec tsc --noEmit
+          pnpm test
+          pnpm build
+
+      - name: Rust format and lints
+        working-directory: src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+
+      # Several backend tests drive real shells and files the Unix way.
+      - name: Rust tests
+        if: runner.os != 'Windows'
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: End-to-end tests (WebKit)
+        if: runner.os == 'macOS'
+        run: |
+          pnpm exec playwright install webkit
+          pnpm e2e

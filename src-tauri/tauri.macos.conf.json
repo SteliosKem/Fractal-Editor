@@ -22,5 +22,8 @@
         }
       }
     ]
+  },
+  "build": {
+    "runner": "../scripts/dev-runner.sh"
   }
 }

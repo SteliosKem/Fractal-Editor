@@ -68,6 +68,9 @@ import { fileIcon } from "./ui/fileicons";
 import { AgentPanel, type EditorContext } from "./ui/agent-panel";
 import { NewProjectSheet, WelcomeScreen } from "./ui/welcome";
 import { openFindReplace } from "./editor/findbar";
+import { GitState } from "./git";
+import { SourceControlView } from "./ui/scm";
+import { setGitBase } from "./editor/gitgutter";
 import {
   acceptAll,
   endReview,
@@ -125,6 +128,8 @@ async function guard(action: () => unknown) {
 
 // ---------- Editor, tabs, navigator ----------
 
+/** Set once the Git section below has run (refresh runs before that). */
+let gitReady = false;
 /** Set once the agent panel exists (refresh runs before that). */
 let agentContextChanged = () => {};
 const editor = new TabbedEditor($("editor"), {
@@ -165,7 +170,7 @@ const devConsole = new DevConsole($("console"), document.querySelectorAll<HTMLBu
   editor.select(issue.from, issue.to);
 });
 const tabBar = new TabBar($("tabbar"), editor, (buffer) => void guard(() => editor.close(buffer)));
-const tree = new FileTree($("navigator"), {
+const tree: FileTree = new FileTree($("navigator"), {
   openFile: (path) => void guard(() => openPath(path)),
   openFolder: () => void guard(openFolderDialog),
   create: (kind, dir, name) => (kind === "file" ? createFile(dir, name) : createFolder(dir, name)),
@@ -174,6 +179,7 @@ const tree = new FileTree($("navigator"), {
   remove: trashEntry,
   contextMenu: (entry) => void guard(() => showTreeMenu(entry)),
   error: (text) => void message(text, { title: "Fractal Editor", kind: "error" }),
+  decorate: (path, isDir) => git.decoration(path, isDir),
 });
 const find = new FindNavigator(
   $("find-navigator"),
@@ -330,6 +336,7 @@ let sessionReady = false;
 
 function refresh() {
   agentContextChanged();
+  if (gitReady) gitBasesForNewTabs();
   const buffer = editor.active;
   renderReviewBar(buffer);
   const workspace = tree.rootPath;
@@ -556,6 +563,7 @@ async function openWorkspace(path: string | null) {
   }
   await setWorkspace(path);
   await tree.setRoot(path);
+  if (changed) void git.refresh();
   if (changed) await agent.workspaceChanged();
   find.clear();
   if (path) localStorage.setItem("workspace", path);
@@ -747,10 +755,10 @@ async function onDiskChange({ path, kind }: DiskChange) {
 ui.toggleSidebar.innerHTML = icons.sidebar;
 document.querySelector(".qo-icon")!.innerHTML = icons.search;
 
-type Pane = "project" | "find";
+type Pane = "project" | "git" | "find";
 const navTabs = [...document.querySelectorAll<HTMLButtonElement>(".nav-tab")];
-navTabs[0].append(icon("folderOutline"));
-navTabs[1].append(icon("search"));
+const NAV_ICONS = { project: "folderOutline", git: "branch", find: "search" } as const;
+for (const tab of navTabs) tab.prepend(icon(NAV_ICONS[tab.dataset.pane as Pane]));
 
 function showPane(pane: Pane) {
   for (const el of document.querySelectorAll<HTMLElement>(".nav-pane")) el.hidden = el.dataset.pane !== pane;
@@ -764,6 +772,7 @@ function focusPane(pane: Pane) {
   localStorage.setItem("sidebarHidden", "false");
   showPane(pane);
   if (pane === "project") tree.focus();
+  else if (pane === "git") scm.focus();
   else {
     // Pre-fill with the editor's selection if it's a short single line.
     const state = editor.active?.state;
@@ -857,6 +866,7 @@ const menuActions: Record<string, () => unknown> = {
   "toggle-sidebar": toggleSidebar,
   "show-project-navigator": () => focusPane("project"),
   "show-find-navigator": () => focusPane("find"),
+  "show-source-control": () => focusPane("git"),
   "find-in-workspace": () => focusPane("find"),
   "open-quickly": () => quickOpen.show(),
   "next-tab": () => editor.cycle(1),
@@ -895,6 +905,69 @@ void listen<DiskChange>("file-changed-on-disk", (e) => void guard(() => onDiskCh
 void listen<WorkspaceChange>("workspace-changed", (e) => {
   void tree.refresh(e.payload.all ? "all" : e.payload.dirs);
 });
+
+// ---------- Git ----------
+
+const git: GitState = new GitState(
+  () => tree.rootPath,
+  () => {
+    tree.redecorate();
+    scm.render();
+    renderGitStatus();
+    void updateGitBases();
+  },
+);
+const scm = new SourceControlView(git, {
+  workspace: () => tree.rootPath,
+  open: (path) => void guard(() => openPath(path)),
+  confirm: async (text, title, yes) => {
+    const choice = await message(text, { title, kind: "warning", buttons: { ok: yes, cancel: "Cancel" } });
+    return choice === yes || choice === "Ok";
+  },
+  error: (text) => void message(text, { title: "Git", kind: "error" }),
+  trash: (path) => trashPath(path),
+  saveAll: async () => {
+    await saveEditedFiles();
+    return true;
+  },
+});
+
+/** Branch (and ahead / behind) in the status bar; change count on the navigator tab. */
+function renderGitStatus() {
+  const status = git.status;
+  const item = $("status-git");
+  item.hidden = !status;
+  const badge = document.querySelector<HTMLElement>('.nav-tab[data-pane="git"] .nav-badge')!;
+  badge.hidden = !status?.files.length;
+  badge.textContent = String(status?.files.length ?? "");
+  if (!status) return;
+  const sync = `${status.ahead ? ` ↑${status.ahead}` : ""}${status.behind ? ` ↓${status.behind}` : ""}`;
+  item.replaceChildren(icon("branch"), `${status.branch ?? status.commit ?? "detached"}${sync}`);
+  item.title = `Source Control (⌘2)${status.upstream ? ` — tracking ${status.upstream}` : ""}`;
+}
+$("status-git").addEventListener("click", () => focusPane("git"));
+
+/** Compare each open file with its last commit (the change bars). */
+const gitBased = new WeakSet<Buffer>();
+async function updateGitBases(only?: Buffer[]) {
+  for (const buffer of only ?? editor.buffers) {
+    gitBased.add(buffer);
+    const path = buffer.path;
+    const file = path ? git.file(path) : undefined;
+    const tracked = !!path && git.inRepo(path) && file?.index !== "?" && file?.index !== "A";
+    const base = tracked && !buffer.large ? await invoke<string | null>("git_head_text", { path }) : null;
+    if (editor.buffers.includes(buffer) && buffer.path === path) setGitBase(buffer, base);
+  }
+}
+/** New tabs get their change bars when they first show up. */
+function gitBasesForNewTabs() {
+  const fresh = editor.buffers.filter((b) => !gitBased.has(b));
+  if (fresh.length && git.status) void updateGitBases(fresh);
+}
+
+gitReady = true;
+void listen("repo-changed", () => git.refreshSoon(300));
+window.addEventListener("focus", () => git.refreshSoon(0));
 
 // Files and folders dragged in from Finder open like "Open With…".
 const dropOverlay = $("drop-overlay");

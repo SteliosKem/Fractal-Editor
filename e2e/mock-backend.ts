@@ -104,6 +104,22 @@ function replaceLines(text: string, query: string, replacement: string, caseSens
   return { text: out.join("\n"), count };
 }
 
+/** main.frc as last committed: line 4 differs from SOURCE. */
+const HEAD_SOURCE = SOURCE.replace("return undefinedName;", "return 0;");
+const gitRepo = {
+  root: "/p",
+  branch: "main",
+  commit: "abc1234",
+  upstream: "origin/main",
+  ahead: 1,
+  behind: 0,
+  files: [
+    { path: "/p/main.frc", orig: null, index: ".", worktree: "M" },
+    { path: "/p/README.md", orig: null, index: "A", worktree: "." },
+    { path: "/p/notes.txt", orig: null, index: "?", worktree: "?" },
+  ],
+};
+
 /** File contents written by the app or the fake agent (others read as SOURCE). */
 const files: Record<string, string> = { ...((window as { __e2eFiles?: Record<string, string> }).__e2eFiles ?? {}) };
 
@@ -238,6 +254,27 @@ mockIPC(
       case "create_project":
         hooks.commands.push(`create ${a.parent}/${a.name}`);
         return { folder: `${a.parent}/${a.name}`, mainFile: `${a.parent}/${a.name}/src/${a.name}.frc` };
+      // A fake repository at /p (only when the tree test opens /p).
+      case "git_status":
+        return String(a.dir) === "/p" ? { ...gitRepo, files: gitRepo.files.map((f) => ({ ...f })) } : null;
+      case "git_head_text":
+        return String(a.path) === "/p/main.frc" ? HEAD_SOURCE : null;
+      case "git_stage":
+        hooks.commands.push(`git stage ${(a.paths as string[]).join(" ")}`);
+        for (const f of gitRepo.files)
+          if ((a.paths as string[]).includes(f.path)) {
+            f.index = f.index === "?" ? "A" : f.worktree === "." ? f.index : f.worktree;
+            f.worktree = ".";
+          }
+        return null;
+      case "git_unstage":
+        for (const f of gitRepo.files) if ((a.paths as string[]).includes(f.path)) [f.index, f.worktree] = [".", f.index];
+        return null;
+      case "git_commit":
+        hooks.commands.push(`git commit ${a.message}`);
+        gitRepo.files = gitRepo.files.filter((f) => f.index === "." || f.index === "?");
+        gitRepo.ahead += 1;
+        return `def5678 ${a.message}`;
       case "agent_find":
         return { path: "/fake/claude", problem: null };
       case "agent_start":

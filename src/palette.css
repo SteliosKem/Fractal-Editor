@@ -21,6 +21,11 @@
   --fill-strong: rgba(0, 0, 0, 0.1);
   --folder: #3b9cf5;
   --run-green: #28a745;
+  --git-modified: #a86b00;
+  --git-added: #2f8a3a;
+  --git-deleted: #c7372f;
+  --git-conflict: #c2185b;
+  --git-bar-modified: #3b8fd0;
   --sidebar-solid: #e8e8e8;
   --toolbar-bg: #f5f5f5;
 
@@ -56,6 +61,11 @@
   --fill-strong: rgba(255, 255, 255, 0.12);
   --folder: #5ab0f7;
   --run-green: #30d158;
+  --git-modified: #e2c08d;
+  --git-added: #73c991;
+  --git-deleted: #f0786c;
+  --git-conflict: #ff6fa0;
+  --git-bar-modified: #5aa9ec;
   --sidebar-solid: #2a2a2c;
   --toolbar-bg: #2c2c2f;
 

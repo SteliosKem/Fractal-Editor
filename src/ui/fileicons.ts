@@ -14,7 +14,8 @@ interface Kind {
   art?: "lines" | "image" | "fractal";
 }
 
-const FRACTAL: Kind = { color: "#f0743a", filled: true, art: "fractal" };
+/** Fractal sources: the logo's dark tile and ice-blue snowflake. */
+const FRACTAL: Kind = { color: "#1d2229", filled: true, art: "fractal" };
 const TEXT: Kind = { color: "currentColor", art: "lines" };
 const IMAGE: Kind = { color: "#34a853", art: "image" };
 
@@ -69,7 +70,7 @@ const BY_EXTENSION: Record<string, Kind> = {
 };
 
 const BY_NAME: Record<string, Kind> = {
-  "build_config.json": { label: "{}", color: "#f0743a" },
+  "build_config.json": { label: "{}", color: "#3b8fd0" }, // the Fractal project file: logo blue
   ".gitignore": { label: "git", color: "#e4572e" },
   ".gitattributes": { label: "git", color: "#e4572e" },
   ".gitmodules": { label: "git", color: "#e4572e" },
@@ -100,12 +101,8 @@ function art(kind: Kind): string {
         '<path d="M4.5 13l2.5-2.8 1.6 1.6 1.6-2 1.8 3.2z"/></g>'
       );
     case "fractal":
-      // A Sierpinski triangle in white on the filled document.
-      return (
-        '<g fill="#fff"><path d="M8 6.6l1.3 2.25H6.7z"/><path d="M6.7 8.85l1.3 2.25H5.4z"/>' +
-        '<path d="M9.3 8.85l1.3 2.25H8z"/><path d="M5.4 11.1l1.3 2.25H4.1z"/>' +
-        '<path d="M10.6 11.1l1.3 2.25H9.3z"/><path d="M8 11.1l1.3 2.25H6.7z"/></g>'
-      );
+      // The logo's snowflake: six spokes, each with a pair of branches (symmetric by construction).
+      return '<path d="M8.0 9.6L8.00 6.50M8.00 7.74l-0.88 -0.74M8.00 7.74l0.88 -0.74M8.0 9.6L10.68 8.05M9.61 8.67l0.20 -1.13M9.61 8.67l1.08 0.39M8.0 9.6L10.68 11.15M9.61 10.53l1.08 -0.39M9.61 10.53l0.20 1.13M8.0 9.6L8.00 12.70M8.00 11.46l0.88 0.74M8.00 11.46l-0.88 0.74M8.0 9.6L5.32 11.15M6.39 10.53l-0.20 1.13M6.39 10.53l-1.08 -0.39M8.0 9.6L5.32 8.05M6.39 8.67l-1.08 0.39M6.39 8.67l-0.20 -1.13" fill="none" stroke="#c3e6f9" stroke-width="0.95" stroke-linecap="round"/>';
     default: {
       const label = kind.label ?? "";
       const size = label.length >= 3 ? 4.4 : label.length === 2 ? 5.4 : 7.5;
@@ -130,8 +127,8 @@ export function fileIconSvg(name: string): string {
   }
   if (kind.filled) {
     return (
-      `<svg viewBox="0 0 16 16" stroke-linejoin="round"><path d="${DOC}" fill="${kind.color}" stroke="${kind.color}"/>` +
-      `<path d="${FOLD}" fill="none" stroke="rgba(255,255,255,0.75)"/>${art(kind)}</svg>`
+      `<svg viewBox="0 0 16 16" stroke-linejoin="round"><path d="${DOC}" fill="${kind.color}" stroke="#7cc4f2" stroke-opacity="0.55"/>` +
+      `<path d="${FOLD}" fill="none" stroke="#7cc4f2" stroke-opacity="0.55"/>${art(kind)}</svg>`
     );
   }
   return (

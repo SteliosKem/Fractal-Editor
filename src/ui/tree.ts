@@ -20,6 +20,8 @@ interface TreeCallbacks {
   contextMenu(entry: DirEntry | null): void;
   /** Report an error that can't be shown inline. */
   error(message: string): void;
+  /** Git status for a row: colours the name and adds a letter (M, A, U…). */
+  decorate?(path: string, isDir: boolean): { kind: string; letter: string } | null;
 }
 
 /** The inline name field, for a new item or a rename. */
@@ -43,6 +45,15 @@ interface VisibleRow {
 
 /** Pixels the pointer must travel before a press becomes a drag. */
 const DRAG_THRESHOLD = 4;
+const GIT_TITLES: Record<string, string> = {
+  modified: "Modified",
+  added: "Added",
+  deleted: "Deleted",
+  untracked: "Untracked (new, not in Git yet)",
+  renamed: "Renamed",
+  conflict: "Merge conflict",
+};
+
 /** Hovering a closed folder this long while dragging opens it. */
 const SPRING_OPEN_MS = 650;
 /** Distance from the top/bottom edge that scrolls the list while dragging. */
@@ -139,6 +150,11 @@ export class FileTree {
       }),
     );
     this.render();
+  }
+
+  /** Git status changed: redraw the rows' colours and letters. */
+  redecorate() {
+    if (!this.edit) this.renderRows(); // not while typing a name
   }
 
   focus() {
@@ -650,6 +666,15 @@ export class FileTree {
     }
 
     row.append(chevron, fileIcon(entry.name, entry.is_dir, open), name);
+    const git = !ignored && this.callbacks.decorate?.(entry.path, entry.is_dir);
+    if (git) {
+      row.classList.add(`git-${git.kind}`);
+      const badge = document.createElement("span");
+      badge.className = entry.is_dir ? "git-badge dot" : "git-badge";
+      badge.textContent = git.letter;
+      if (!entry.is_dir) badge.title = GIT_TITLES[git.kind] ?? "";
+      row.append(badge);
+    }
     this.el.append(row);
     if (renaming) this.appendEditError(depth);
 

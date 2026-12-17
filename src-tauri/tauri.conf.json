@@ -34,6 +34,31 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "category": "DeveloperTool",
+    "shortDescription": "A lightweight editor for the Fractal programming language",
+    "longDescription": "Fractal Editor is a small, native-feeling code editor made for the Fractal language: syntax highlighting, compiler diagnostics, build and run, a terminal, and a Claude Code agent panel.",
+    "publisher": "SteliosKem",
+    "copyright": "© 2026 SteliosKem",
+    "homepage": "https://github.com/SteliosKem/Fractal-Editor",
+    "fileAssociations": [
+      {
+        "ext": [
+          "frc"
+        ],
+        "name": "Fractal Source",
+        "description": "Fractal source file",
+        "role": "Editor",
+        "mimeType": "text/x-fractal"
+      }
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "linux": {
+      "deb": {
+        "section": "devel"
+      }
+    }
   }
 }

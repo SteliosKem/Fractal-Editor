@@ -3,6 +3,7 @@ mod commands;
 mod conversations;
 mod env;
 mod fractal;
+mod git;
 mod menu;
 mod open;
 mod project;
@@ -18,7 +19,21 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Windows / Linux: opening a file while the app runs starts a second
+    // process; hand its paths to this one instead (macOS does this itself).
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        open::queue(
+            app,
+            open::paths_from(argv.into_iter().skip(1), std::path::Path::new(&cwd)),
+        );
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(open::PendingOpens::default())
@@ -76,6 +91,14 @@ pub fn run() {
             agent::agent_start,
             agent::agent_send,
             agent::agent_stop,
+            git::git_status,
+            git::git_head_text,
+            git::git_stage,
+            git::git_unstage,
+            git::git_discard,
+            git::git_commit,
+            git::git_init,
+            git::git_sync,
             project::create_project,
             project::suggest_project_name,
             project::default_project_location,

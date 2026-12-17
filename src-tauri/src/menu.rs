@@ -198,6 +198,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .item(&item(
             app,
+            "show-source-control",
+            "Show Source Control",
+            "CmdOrCtrl+2",
+        )?)
+        .item(&item(
+            app,
             "show-find-navigator",
             "Show Find Navigator",
             "CmdOrCtrl+3",

@@ -412,6 +412,57 @@ try {
     }
   });
 
+  await check("Git: tree letters, branch, change bars with Revert, stage and commit", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 760 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eTree = true; // opens /p, a fake repository
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector('.tree-row[data-path="/p/main.frc"].git-modified', { timeout: 5000 });
+      const letter = (path) => fresh.locator(`.tree-row[data-path="${path}"] .git-badge`).textContent();
+      assert.equal(await letter("/p/main.frc"), "M");
+      assert.equal(await letter("/p/README.md"), "A");
+      assert.equal(await letter("/p/notes.txt"), "U");
+      assert.match(await fresh.locator("#status-git").textContent(), /main ↑1/);
+      assert.equal(await fresh.locator('.nav-tab[data-pane="git"] .nav-badge').textContent(), "3");
+
+      // main.frc differs from HEAD on line 4: a "changed" bar there.
+      await fresh.waitForSelector(".cm-git-modified");
+      assert.equal(await fresh.locator(".cm-git-gutter .cm-git-modified").count(), 1);
+      await fresh.locator(".cm-git-gutter .cm-gutterElement:has(.cm-git-modified)").dispatchEvent("mousedown");
+      await fresh.waitForSelector(".cm-git-peek");
+      assert.match(await fresh.locator(".cm-git-peek-old").textContent(), /return 0;/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-peek.png` });
+      await fresh.locator(".cm-git-peek button", { hasText: "Revert" }).dispatchEvent("mousedown");
+      await fresh.waitForSelector(".cm-git-modified", { state: "detached" });
+      assert.match(await fresh.locator(".cm-content").textContent(), /return 0;/);
+
+      // Source Control: groups, stage one file, commit.
+      await fresh.evaluate(() => window.__test.emit("menu", "show-source-control"));
+      await fresh.waitForSelector("#git-navigator:not([hidden]) .git-group");
+      const groups = await fresh.locator(".git-group-head").allTextContents();
+      assert.deepEqual(groups.map((g) => g.replace(/\s+/g, " ").trim()), ["Staged Changes1", "Changes2"]);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-pane.png` });
+      const notes = fresh.locator(".git-file", { hasText: "notes.txt" });
+      await notes.hover();
+      await notes.locator('button[title="Stage"]').click();
+      await fresh.waitForFunction(() => document.querySelectorAll(".git-group")[0]?.querySelectorAll(".git-file").length === 2);
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git stage /p/notes.txt"));
+
+      await fresh.fill("#git-message", "Add notes");
+      await fresh.press("#git-message", "Meta+Enter");
+      await fresh.waitForSelector(".git-flash");
+      assert.match(await fresh.locator(".git-flash").textContent(), /Committed def5678 Add notes/);
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git commit Add notes"));
+      assert.equal(await fresh.inputValue("#git-message"), "");
+      assert.match(await fresh.locator("#status-git").textContent(), /main ↑2/);
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("assembly and other languages are highlighted", async () => {
     const asm = readFileSync("src/language/__tests__/fixtures/hello.asm", "utf8");
     const rust = 'fn main() {\n    // say hi\n    let name = "Fractal";\n    println!("Hello, {name}!");\n}\n';

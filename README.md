@@ -1,3 +1,5 @@
+<p align="center"><img src="src-tauri/icons/app-icon.png" width="128" alt="Fractal Editor"></p>
+
 # Fractal Editor
 
 A minimal, lightweight code editor built with [Tauri v2](https://tauri.app) and
@@ -16,6 +18,12 @@ cd src-tauri && cargo test   # Rust tests
 ```
 
 Requires Node 20+, pnpm, and a Rust toolchain.
+
+On macOS, `pnpm tauri dev` goes through `scripts/dev-runner.sh` (set in
+`src-tauri/tauri.macos.conf.json`): after each debug build it wraps the binary
+in `target/debug/Fractal Editor.app`, and the dev build restarts itself from
+there, so the Dock and ⌘-Tab show "Fractal Editor" with the app icon rather
+than "fractal-editor" with a generic one.
 
 ## Layout
 
@@ -55,6 +63,9 @@ src/                 frontend (TypeScript, Vite)
   editor/findbar.ts  the editor's find / replace bar
   ui/fileicons.ts    per-file-type icons
   ui/welcome.ts      welcome screen and the New Project sheet
+  git.ts             Git status for the tree, gutter and navigator
+  ui/scm.ts          the Source Control navigator
+  editor/gitgutter.ts  change bars vs HEAD, with peek and revert
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
@@ -68,6 +79,7 @@ src-tauri/           backend (Rust)
   src/agent.rs       finds and runs Claude Code, streams its JSON lines
   src/conversations.rs  saved agent conversations
   src/project.rs     New Project (the `Fractal create` layout)
+  src/git.rs         git status / stage / commit / pull / push
   tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```
@@ -105,7 +117,7 @@ src-tauri/           backend (Rust)
 | Show Terminal | Ctrl+` |
 | Toggle Navigator | Cmd/Ctrl+0 |
 | Show Agent (Claude Code) | Cmd/Ctrl+Alt+0 |
-| Project / Find Navigator | Cmd/Ctrl+1 / Cmd/Ctrl+3 |
+| Project / Source Control / Find Navigator | Cmd/Ctrl+1 / 2 / 3 |
 
 See [PLAN.md](PLAN.md) for the roadmap.
 
@@ -116,3 +128,29 @@ Settings… (Cmd/Ctrl+,) opens the settings window. Everything is stored in
 `~/Library/Application Support/com.fractal.editor/`), which you can also edit
 directly ("Open settings.json"); changes apply as soon as the file is saved.
 Missing keys use defaults; see `src-tauri/src/settings.rs` for every option.
+
+## Releasing
+
+Push a version tag to build installers for every platform:
+
+```sh
+# bump "version" in src-tauri/tauri.conf.json and package.json first
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The Release workflow (`.github/workflows/release.yml`) builds macOS (Apple
+Silicon and Intel), Windows and Linux bundles and attaches them to a **draft**
+GitHub release, which you review and publish. Builds are unsigned until the
+signing secrets are added (macOS will warn that the app is from an unidentified
+developer; right-click › Open the first time).
+
+Local build: `pnpm tauri build` (output in `src-tauri/target/release/bundle/`).
+The logo and app icons are generated: edit `scripts/make-logo.py` (the
+geometry and colours), then run
+
+```sh
+python3 scripts/make-logo.py && node scripts/make-icons.mjs
+```
+
+to rewrite `src-tauri/icons/app-icon.svg` (full logo), `app-icon-small.svg`
+(the bold glyph used at 16–48 px) and every PNG / `.icns` / `.ico`.

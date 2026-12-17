@@ -13,6 +13,7 @@
         <div class="sidebar-top" data-tauri-drag-region>
           <div id="navigator-bar" role="tablist">
             <button class="nav-tab" data-pane="project" title="Project Navigator (⌘1)"></button>
+            <button class="nav-tab" data-pane="git" title="Source Control (⌘2)"><span class="nav-badge" hidden></span></button>
             <button class="nav-tab" data-pane="find" title="Find Navigator (⌘3)"></button>
           </div>
         </div>
@@ -21,6 +22,24 @@
           <button id="new-file" class="footer-button" title="New File in the Selected Folder"></button>
           <button id="new-folder" class="footer-button" title="New Folder in the Selected Folder"></button>
         </div>
+        <section id="git-navigator" class="nav-pane" data-pane="git" hidden>
+          <div class="git-bar">
+            <span id="git-branch" class="git-branch"></span>
+            <span class="git-spacer"></span>
+            <button id="git-pull" class="git-icon-button" title="Pull"></button>
+            <button id="git-push" class="git-icon-button" title="Push"></button>
+            <button id="git-refresh" class="git-icon-button" title="Refresh"></button>
+          </div>
+          <div id="git-commit-box">
+            <textarea id="git-message" rows="2" placeholder="Commit message (⌘⏎ to commit)" spellcheck="true"></textarea>
+            <div class="git-commit-row">
+              <label class="git-amend"><input id="git-amend" type="checkbox" /> Amend</label>
+              <button id="git-commit" class="git-commit-button">Commit</button>
+            </div>
+          </div>
+          <div id="git-changes"></div>
+          <div id="git-empty" hidden></div>
+        </section>
         <section id="find-navigator" class="nav-pane" data-pane="find" hidden>
           <div class="find-field">
             <button id="replace-toggle" class="find-mode" title="Show Replace (⇧⌥⌘F)"></button>
@@ -101,6 +120,7 @@
         </section>
         <footer id="statusbar">
           <button id="toggle-panel" class="status-item" title="Show Console (⇧⌘Y)"></button>
+          <button id="status-git" class="status-item" title="Source Control (⌘2)" hidden></button>
           <span class="status-spacer"></span>
           <button id="status-checker" class="status-item" hidden></button>
           <span id="status-large" title="Large file: syntax highlighting, folding, wrapping and match highlighting are off" hidden>Large File</span>

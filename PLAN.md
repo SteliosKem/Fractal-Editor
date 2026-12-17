@@ -183,8 +183,8 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   Folder; build settings (architecture) in the UI.
 
 ## Polish: file icons and run buttons ✅
-- Per-type file icons (navigator, tabs, jump bar, Open Quickly, Find): an
-  orange Sierpinski badge for `.frc`, coloured labels for common languages,
+- Per-type file icons (navigator, tabs, jump bar, Open Quickly, Find): a
+  snowflake badge (the logo) for `.frc`, coloured labels for common languages,
   pictures for images and text; open folders show as open. Labels turn white
   on a selected row.
 - Run is green and Stop red (grey when disabled).
@@ -261,9 +261,48 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   toggle; in full screen (no traffic lights) the group moves to the left
   edge.
 
-## Step 9 — Ship
-- Windows/Linux window chrome: Mica on Windows, custom window controls if
-  decorations are turned off.
-- App icon and branding, file associations for the language's extension.
-- CI builds for macOS / Windows / Linux, code signing, auto-update
-  (`tauri-plugin-updater`).
+## Git ✅ (first round)
+- Runs the user's `git` (their config, hooks, credentials; never prompts).
+  Status uses `--porcelain=v2` and `GIT_OPTIONAL_LOCKS=0`, so refreshing
+  never writes to `.git`. Refreshes on file / `.git` changes (the workspace
+  watcher emits `repo-changed`), window focus and after every action.
+- Navigator: coloured names and M / A / D / U / R / ! letters; folders with
+  changes get a dot. Status bar: branch and ↑ahead ↓behind. ⌘2 tab with a
+  count of changed files.
+- Change bars beside the line numbers, compared with HEAD: green added,
+  blue changed, red wedge for deleted lines; click one to see the old text
+  and Revert it (undoable).
+- Source Control navigator (⌘2): Staged / Changes groups, Stage / Unstage /
+  Discard per file and per group (discarding new files moves them to the
+  Trash), commit box (⌘⏎, Amend; nothing staged → offer to stage all),
+  Pull / Push (an unpublished branch is pushed to origin and tracked),
+  Initialize Repository.
+- Next: side-by-side diff for a file, branches (switch / create), stash,
+  blame, merge-conflict helpers, history.
+
+## Step 9 — Ship 🚧
+- ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a
+  dark tile), rebuilt from geometry by `scripts/make-logo.py` so all six
+  arms are identical and mirror-symmetric, plus a bold snowflake glyph for
+  16–48 px where the outline's teeth would blur. `scripts/make-icons.mjs`
+  renders every PNG, icon.icns and icon.ico from the two SVGs. The welcome
+  screen uses the same SVG; `.frc` files get a small snowflake badge.
+- ✅ Bundle metadata (developer-tools category, descriptions, copyright,
+  homepage, macOS 11+) and a `.frc` file association: Finder / Explorer
+  "Open With" lists Fractal Editor, double-clicked files open in it.
+- ✅ Windows / Linux: a second launch (e.g. opening a file) hands its paths
+  to the running app (tauri-plugin-single-instance); macOS does this itself.
+- ✅ GitHub Actions: CI (types, unit tests, build, rustfmt, clippy, Rust
+  tests on macOS + Linux, e2e on macOS) and a release workflow that builds
+  macOS (Apple Silicon + Intel), Windows and Linux installers for `v*` tags
+  into a draft release.
+- ✅ `tauri dev` on macOS runs from a generated "Fractal Editor.app" wrapper
+  (scripts/dev-runner.sh + a re-exec in main.rs), so the Dock shows the right
+  name and icon during development too; icon changes trigger a rebuild.
+- ✅ Verified locally: `pnpm tauri build --bundles app` → a 6.9 MB app with
+  the icon and the `.frc` document type in Info.plist.
+- Waiting on accounts / keys: macOS signing + notarization (Apple Developer
+  ID), auto-update (`tauri-plugin-updater` needs a signing key pair and an
+  update URL), Windows code signing.
+- Not done (needs a Windows machine to tune): Mica / custom title bar on
+  Windows; Windows and Linux use the native title bar for now.

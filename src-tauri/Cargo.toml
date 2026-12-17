@@ -41,3 +41,7 @@ strip = true
 
 [dev-dependencies]
 tauri = { version = "2", features = ["macos-private-api", "test"] }
+
+# Not needed on macOS, where the OS routes opened files to the running app.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2"

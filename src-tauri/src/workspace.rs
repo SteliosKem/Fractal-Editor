@@ -151,11 +151,22 @@ fn process_events<R: Runtime>(
     while let Ok(first) = rx.recv() {
         let mut dirs = BTreeSet::new();
         let mut all = false;
+        // Anything that could change `git status`: edits, and .git itself
+        // (index, HEAD, refs) — but not its object store or lock files.
+        let mut repo = false;
         let mut collect = |event: notify::Result<notify::Event>| {
             let Ok(event) = event else {
                 all = true; // e.g. the OS dropped events: rescan
                 return;
             };
+            if !matches!(event.kind, EventKind::Access(_)) {
+                repo |= event.paths.iter().any(|p| {
+                    let s = p.to_string_lossy();
+                    !(s.contains("/.git/objects/")
+                        || s.ends_with(".lock")
+                        || s.contains("/.git/logs/"))
+                });
+            }
             // Content edits don't change any listing.
             if matches!(
                 event.kind,
@@ -180,6 +191,9 @@ fn process_events<R: Runtime>(
         collect(first);
         while let Ok(event) = rx.recv_timeout(SETTLE) {
             collect(event);
+        }
+        if repo || all {
+            let _ = app.emit("repo-changed", ());
         }
         if dirs.is_empty() && !all {
             continue;
