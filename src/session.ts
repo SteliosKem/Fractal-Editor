@@ -76,3 +76,25 @@ export function syncRecentMenu() {
   });
   invoke("set_recent_files", { files }).catch((err) => console.warn("recent menu:", err));
 }
+
+// ---------- Recent projects (folders), for the welcome screen ----------
+
+const RECENT_FOLDERS_KEY = "recentFolders";
+
+export function recentFolders(): string[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_FOLDERS_KEY) ?? "[]");
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function addRecentFolder(path: string) {
+  const list = [path, ...recentFolders().filter((p) => p !== path)].slice(0, MAX_RECENT);
+  localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(list));
+}
+
+export function removeRecentFolder(path: string) {
+  localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(recentFolders().filter((p) => p !== path)));
+}

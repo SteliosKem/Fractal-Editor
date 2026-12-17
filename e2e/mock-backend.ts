@@ -138,6 +138,7 @@ mockIPC(
       case "take_pending_opens":
         if (opened) return [];
         opened = true;
+        if ((window as { __e2eEmpty?: boolean }).__e2eEmpty) return []; // a launch with nothing to open
         // With __e2eTree set (screenshots), also open /p as the workspace.
         return [
           ...((window as { __e2eTree?: boolean }).__e2eTree ? [{ path: "/p", is_dir: true }] : []),
@@ -203,6 +204,13 @@ mockIPC(
         delete conversations[String(a.id)];
         sessionStorage.setItem("e2eConversations", JSON.stringify(conversations));
         return null;
+      case "default_project_location":
+        return "/Users/me/Documents";
+      case "suggest_project_name":
+        return "MyProject";
+      case "create_project":
+        hooks.commands.push(`create ${a.parent}/${a.name}`);
+        return { folder: `${a.parent}/${a.name}`, mainFile: `${a.parent}/${a.name}/src/${a.name}.frc` };
       case "agent_find":
         return { path: "/fake/claude", problem: null };
       case "agent_start":

@@ -1,0 +1,185 @@
+//! New Fractal projects, in the layout `Fractal create <name>` makes:
+//!
+//! ```text
+//! <Name>/
+//!   build_config.json   {"Architecture", "BuildPath": "build", "Name", "SourcePath": "src"}
+//!   src/<Name>.frc      the main file (named after the project)
+//!   build/
+//!   .gitignore          build/
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+/// Same as the compiler's `defaultArchitecture()`.
+fn default_architecture() -> &'static str {
+    if cfg!(windows) {
+        "x86_64-intel-win"
+    } else {
+        "x86_64-intel-mac"
+    }
+}
+
+const MAIN_TEMPLATE: &str = r#"// {name} — a Fractal program.
+// Definitions go between <define> and <!define>; the program starts at main.
+
+<define>
+
+@external
+fn printf(fmt: str): i32;
+
+fn main(): i32 {
+    printf("Hello, Fractal!\n");
+    return 0;
+}
+
+<!define>
+"#;
+
+/// Project names become a file and a program name: keep them simple.
+pub fn check_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    if name.is_empty() {
+        return Err("Enter a project name.".into());
+    }
+    if !first_ok
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || name.len() > 64
+    {
+        return Err("Use letters, digits, - and _, starting with a letter.".into());
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedProject {
+    folder: PathBuf,
+    main_file: PathBuf,
+}
+
+pub fn create(parent: &Path, name: &str) -> Result<CreatedProject, String> {
+    check_name(name)?;
+    if !parent.is_dir() {
+        return Err(format!("{} isn't a folder.", parent.display()));
+    }
+    let folder = parent.join(name);
+    if folder.exists() {
+        return Err(format!("“{name}” already exists in {}.", parent.display()));
+    }
+    let write = || -> std::io::Result<PathBuf> {
+        std::fs::create_dir(&folder)?;
+        std::fs::create_dir(folder.join("src"))?;
+        std::fs::create_dir(folder.join("build"))?;
+        let config = serde_json::json!({
+            "Architecture": default_architecture(),
+            "BuildPath": "build",
+            "Name": name,
+            "SourcePath": "src",
+        });
+        std::fs::write(folder.join("build_config.json"), config.to_string())?;
+        std::fs::write(folder.join(".gitignore"), "build/\n")?;
+        let main = folder.join("src").join(format!("{name}.frc"));
+        std::fs::write(&main, MAIN_TEMPLATE.replace("{name}", name))?;
+        Ok(main)
+    };
+    match write() {
+        Ok(main_file) => Ok(CreatedProject { folder, main_file }),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&folder); // don't leave half a project
+            Err(format!("Couldn't create the project: {e}"))
+        }
+    }
+}
+
+#[tauri::command]
+pub fn create_project(parent: PathBuf, name: String) -> Result<CreatedProject, String> {
+    create(&parent, name.trim())
+}
+
+/// A name that's free in `parent`: `MyProject`, `MyProject2`, …
+#[tauri::command]
+pub fn suggest_project_name(parent: PathBuf) -> String {
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                "MyProject".to_string()
+            } else {
+                format!("MyProject{n}")
+            }
+        })
+        .find(|name| !parent.join(name).exists())
+        .unwrap()
+}
+
+/// The default place for new projects: ~/Documents if it exists, else home.
+#[tauri::command]
+pub fn default_project_location() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    let documents = home.join("Documents");
+    Some(if documents.is_dir() { documents } else { home })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fe-project-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn creates_the_compiler_layout() {
+        let dir = temp("create");
+        let made = create(&dir, "Hello").unwrap();
+        assert_eq!(made.folder, dir.join("Hello"));
+        assert_eq!(made.main_file, dir.join("Hello/src/Hello.frc"));
+        let config: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("Hello/build_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["Name"], "Hello");
+        assert_eq!(config["SourcePath"], "src");
+        assert_eq!(config["BuildPath"], "build");
+        assert!(dir.join("Hello/build").is_dir());
+        assert!(
+            std::fs::read_to_string(&made.main_file)
+                .unwrap()
+                .contains("fn main(): i32")
+        );
+        assert!(
+            create(&dir, "Hello")
+                .unwrap_err()
+                .contains("already exists")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn checks_names() {
+        assert!(check_name("my_app-2").is_ok());
+        for bad in ["", "2fast", "a b", "../x", "x/y", "héllo"] {
+            assert!(check_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn suggests_a_free_name() {
+        let dir = temp("suggest");
+        assert_eq!(suggest_project_name(dir.clone()), "MyProject");
+        std::fs::create_dir(dir.join("MyProject")).unwrap();
+        assert_eq!(suggest_project_name(dir.clone()), "MyProject2");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -145,6 +145,59 @@
       </aside>
     </div>
 
+    <div id="welcome" hidden data-tauri-drag-region>
+      <div class="welcome-card" role="dialog" aria-label="Welcome to Fractal Editor">
+        <button id="welcome-close" class="welcome-close" title="Close (Esc)"></button>
+        <section class="welcome-main">
+          <div class="welcome-logo"></div>
+          <h1>Fractal Editor</h1>
+          <div id="welcome-version" class="welcome-version"></div>
+          <div class="welcome-actions">
+            <button class="welcome-action" data-action="new-project">
+              <span class="wa-icon" data-icon="newProject"></span>
+              <span class="wa-text"><b>Create New Project…</b><small>Start a Fractal program from a template</small></span>
+            </button>
+            <button class="welcome-action" data-action="open-folder">
+              <span class="wa-icon" data-icon="folderOutline"></span>
+              <span class="wa-text"><b>Open Existing Project…</b><small>Open a folder to work on</small></span>
+            </button>
+            <button class="welcome-action" data-action="open">
+              <span class="wa-icon" data-icon="file"></span>
+              <span class="wa-text"><b>Open File…</b><small>Edit a single file</small></span>
+            </button>
+          </div>
+          <label class="welcome-launch"><input id="welcome-at-launch" type="checkbox" /> Show this window when Fractal Editor launches</label>
+        </section>
+        <section class="welcome-recents">
+          <div class="welcome-recents-title">Recent Projects</div>
+          <div id="welcome-recents-list"></div>
+        </section>
+      </div>
+    </div>
+
+    <div id="new-project" hidden>
+      <form class="np-card" role="dialog" aria-label="New Project" autocomplete="off">
+        <h2>New Fractal Project</h2>
+        <label class="np-row">
+          <span>Project Name:</span>
+          <input id="np-name" type="text" spellcheck="false" />
+        </label>
+        <div class="np-row">
+          <span>Location:</span>
+          <div class="np-location">
+            <span id="np-location" class="np-path"></span>
+            <button type="button" id="np-choose">Choose…</button>
+          </div>
+        </div>
+        <div id="np-preview" class="np-preview"></div>
+        <div id="np-error" class="np-error" hidden></div>
+        <div class="np-buttons">
+          <button type="button" id="np-cancel">Cancel</button>
+          <button type="submit" id="np-create" class="primary">Create</button>
+        </div>
+      </form>
+    </div>
+
     <div id="drop-overlay" hidden>
       <div class="drop-label">Drop to Open</div>
     </div>

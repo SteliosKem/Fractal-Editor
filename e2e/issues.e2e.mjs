@@ -279,6 +279,48 @@ try {
     assert.equal(await page.locator("#agent-history-list .row").count(), 0);
   });
 
+  await check("a launch with nothing to open shows the welcome screen; New Project creates and opens one", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eEmpty = true;
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector("#welcome:not([hidden])", { timeout: 5000 });
+      assert.match(await fresh.locator(".welcome-empty").textContent(), /No Recent Projects/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/welcome.png` });
+
+      await fresh.click('.welcome-action[data-action="new-project"]');
+      await fresh.waitForSelector("#new-project:not([hidden])");
+      assert.equal(await fresh.inputValue("#np-name"), "MyProject");
+      assert.match(await fresh.locator("#np-location").textContent(), /^~\/Documents$/);
+      await fresh.fill("#np-name", "2bad");
+      assert.equal(await fresh.locator("#np-create").isDisabled(), true);
+      assert.match(await fresh.locator("#np-error").textContent(), /starting with a letter/);
+      await fresh.fill("#np-name", "Hello");
+      assert.match(await fresh.locator("#np-preview").textContent(), /~\/Documents\/Hello\/ with build_config\.json and src\/Hello\.frc/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/new-project.png` });
+      await fresh.keyboard.press("Enter");
+
+      await fresh.waitForSelector("#welcome[hidden]", { state: "attached" });
+      await fresh.waitForSelector(".tab.active");
+      assert.match(await fresh.locator(".tab.active").textContent(), /Hello\.frc/);
+      assert.equal(await fresh.locator("#project-name").textContent(), "Hello");
+      const commands = await fresh.evaluate(() => window.__test.commands);
+      assert.ok(commands.includes("create /Users/me/Documents/Hello"));
+
+      // Window › Welcome lists it as a recent project.
+      await fresh.evaluate(() => window.__test.emit("menu", "welcome"));
+      await fresh.waitForSelector("#welcome:not([hidden]) .welcome-recent");
+      assert.match(await fresh.locator(".welcome-recent").textContent(), /Hello~\/Documents/);
+      await fresh.keyboard.press("Escape");
+      await fresh.waitForSelector("#welcome[hidden]", { state: "attached" });
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("no page errors", () => assert.deepEqual(pageErrors, []));
 } finally {
   await browser.close();

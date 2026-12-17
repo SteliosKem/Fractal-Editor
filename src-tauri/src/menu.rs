@@ -47,6 +47,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
     let file = SubmenuBuilder::new(app, "File")
         .item(&item(app, "new", "New File", "CmdOrCtrl+N")?)
+        .item(&item(
+            app,
+            "new-project",
+            "New Project…",
+            "CmdOrCtrl+Shift+N",
+        )?)
         .separator()
         .item(&item(app, "open", "Open…", "CmdOrCtrl+O")?)
         .item(&item(
@@ -219,6 +225,13 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let window = SubmenuBuilder::new(app, "Window")
         .minimize()
         .maximize()
+        .separator()
+        .item(&item(
+            app,
+            "welcome",
+            "Welcome to Fractal Editor",
+            "CmdOrCtrl+Shift+1",
+        )?)
         .separator()
         .item(&item(
             app,

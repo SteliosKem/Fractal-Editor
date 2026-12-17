@@ -224,6 +224,17 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   "Ask Claude about this error" from the console and issue banners;
   @-mention files; images; slash commands.
 
+## Welcome screen and New Project ✅
+- File › New Project… (⇧⌘N): name + location (remembered; default
+  ~/Documents, with a free "MyProject…" name suggested). Makes the same
+  layout as `Fractal create`: build_config.json, src/<Name>.frc (a
+  hello-world that builds and runs with the real compiler), build/, and a
+  .gitignore; then opens the folder and the main file.
+- Welcome screen (Window › Welcome, ⇧⌘1, and at launch when nothing is
+  restored): Create New Project / Open Existing Project / Open File, recent
+  projects (missing ones are dropped), "Show at launch" checkbox.
+- Later: project templates (library, multi-file), `git init` option.
+
 ## Step 9 — Ship
 - Windows/Linux window chrome: Mica on Windows, custom window controls if
   decorations are turned off.

@@ -5,6 +5,7 @@ mod env;
 mod fractal;
 mod menu;
 mod open;
+mod project;
 mod recovery;
 mod search;
 mod settings;
@@ -73,6 +74,9 @@ pub fn run() {
             agent::agent_start,
             agent::agent_send,
             agent::agent_stop,
+            project::create_project,
+            project::suggest_project_name,
+            project::default_project_location,
             conversations::conversations_list,
             conversations::conversation_load,
             conversations::conversation_save,

@@ -37,6 +37,7 @@ import {
   trashPath,
   setWorkspace,
   takePendingOpens,
+  listDir,
   type DirEntry,
   type DiskChange,
   type WorkspaceChange,
@@ -45,6 +46,7 @@ import { Menu } from "@tauri-apps/api/menu";
 import { discardRecovered, listRecovered, startSnapshots } from "./recovery";
 import {
   addRecent,
+  addRecentFolder,
   clearRecent,
   forgetRecent,
   loadSession,
@@ -64,6 +66,7 @@ import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
 import { fileIcon } from "./ui/fileicons";
 import { AgentPanel, type EditorContext } from "./ui/agent-panel";
+import { NewProjectSheet, WelcomeScreen } from "./ui/welcome";
 import {
   acceptAll,
   endReview,
@@ -193,6 +196,25 @@ const agent = new AgentPanel({
 });
 agentContextChanged = () => agent.updateContext();
 $("toggle-agent").innerHTML = icons.sparkle;
+
+// ---------- Welcome screen and New Project ----------
+
+const newProject = new NewProjectSheet({
+  pickFolder,
+  created: async ({ folder, mainFile }) => {
+    await openWorkspace(folder);
+    await openPath(mainFile);
+  },
+});
+const welcome = new WelcomeScreen({
+  newProject: () => void guard(() => newProject.show()),
+  openFolder: () => void guard(openFolderDialog),
+  openFile: () => void guard(openFileDialog),
+  openRecent: async (path) => {
+    await listDir(path); // fails if the folder is gone
+    await openWorkspace(path);
+  },
+});
 
 // ---------- Reviewing Claude's edits ----------
 
@@ -492,6 +514,7 @@ async function openPath(path: string) {
     if (large && !(await confirmLargeFile(path, bytes))) return;
     editor.open(path, await readFile(path), large);
     addRecent(path);
+    welcome.hide();
   } finally {
     opening.delete(path);
   }
@@ -513,6 +536,10 @@ async function openFileDialog() {
 
 async function openWorkspace(path: string | null) {
   const changed = path !== tree.rootPath;
+  if (path) {
+    addRecentFolder(path);
+    welcome.hide();
+  }
   await setWorkspace(path);
   await tree.setRoot(path);
   if (changed) await agent.workspaceChanged();
@@ -762,6 +789,8 @@ const menuActions: Record<string, () => unknown> = {
   "next-tab": () => editor.cycle(1),
   "previous-tab": () => editor.cycle(-1),
   "toggle-agent": () => agent.toggle(),
+  "new-project": () => newProject.show(),
+  welcome: () => welcome.show(),
 };
 
 /** Menu commands that act on the editor's text. */
@@ -919,6 +948,8 @@ async function start() {
   sessionReady = true;
   refresh();
   startSnapshots(editor);
+  // Nothing to come back to: offer to start something.
+  if (WelcomeScreen.showAtLaunch && !tree.rootPath && editor.buffers.length === 0) welcome.show();
 }
 
 void guard(start);

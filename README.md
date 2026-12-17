@@ -52,6 +52,7 @@ src/                 frontend (TypeScript, Vite)
   ui/agent-panel.ts  the agent panel (chat, tool calls, permission prompts)
   editor/review.ts   inline diff of the agent's edits (accept / reject)
   ui/fileicons.ts    per-file-type icons
+  ui/welcome.ts      welcome screen and the New Project sheet
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
@@ -64,6 +65,7 @@ src-tauri/           backend (Rust)
   src/env.rs         login-shell PATH for the programs we start
   src/agent.rs       finds and runs Claude Code, streams its JSON lines
   src/conversations.rs  saved agent conversations
+  src/project.rs     New Project (the `Fractal create` layout)
   tauri.macos.conf.json  overlay titlebar + vibrancy (macOS only)
   capabilities/      permissions granted to the webview
 ```
@@ -73,6 +75,8 @@ src-tauri/           backend (Rust)
 | Action  | Shortcut          |
 | ------- | ----------------- |
 | New     | Cmd/Ctrl+N        |
+| New Project | Cmd/Ctrl+Shift+N |
+| Welcome Screen | Cmd/Ctrl+Shift+1 |
 | Close Tab | Cmd/Ctrl+W      |
 | Close Window | Cmd/Ctrl+Shift+W |
 | Next / Previous Tab | Cmd/Ctrl+Shift+] / [ |
