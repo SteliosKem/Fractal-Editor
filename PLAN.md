@@ -333,8 +333,11 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   rebased / already up to date); stopping on conflicts hands over to the
   conflict helpers and the Continue / Abort banner. git's refusals (e.g.
   local changes in the way) are shown and nothing starts.
-- Next: deleting branches and tags on the remote, cherry-pick / revert a
-  commit from History, interactive rebase.
+- Cherry-pick / revert: History has a Branch selector. Viewing another
+  branch, an opened commit offers Cherry-Pick (onto your branch); viewing
+  yours, Revert (a new commit undoing it). Merge commits use their first
+  parent. Conflicts go to the conflict helpers and the banner.
+- Next: deleting branches and tags on the remote, interactive rebase.
 
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a

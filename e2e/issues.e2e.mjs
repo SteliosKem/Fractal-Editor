@@ -599,6 +599,34 @@ try {
       assert.match(await fresh.locator("#git-history-filter").textContent(), /History of main\.frc/);
       await fresh.waitForFunction(() => window.__test.commands.includes("git log /p/main.frc"));
 
+      // Back to all history: revert one of this branch's commits…
+      await fresh.click("#git-history-filter button");
+      await fresh.waitForSelector("#git-history-filter", { state: "hidden" });
+      const openCommit = async (n) => {
+        const box = fresh.locator(".git-commit").nth(n);
+        await box.waitFor();
+        if (!/\bopen\b/.test((await box.getAttribute("class")) ?? "")) await box.locator(".git-commit-head").click();
+        await box.locator(".git-commit-actions").waitFor();
+        return box;
+      };
+      let first = await openCommit(0);
+      assert.equal(await first.locator('.git-text-button:text("Cherry-Pick")').count(), 0, "your own branch: revert, not pick");
+      await first.locator('.git-text-button:text("Revert")').click();
+      await fresh.waitForFunction(() => window.__test.commands.includes("git revert c3"));
+      await fresh.waitForSelector(".git-flash");
+      assert.match(await fresh.locator(".git-flash").first().textContent(), /Reverted c3c3c3c on main\./);
+
+      // …then show another branch's history and cherry-pick from it.
+      await fresh.click('.git-mode[data-mode="history"]');
+      await fresh.selectOption("#git-history-ref", "feature/login");
+      await fresh.waitForFunction(() => window.__test.commands.includes("git log all @feature/login"));
+      first = await openCommit(0);
+      assert.equal(await first.locator('.git-text-button:text("Revert")').count(), 0);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-cherry-pick.png` });
+      await first.locator('.git-text-button:text("Cherry-Pick")').click();
+      await fresh.waitForFunction(() => window.__test.commands.includes("git cherry-pick c3"));
+      await fresh.waitForFunction(() => /Cherry-picked c3c3c3c onto main\./.test(document.querySelector(".git-flash")?.textContent ?? ""));
+
       // Stash: from the Changes group, with a message; then pop it.
       await fresh.click('.git-mode[data-mode="changes"]');
       await fresh.locator(".git-group-head", { hasText: "Changes" }).last().hover();

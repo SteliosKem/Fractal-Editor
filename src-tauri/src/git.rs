@@ -666,6 +666,7 @@ fn integrate(root: &Path, args: &[&str], kind: &str) -> Result<Integration, Stri
                 || l.starts_with("Merge made by")
                 || l.starts_with("Successfully rebased")
                 || l.starts_with("Current branch")
+                || l.starts_with('[') // "[main abc1234] Subject" after a cherry-pick / revert
         })
         .unwrap_or("")
         .to_string();
@@ -678,6 +679,8 @@ fn integrate(root: &Path, args: &[&str], kind: &str) -> Result<Integration, Stri
     let dir = git_dir(root);
     let in_progress = dir.is_some_and(|d| match kind {
         "merge" => d.join("MERGE_HEAD").exists(),
+        "cherry-pick" => d.join("CHERRY_PICK_HEAD").exists(),
+        "revert" => d.join("REVERT_HEAD").exists(),
         _ => d.join("rebase-merge").exists() || d.join("rebase-apply").exists(),
     });
     if in_progress {
@@ -715,6 +718,41 @@ pub async fn git_rebase(root: PathBuf, onto: String) -> Result<Integration, Stri
     tauri::async_runtime::spawn_blocking(move || integrate(&root, &["rebase", &onto], "rebase"))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Copy a commit onto the current branch. A merge commit is picked against
+/// its first parent.
+#[tauri::command]
+pub async fn git_cherry_pick(
+    root: PathBuf,
+    hash: String,
+    merge: bool,
+) -> Result<Integration, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["cherry-pick"];
+        if merge {
+            args.extend(["-m", "1"]);
+        }
+        args.push(&hash);
+        integrate(&root, &args, "cherry-pick")
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Add a commit that undoes `hash` (against its first parent for a merge).
+#[tauri::command]
+pub async fn git_revert(root: PathBuf, hash: String, merge: bool) -> Result<Integration, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["revert", "--no-edit"];
+        if merge {
+            args.extend(["-m", "1"]);
+        }
+        args.push(&hash);
+        integrate(&root, &args, "revert")
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------- Stash ----------
@@ -850,6 +888,7 @@ pub async fn git_log(
     skip: u32,
     limit: u32,
     path: Option<PathBuf>,
+    rev: Option<String>,
 ) -> Result<Vec<Commit>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if !has_head(&root) {
@@ -859,6 +898,10 @@ pub async fn git_log(
         let skip = format!("--skip={skip}");
         let limit = format!("--max-count={limit}");
         let mut args = vec!["log", format, &skip, &limit];
+        let rev = rev.filter(|r| !r.is_empty());
+        if let Some(rev) = &rev {
+            args.push(rev);
+        }
         let path_str;
         if let Some(path) = &path {
             path_str = path.to_string_lossy().into_owned();
@@ -1407,14 +1450,17 @@ mod tests {
         git_ok(&dir, &["commit", "--quiet", "-am", "Second"]).unwrap();
         tauri::async_runtime::block_on(async {
             // History: newest first, paged, per file, with changed files and old text.
-            let log = git_log(dir.clone(), 0, 10, None).await.unwrap();
+            let log = git_log(dir.clone(), 0, 10, None, None).await.unwrap();
             assert_eq!(
                 log.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(),
                 ["Second", "First"]
             );
-            assert_eq!(git_log(dir.clone(), 1, 10, None).await.unwrap().len(), 1);
             assert_eq!(
-                git_log(dir.clone(), 0, 10, Some(dir.join("a.frc")))
+                git_log(dir.clone(), 1, 10, None, None).await.unwrap().len(),
+                1
+            );
+            assert_eq!(
+                git_log(dir.clone(), 0, 10, Some(dir.join("a.frc")), None)
                     .await
                     .unwrap()
                     .len(),
@@ -1725,6 +1771,71 @@ mod tests {
                 err.contains("overwritten") || err.contains("commit your changes"),
                 "{err}"
             );
+            assert_eq!(git_operation(dir.clone()).await, None);
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cherry_picks_and_reverts_in_a_real_repo() {
+        let dir = repo("pick");
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write("a.frc", "one\n");
+        git_ok(&dir, &["add", "."]).unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
+        tauri::async_runtime::block_on(async {
+            git_create_branch(dir.clone(), "side".into(), None)
+                .await
+                .unwrap();
+            write("b.frc", "b\n");
+            git_ok(&dir, &["add", "."]).unwrap();
+            git_ok(&dir, &["commit", "--quiet", "-m", "Add b"]).unwrap();
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+
+            // Another branch's history; pick its commit onto main.
+            let side = git_log(dir.clone(), 0, 10, None, Some("side".into()))
+                .await
+                .unwrap();
+            assert_eq!(side[0].subject, "Add b");
+            let r = git_cherry_pick(dir.clone(), side[0].hash.clone(), false)
+                .await
+                .unwrap();
+            assert!(!r.conflicts);
+            assert!(dir.join("b.frc").exists());
+            let head = git_log(dir.clone(), 0, 1, None, None).await.unwrap();
+            assert_eq!(head[0].subject, "Add b");
+
+            // Revert it: a new commit that undoes it.
+            let r = git_revert(dir.clone(), head[0].hash.clone(), false)
+                .await
+                .unwrap();
+            assert!(!r.conflicts);
+            assert!(!dir.join("b.frc").exists());
+            assert!(
+                git_log(dir.clone(), 0, 1, None, None).await.unwrap()[0]
+                    .subject
+                    .starts_with("Revert \"Add b\"")
+            );
+
+            // A pick that conflicts leaves a cherry-pick in progress.
+            git_switch(dir.clone(), "side".into()).await.unwrap();
+            write("a.frc", "side\n");
+            git_ok(&dir, &["commit", "--quiet", "-am", "Side edit"]).unwrap();
+            let pick = git_log(dir.clone(), 0, 1, None, None).await.unwrap()[0]
+                .hash
+                .clone();
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+            write("a.frc", "main\n");
+            git_ok(&dir, &["commit", "--quiet", "-am", "Main edit"]).unwrap();
+            let r = git_cherry_pick(dir.clone(), pick, false).await.unwrap();
+            assert!(r.conflicts);
+            assert_eq!(
+                git_operation(dir.clone()).await.unwrap().kind,
+                "cherry-pick"
+            );
+            git_operation_action(dir.clone(), "cherry-pick".into(), "abort".into())
+                .await
+                .unwrap();
             assert_eq!(git_operation(dir.clone()).await, None);
         });
         std::fs::remove_dir_all(&dir).unwrap();

@@ -1881,3 +1881,14 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .bp-button .icon { width: 14px; height: 14px; }
 .git-operation-buttons { flex-wrap: wrap; }
 .git-operation-buttons button { white-space: nowrap; }
+.git-history-ref { display: flex; align-items: center; gap: 6px; margin: 0 10px 6px; font-size: 11px; color: var(--label-2); }
+.git-history-ref select {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  border: 1px solid var(--separator);
+  border-radius: 5px;
+  background: var(--fill);
+  color: var(--label);
+  font: 12px var(--font-ui);
+}

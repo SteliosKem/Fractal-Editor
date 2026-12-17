@@ -33,6 +33,10 @@ export interface HistoryActions {
   /** Start a branch from this commit. */
   branchFrom(commit: Commit): void;
   tag(commit: Commit): void;
+  /** Copy a commit from another branch onto the current one. */
+  cherryPick(commit: Commit): void;
+  /** Add a commit that undoes this one. */
+  revert(commit: Commit): void;
 }
 
 /** How a ref shows: "HEAD -> main" is the current branch; "tag: v1" a tag. */
@@ -59,8 +63,15 @@ export class HistoryView {
   private done = false;
   private loadedFor = "";
   private open = new Set<string>();
+  /** Whose history: null = the current branch (HEAD), else a branch name. */
+  private ref: string | null = null;
+  private readonly refSelect = $<HTMLSelectElement>("git-history-ref");
 
   constructor(private readonly actions: HistoryActions) {
+    this.refSelect.addEventListener("change", () => {
+      this.ref = this.refSelect.value || null;
+      void this.reload();
+    });
     this.list.addEventListener("scroll", () => {
       if (this.list.scrollTop + this.list.clientHeight > this.list.scrollHeight - 200) void this.more();
     });
@@ -75,8 +86,32 @@ export class HistoryView {
 
   /** The repository changed (e.g. a new commit): reload if the commits moved. */
   async refresh(head: string | null) {
-    const key = `${this.actions.root()}|${this.path}|${head}`;
+    const key = `${this.actions.root()}|${this.path}|${this.ref}|${head}`;
     if (key !== this.loadedFor) await this.reload();
+  }
+
+  /** Fill the branch selector (the current branch first, then others). */
+  private async loadRefs() {
+    const root = this.actions.root();
+    if (!root) return;
+    const branches = await invoke<{ current: string | null; local: { name: string }[]; remote: { name: string }[] }>(
+      "git_branches",
+      { root },
+    ).catch(() => null);
+    if (!branches) return;
+    const options: [string, string][] = [["", branches.current ? `${branches.current} (current)` : "Current commit"]];
+    for (const b of branches.local) if (b.name !== branches.current) options.push([b.name, b.name]);
+    for (const b of branches.remote) options.push([b.name, b.name]);
+    if (this.ref && !options.some(([v]) => v === this.ref)) this.ref = null; // it was deleted
+    this.refSelect.replaceChildren(
+      ...options.map(([value, label]) => {
+        const o = document.createElement("option");
+        o.value = value;
+        o.textContent = label;
+        return o;
+      }),
+    );
+    this.refSelect.value = this.ref ?? "";
   }
 
   private renderFilter() {
@@ -103,8 +138,11 @@ export class HistoryView {
     this.list.replaceChildren();
     this.loadedFor = "";
     if (!root) return;
+    const generation = this.generation;
+    await this.loadRefs();
+    if (generation !== this.generation) return;
     await this.more();
-    this.loadedFor = `${root}|${this.path}|${this.commits[0]?.hash ?? ""}`;
+    this.loadedFor = `${root}|${this.path}|${this.ref}|${this.commits[0]?.hash ?? ""}`;
     for (const commit of this.commits) {
       if (!wasOpen.has(commit.hash)) continue;
       const box = this.list.querySelector<HTMLElement>(`.git-commit[data-hash="${commit.hash}"]`);
@@ -118,7 +156,13 @@ export class HistoryView {
     if (!root || this.loadingGeneration === generation || this.done) return;
     this.loadingGeneration = generation;
     try {
-      const page = await invoke<Commit[]>("git_log", { root, skip: this.commits.length, limit: PAGE, path: this.path });
+      const page = await invoke<Commit[]>("git_log", {
+        root,
+        skip: this.commits.length,
+        limit: PAGE,
+        path: this.path,
+        rev: this.ref,
+      });
       if (generation !== this.generation) return; // a newer reload took over
       if (page.length < PAGE) this.done = true;
       this.commits.push(...page);
@@ -184,6 +228,9 @@ export class HistoryView {
       });
       actions.append(b);
     };
+    // Another branch's commit can be copied over; one of yours can be undone.
+    if (this.ref) action("Cherry-Pick", "Copy this commit onto your current branch", () => this.actions.cherryPick(commit));
+    else action("Revert", "Add a commit that undoes this one", () => this.actions.revert(commit));
     action("Check Out", "Look at the project as it was at this commit (not on a branch)", () => this.actions.checkout(commit));
     action("Branch…", "Start a new branch from this commit", () => this.actions.branchFrom(commit));
     action("Tag…", "Tag this commit", () => this.actions.tag(commit));

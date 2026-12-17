@@ -332,6 +332,10 @@ mockIPC(
           gitRepo.commit = short;
         }
         return null;
+      case "git_revert":
+      case "git_cherry_pick":
+        hooks.commands.push(`${cmd === "git_revert" ? "git revert" : "git cherry-pick"} ${String(a.hash).slice(0, 2)}`);
+        return { conflicts: false, summary: "" };
       case "git_merge":
         hooks.commands.push(`git merge ${a.branch}`);
         return { conflicts: false, summary: "Fast-forward" };
@@ -379,7 +383,7 @@ mockIPC(
           { hash: "c2".padEnd(40, "0"), short: "c2c2c2c", subject: "Add a variable", body: "", author: "Bob", email: "bob@x", date: 1_700_000_200, refs: ["tag: v0.1"], parents: ["c1".padEnd(40, "0")] },
           { hash: "c1".padEnd(40, "0"), short: "c1c1c1c", subject: "First", body: "", author: "Ann", email: "ann@x", date: 1_700_000_100, refs: [], parents: [] },
         ];
-        hooks.commands.push(`git log ${a.path ?? "all"}`);
+        hooks.commands.push(`git log ${a.path ?? "all"}${a.rev ? ` @${a.rev}` : ""}`);
         return Number(a.skip) > 0 ? [] : all;
       }
       case "git_commit_files":
@@ -457,7 +461,9 @@ mockIPC(
         hooks.dialogs.push(String(a.message));
         if (a.title === "Replace All") return "Replace";
         // Confirm these; other questions are answered "Cancel".
-        return ["Delete Branch", "Check Out", "Delete Tag", "Merge", "Rebase"].includes(String(a.title)) ? "Ok" : null;
+        return ["Delete Branch", "Check Out", "Delete Tag", "Merge", "Rebase", "Revert", "Cherry-Pick"].includes(String(a.title))
+          ? "Ok"
+          : null;
       default:
         return null;
     }

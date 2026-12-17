@@ -30,6 +30,8 @@ export interface ScmActions {
   checkoutCommit(commit: Commit): void;
   branchFrom(commit: Commit): void;
   tagCommit(commit: Commit): void;
+  cherryPick(commit: Commit): void;
+  revertCommit(commit: Commit): void;
   /** Leave a past commit: make a branch here, or go back to a branch. */
   newBranch(): void;
   switchTo(branch: string): void;
@@ -69,6 +71,8 @@ export class SourceControlView {
       checkout: actions.checkoutCommit,
       branchFrom: actions.branchFrom,
       tag: actions.tagCommit,
+      cherryPick: actions.cherryPick,
+      revert: actions.revertCommit,
     });
     for (const button of document.querySelectorAll<HTMLButtonElement>(".git-mode")) {
       button.addEventListener("click", () => this.setMode(button.dataset.mode as "changes" | "history"));

@@ -956,6 +956,8 @@ const scm = new SourceControlView(git, {
   checkoutCommit: (commit) => void guard(() => checkoutRevision(commit.hash, commit.short)),
   branchFrom: (commit) => void guard(() => branchFromCommit(commit)),
   tagCommit: (commit) => void guard(() => createTag(commit.hash, commit.short)),
+  cherryPick: (commit) => void guard(() => applyCommit("cherry-pick", commit)),
+  revertCommit: (commit) => void guard(() => applyCommit("revert", commit)),
   newBranch: () => void guard(() => pickBranch(true)),
   switchTo: (name) => void guard(() => branchActions.switchTo(name)),
   confirm: async (text, title, yes) => {
@@ -1188,6 +1190,47 @@ async function deleteBranch(name: string) {
     }
   }
   await git.refresh();
+}
+
+/** Cherry-pick a commit onto the current branch, or revert it there. */
+async function applyCommit(kind: "cherry-pick" | "revert", commit: Commit) {
+  const root = git.status?.root;
+  const current = git.status?.branch;
+  if (!root) return;
+  if (!current) {
+    await message(`Switch to a branch first: you're not on one.`, { title: kind === "revert" ? "Revert" : "Cherry-Pick", kind: "info" });
+    return;
+  }
+  const verb = kind === "revert" ? "Revert" : "Cherry-Pick";
+  const question =
+    kind === "revert"
+      ? `Revert “${commit.subject}” (${commit.short})?\n\nThis adds a new commit to ${current} that undoes its changes; the original stays in the history.`
+      : `Cherry-pick “${commit.subject}” (${commit.short}) onto ${current}?\n\nThis copies its changes into a new commit on ${current}.`;
+  const choice = await message(question, { title: verb, kind: "info", buttons: { ok: verb, cancel: "Cancel" } });
+  if (choice !== verb && choice !== "Ok") return;
+  if (!(await saveBeforeSwitching())) return;
+  let result: { conflicts: boolean; summary: string };
+  try {
+    result = await invoke(kind === "revert" ? "git_revert" : "git_cherry_pick", {
+      root,
+      hash: commit.hash,
+      merge: commit.parents.length > 1,
+    });
+  } catch (err) {
+    await message(String(err), { title: `Couldn't ${kind} ${commit.short}`, kind: "error" });
+    await git.refresh();
+    return;
+  }
+  await git.refresh();
+  focusPane("git");
+  scm.setMode("changes");
+  scm.flash(
+    result.conflicts
+      ? `The ${kind} stopped on conflicts. Resolve them in the editor, mark them resolved, then Continue.`
+      : kind === "revert"
+        ? `Reverted ${commit.short} on ${current}.`
+        : `Cherry-picked ${commit.short} onto ${current}.`,
+  );
 }
 
 /** Open the branch picker (or say why not): to switch, create, or pick what to merge / rebase onto. */
