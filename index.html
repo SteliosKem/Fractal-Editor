@@ -10,10 +10,11 @@
   <body>
     <div id="app">
       <aside id="sidebar">
-        <div class="sidebar-top" data-tauri-drag-region></div>
-        <div id="navigator-bar" role="tablist">
-          <button class="nav-tab" data-pane="project" title="Project Navigator (⌘1)"></button>
-          <button class="nav-tab" data-pane="find" title="Find Navigator (⌘3)"></button>
+        <div class="sidebar-top" data-tauri-drag-region>
+          <div id="navigator-bar" role="tablist">
+            <button class="nav-tab" data-pane="project" title="Project Navigator (⌘1)"></button>
+            <button class="nav-tab" data-pane="find" title="Find Navigator (⌘3)"></button>
+          </div>
         </div>
         <nav id="navigator" class="nav-pane" data-pane="project" tabindex="0" aria-label="Files"></nav>
         <div id="navigator-footer" class="nav-pane" data-pane="project">
@@ -22,7 +23,12 @@
         </div>
         <section id="find-navigator" class="nav-pane" data-pane="find" hidden>
           <div class="find-field">
+            <button id="replace-toggle" class="find-mode" title="Show Replace (⇧⌥⌘F)"></button>
             <input id="find-input" type="text" placeholder="Find in Workspace" spellcheck="false" autocomplete="off" />
+          </div>
+          <div class="find-field" id="replace-row" hidden>
+            <input id="replace-input" type="text" placeholder="Replace With" spellcheck="false" autocomplete="off" />
+            <button id="replace-all" class="replace-all" title="Replace every result shown" disabled>Replace All</button>
           </div>
           <div class="find-options">
             <button class="find-toggle" data-option="case_sensitive" title="Match Case">Aa</button>

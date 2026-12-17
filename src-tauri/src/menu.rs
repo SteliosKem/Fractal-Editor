@@ -104,9 +104,21 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .item(&item(
             app,
+            "find-replace",
+            "Find and Replace…",
+            "Alt+CmdOrCtrl+F",
+        )?)
+        .item(&item(
+            app,
             "find-in-workspace",
             "Find in Workspace…",
             "CmdOrCtrl+Shift+F",
+        )?)
+        .item(&item(
+            app,
+            "replace-in-workspace",
+            "Find and Replace in Workspace…",
+            "Alt+CmdOrCtrl+Shift+F",
         )?)
         .separator()
         .item(&item(app, "goto-line", "Go to Line…", "CmdOrCtrl+L")?);
@@ -313,6 +325,8 @@ const EDITOR_ONLY: &[&str] = &[
     "find-next",
     "find-previous",
     "find-in-workspace",
+    "find-replace",
+    "replace-in-workspace",
     "goto-line",
     "toggle-comment",
     "shift-left",

@@ -26,6 +26,7 @@ import {
 import { autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { baseTheme, xcodeHighlight } from "./theme";
+import { findBar } from "./findbar";
 import { icons } from "../ui/icons";
 import type { Settings } from "../settings";
 
@@ -41,6 +42,7 @@ export function baseExtensions(): Extension[] {
     rectangularSelection(),
     crosshairCursor(),
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, indentWithTab]),
+    findBar(),
     // Completion sources come from the language (e.g. Fractal keywords, snippets, names).
     autocompletion({ icons: false }),
     baseTheme,

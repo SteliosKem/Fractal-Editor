@@ -52,6 +52,7 @@ src/                 frontend (TypeScript, Vite)
   agent/             Claude Code protocol: transcript model, session, Markdown
   ui/agent-panel.ts  the agent panel (chat, tool calls, permission prompts)
   editor/review.ts   inline diff of the agent's edits (accept / reject)
+  editor/findbar.ts  the editor's find / replace bar
   ui/fileicons.ts    per-file-type icons
   ui/welcome.ts      welcome screen and the New Project sheet
 src-tauri/           backend (Rust)
@@ -88,6 +89,8 @@ src-tauri/           backend (Rust)
 | Save As | Cmd/Ctrl+Shift+S  |
 | Find    | Cmd/Ctrl+F        |
 | Find in Workspace | Cmd/Ctrl+Shift+F |
+| Find and Replace | Cmd/Ctrl+Alt+F |
+| Find and Replace in Workspace | Cmd/Ctrl+Alt+Shift+F |
 | Go to Line | Cmd/Ctrl+L     |
 | Toggle Comment | Cmd/Ctrl+/ |
 | Fold / Unfold | Cmd/Ctrl+Alt+Left / Right |

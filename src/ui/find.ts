@@ -39,7 +39,24 @@ export interface MatchLocation {
   colEnd: number;
 }
 
+/** Files (and, optionally, just some of their lines) to replace in. */
+export interface ReplaceTarget {
+  path: string;
+  /** 1-based lines; the whole file when absent. */
+  lines?: number[];
+}
+
+export interface ReplaceRequest {
+  targets: ReplaceTarget[];
+  options: SearchOptions & { query: string };
+  replacement: string;
+  /** For the confirmation: how many results this covers. */
+  results: number;
+  scope: "all" | "file" | "line";
+}
+
 const OPTIONS_KEY = "findOptions";
+const REPLACE_KEY = "findReplaceShown";
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
 /**
@@ -53,12 +70,35 @@ export class FindNavigator {
   private searchId = 0;
   private options: SearchOptions = { case_sensitive: false, whole_word: false, regex: false };
   private locations = new WeakMap<HTMLElement, MatchLocation>();
+  private replaceInput: HTMLInputElement;
+  private replaceRow: HTMLElement;
+  private replaceAllButton: HTMLButtonElement;
+  private replaceShown = localStorage.getItem(REPLACE_KEY) === "true";
+  /** Results of the current search, and what it searched for. */
+  private files: FileMatches[] = [];
+  private searched: (SearchOptions & { query: string }) | null = null;
 
   constructor(
     el: HTMLElement,
     private openMatch: (location: MatchLocation) => void,
+    /** Do a replacement (the app confirms, edits open files, writes the rest). */
+    private replace: (request: ReplaceRequest) => Promise<boolean>,
+    /** Text of open files with unsaved edits, searched instead of the disk. */
+    private unsaved: () => Record<string, string> = () => ({}),
   ) {
     this.input = el.querySelector("#find-input")!;
+    this.replaceInput = el.querySelector("#replace-input")!;
+    this.replaceRow = el.querySelector("#replace-row")!;
+    this.replaceAllButton = el.querySelector("#replace-all")!;
+    const toggle = el.querySelector<HTMLButtonElement>("#replace-toggle")!;
+    toggle.append(icon("chevron"));
+    toggle.addEventListener("click", () => this.setReplaceShown(!this.replaceShown));
+    this.replaceInput.addEventListener("input", () => this.rerender());
+    this.replaceInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void this.replaceAll();
+      if (e.key === "Escape") this.replaceInput.blur();
+    });
+    this.replaceAllButton.addEventListener("click", () => void this.replaceAll());
     this.summary = el.querySelector("#find-summary")!;
     this.results = el.querySelector("#find-results")!;
 
@@ -83,6 +123,7 @@ export class FindNavigator {
       if (e.key === "Escape") this.input.blur();
     });
     this.results.addEventListener("click", (e) => this.onClick(e));
+    this.setReplaceShown(this.replaceShown, false);
 
     void listen<{ id: number; files: FileMatches[] }>("search-results", (e) => {
       if (e.payload.id === this.searchId) e.payload.files.forEach((f) => this.appendFile(f));
@@ -90,6 +131,24 @@ export class FindNavigator {
     void listen<SearchDone>("search-done", (e) => {
       if (e.payload.id === this.searchId) this.finish(e.payload);
     });
+  }
+
+  /** Show or hide the Replace field. */
+  setReplaceShown(shown: boolean, focus = true) {
+    this.replaceShown = shown;
+    localStorage.setItem(REPLACE_KEY, String(shown));
+    this.replaceRow.hidden = !shown;
+    const toggle = this.replaceRow.parentElement!.querySelector<HTMLElement>("#replace-toggle")!;
+    toggle.classList.toggle("open", shown);
+    toggle.title = shown ? "Hide Replace" : "Show Replace (⇧⌥⌘F)";
+    this.rerender();
+    if (shown && focus) this.replaceInput.focus();
+  }
+
+  /** Find and Replace in Workspace: show both fields. */
+  focusReplace(prefill?: string) {
+    this.setReplaceShown(true, false);
+    this.focus(prefill);
   }
 
   /** Focus the field, optionally pre-filled (e.g. with the editor selection). */
@@ -105,6 +164,9 @@ export class FindNavigator {
     void invoke("cancel_search");
     this.results.replaceChildren();
     this.summary.textContent = "";
+    this.files = [];
+    this.searched = null;
+    this.replaceAllButton.disabled = true;
   }
 
   async search() {
@@ -112,9 +174,10 @@ export class FindNavigator {
     this.clear();
     if (!query) return;
     const id = this.searchId;
+    this.searched = { query, ...this.options };
     this.summary.textContent = "Searching…";
     try {
-      await invoke("search_workspace", { id, options: { query, ...this.options } });
+      await invoke("search_workspace", { id, options: { query, ...this.options }, unsaved: this.unsaved() });
     } catch (err) {
       if (id === this.searchId) this.summary.textContent = String(err);
     }
@@ -122,15 +185,65 @@ export class FindNavigator {
 
   private finish({ files, matches, truncated, cancelled }: SearchDone) {
     if (cancelled) return;
+    this.replaceAllButton.disabled = matches === 0;
     this.summary.textContent =
       matches === 0
         ? "No results"
         : `${plural(matches, "result")} in ${plural(files, "file")}` + (truncated ? " (showing the first)" : "");
   }
 
+  /** Redraw results (the replacement or Replace visibility changed). */
+  private rerender() {
+    const open = new Set(
+      [...this.results.querySelectorAll<HTMLElement>(".find-file.collapsed")].map((g) => g.dataset.path),
+    );
+    this.results.replaceChildren();
+    for (const file of this.files) this.renderFile(file, open.has(file.path));
+  }
+
   private appendFile(file: FileMatches) {
+    this.files.push(file);
+    this.renderFile(file, false);
+  }
+
+  /** A button that replaces part of the results. */
+  private replaceButton(title: string, request: () => ReplaceRequest | null) {
+    const button = document.createElement("button");
+    button.className = "find-replace-one";
+    button.textContent = "Replace";
+    button.title = title;
+    button.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const r = request();
+      if (r) void this.run(r);
+    });
+    return button;
+  }
+
+  private request(targets: ReplaceTarget[], results: number, scope: ReplaceRequest["scope"]): ReplaceRequest | null {
+    if (!this.searched) return null;
+    return { targets, options: this.searched, replacement: this.replaceInput.value, results, scope };
+  }
+
+  private async replaceAll() {
+    if (!this.files.length) return;
+    const results = this.files.reduce((n, f) => n + f.matches.reduce((m, x) => m + x.ranges.length, 0), 0);
+    const r = this.request(
+      this.files.map((f) => ({ path: f.path, lines: f.matches.map((m) => m.line) })),
+      results,
+      "all",
+    );
+    if (r) await this.run(r);
+  }
+
+  private async run(request: ReplaceRequest) {
+    if (await this.replace(request)) await this.search(); // show what's left
+  }
+
+  private renderFile(file: FileMatches, collapsed: boolean) {
     const group = document.createElement("div");
-    group.className = "find-file";
+    group.className = "find-file" + (collapsed ? " collapsed" : "");
+    group.dataset.path = file.path;
 
     const header = document.createElement("div");
     header.className = "find-file-header";
@@ -147,6 +260,18 @@ export class FindNavigator {
     count.className = "count";
     count.textContent = String(file.matches.length);
     header.append(chevron, fileIcon(name.textContent ?? ""), name, dir, count);
+    if (collapsed) chevron.classList.remove("open");
+    const preview = this.replaceShown ? this.replaceInput.value : null;
+    // Show the new text in place of a literal match (regex replacements depend on groups).
+    const showNew = preview !== null && !this.searched?.regex;
+    if (this.replaceShown) {
+      const results = file.matches.reduce((n, m) => n + m.ranges.length, 0);
+      header.append(
+        this.replaceButton(`Replace ${results === 1 ? "the result" : `all ${results} results`} in this file`, () =>
+          this.request([{ path: file.path, lines: file.matches.map((m) => m.line) }], results, "file"),
+        ),
+      );
+    }
 
     const list = document.createElement("div");
     list.className = "find-matches";
@@ -159,10 +284,23 @@ export class FindNavigator {
         row.append(match.preview.slice(at, start));
         const mark = document.createElement("mark");
         mark.textContent = match.preview.slice(start, end);
+        if (preview !== null) mark.className = "replacing";
         row.append(mark);
+        if (showNew && preview) {
+          const ins = document.createElement("ins");
+          ins.textContent = preview;
+          row.append(ins);
+        }
         at = end;
       }
       row.append(match.preview.slice(at));
+      if (this.replaceShown) {
+        row.append(
+          this.replaceButton("Replace in this line", () =>
+            this.request([{ path: file.path, lines: [match.line] }], match.ranges.length, "line"),
+          ),
+        );
+      }
       this.locations.set(row, { path: file.path, line: match.line, col: match.col, colEnd: match.col_end });
       list.append(row);
     }

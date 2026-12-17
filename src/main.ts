@@ -60,13 +60,14 @@ import { defaultSettings, updateSettings, watchSettings, type Settings } from ".
 import { applyAppearance } from "./theme";
 import { FileTree } from "./ui/tree";
 import { isWithin } from "./paths";
-import { FindNavigator, type MatchLocation } from "./ui/find";
+import { FindNavigator, type MatchLocation, type ReplaceRequest, type ReplaceTarget } from "./ui/find";
 import { QuickOpen, type QuickOpenItem } from "./ui/quickopen";
 import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
 import { fileIcon } from "./ui/fileicons";
 import { AgentPanel, type EditorContext } from "./ui/agent-panel";
 import { NewProjectSheet, WelcomeScreen } from "./ui/welcome";
+import { openFindReplace } from "./editor/findbar";
 import {
   acceptAll,
   endReview,
@@ -83,6 +84,14 @@ document.documentElement.classList.toggle("mac", isMac);
 
 const $ = (id: string) => document.getElementById(id)!;
 const appWindow = getCurrentWindow();
+
+/** Full screen hides the traffic lights; the title-row buttons move left (CSS). */
+async function syncFullscreen() {
+  const full = await appWindow.isFullscreen().catch(() => false);
+  document.documentElement.classList.toggle("fullscreen", full);
+}
+void syncFullscreen();
+void appWindow.onResized(() => void syncFullscreen());
 const ui = {
   app: $("app"),
   main: $("main"),
@@ -166,7 +175,12 @@ const tree = new FileTree($("navigator"), {
   contextMenu: (entry) => void guard(() => showTreeMenu(entry)),
   error: (text) => void message(text, { title: "Fractal Editor", kind: "error" }),
 });
-const find = new FindNavigator($("find-navigator"), (location) => void guard(() => openMatch(location)));
+const find = new FindNavigator(
+  $("find-navigator"),
+  (location) => void guard(() => openMatch(location)),
+  (request) => replaceInWorkspace(request),
+  () => Object.fromEntries(editor.buffers.filter((b) => b.path && b.hasEdits).map((b) => [b.path!, b.state.doc.toString()])),
+);
 const quickOpen = new QuickOpen(
   $("quick-open"),
   (path) => void guard(() => openPath(path)),
@@ -620,6 +634,60 @@ async function showTreeMenu(entry: DirEntry | null) {
 }
 
 /** Open a Find in Workspace result and select the match. */
+/**
+ * Replace for the Find navigator. Files open in a tab are changed in the
+ * editor (undoable; they show as Edited until saved); the rest are
+ * rewritten on disk. Replace All asks first. Returns true if anything ran.
+ */
+async function replaceInWorkspace(request: ReplaceRequest): Promise<boolean> {
+  const { targets, options, replacement } = request;
+  const files = targets.length;
+  if (request.scope === "all") {
+    const closed = targets.filter((t) => !editor.find(t.path)).length;
+    const what = `${request.results} ${request.results === 1 ? "result" : "results"} in ${files} ${files === 1 ? "file" : "files"}`;
+    const choice = await message(
+      `Replace ${what} with “${replacement}”?` +
+        (closed ? `\n\n${closed} of these ${closed === 1 ? "file isn't" : "files aren't"} open and will be saved directly; this can't be undone with ⌘Z.` : ""),
+      { title: "Replace All", kind: "warning", buttons: { ok: "Replace", cancel: "Cancel" } },
+    );
+    if (choice !== "Replace" && choice !== "Ok") return false;
+  }
+  const searchOptions = { query: options.query, case_sensitive: options.case_sensitive, whole_word: options.whole_word, regex: options.regex };
+  const replaceOptions = { ...searchOptions, replacement };
+  const onDisk: ReplaceTarget[] = [];
+  let count = 0;
+  for (const target of targets) {
+    const buffer = editor.find(target.path);
+    if (!buffer) {
+      onDisk.push(target);
+      continue;
+    }
+    const result = await invoke<{ text: string; count: number }>("replace_in_text", {
+      text: buffer.state.doc.toString(),
+      options: replaceOptions,
+      lines: target.lines ?? null,
+    });
+    if (result.count) buffer.setText(result.text);
+    count += result.count;
+  }
+  if (onDisk.length) {
+    const done = await invoke<{ path: string; count: number; error: string | null }[]>("replace_in_files", {
+      files: onDisk.map((t) => ({ path: t.path, lines: t.lines ?? null })),
+      options: replaceOptions,
+    });
+    count += done.reduce((n, d) => n + d.count, 0);
+    const failed = done.filter((d) => d.error);
+    if (failed.length) {
+      await message(failed.map((d) => `${baseName(d.path)}: ${d.error}`).join("\n"), {
+        title: "Some files couldn't be changed",
+        kind: "error",
+      });
+    }
+  }
+  refresh();
+  return count > 0 || onDisk.length > 0;
+}
+
 async function openMatch({ path, line, col, colEnd }: MatchLocation) {
   await openPath(path);
   const buffer = editor.find(path);
@@ -756,6 +824,11 @@ const menuActions: Record<string, () => unknown> = {
   undo: () => editor.run(undo),
   redo: () => editor.run(redo),
   find: () => editor.run(openSearchPanel),
+  "find-replace": () => editor.run(openFindReplace),
+  "replace-in-workspace": () => {
+    focusPane("find");
+    find.focusReplace();
+  },
   "find-next": () => editor.run(findNext),
   "find-previous": () => editor.run(findPrevious),
   "goto-line": () => editor.run(gotoLine),
@@ -797,7 +870,7 @@ const menuActions: Record<string, () => unknown> = {
 const EDITOR_COMMANDS = new Set([
   "undo", "redo", "find", "find-next", "find-previous", "goto-line", "toggle-comment", "shift-left",
   "shift-right", "move-line-up", "move-line-down", "fold", "unfold", "fold-all", "unfold-all",
-  "jump-to-definition", "next-issue", "previous-issue",
+  "jump-to-definition", "next-issue", "previous-issue", "find-replace",
 ]);
 
 void listen<string>("menu", (e) => {

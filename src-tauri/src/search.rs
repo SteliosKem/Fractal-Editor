@@ -226,7 +226,13 @@ fn search_file(path: &Path, regex: &Regex) -> Vec<LineMatch> {
     }
 }
 
-fn run_search<R: Runtime>(app: AppHandle<R>, id: u64, root: PathBuf, regex: Regex) {
+fn run_search<R: Runtime>(
+    app: AppHandle<R>,
+    id: u64,
+    root: PathBuf,
+    regex: Regex,
+    unsaved: std::collections::HashMap<PathBuf, String>,
+) {
     let live = || CURRENT_SEARCH.load(Ordering::Relaxed) == id;
     let mut pending: Vec<FileMatches> = Vec::new();
     let mut last_flush = Instant::now();
@@ -246,7 +252,11 @@ fn run_search<R: Runtime>(app: AppHandle<R>, id: u64, root: PathBuf, regex: Rege
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
-        let mut found = search_file(entry.path(), &regex);
+        // Files with unsaved edits are searched as the editor has them.
+        let mut found = match unsaved.get(entry.path()) {
+            Some(text) => search_text(text, &regex),
+            None => search_file(entry.path(), &regex),
+        };
         if found.is_empty() {
             continue;
         }
@@ -298,12 +308,14 @@ pub fn search_workspace<R: Runtime>(
     app: AppHandle<R>,
     id: u64,
     options: SearchOptions,
+    unsaved: Option<std::collections::HashMap<PathBuf, String>>,
     workspace: State<'_, Workspace>,
 ) -> Result<(), String> {
     let root = workspace.root().ok_or("Open a folder to search it.")?;
     let regex = build_regex(&options)?;
     CURRENT_SEARCH.store(id, Ordering::Relaxed);
-    std::thread::spawn(move || run_search(app, id, root, regex));
+    let unsaved = unsaved.unwrap_or_default();
+    std::thread::spawn(move || run_search(app, id, root, regex, unsaved));
     Ok(())
 }
 
@@ -312,8 +324,225 @@ pub fn cancel_search() {
     CURRENT_SEARCH.store(0, Ordering::Relaxed);
 }
 
+// ---------- Replace ----------
+
+/// Replace matches in `text`, line by line (so results line up with what the
+/// search showed). Only lines in `lines` (1-based) when given. Empty matches
+/// are skipped, as in search. With `expand`, `$1` / `${name}` in the
+/// replacement refer to regex groups. Returns the new text and the count.
+pub fn replace_text(
+    text: &str,
+    regex: &Regex,
+    replacement: &str,
+    expand: bool,
+    lines: Option<&[usize]>,
+) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0;
+    for (i, chunk) in text.split_inclusive('\n').enumerate() {
+        let body_end = chunk.len() - chunk.strip_suffix('\n').map_or(0, |_| 1);
+        let body_end = if chunk[..body_end].ends_with('\r') {
+            body_end - 1
+        } else {
+            body_end
+        };
+        let (body, ending) = chunk.split_at(body_end);
+        if lines.is_some_and(|l| !l.contains(&(i + 1))) {
+            out.push_str(chunk);
+            continue;
+        }
+        let mut last = 0;
+        for caps in regex.captures_iter(body) {
+            let m = caps.get(0).unwrap();
+            if m.is_empty() {
+                continue;
+            }
+            out.push_str(&body[last..m.start()]);
+            if expand {
+                caps.expand(replacement, &mut out);
+            } else {
+                out.push_str(replacement);
+            }
+            last = m.end();
+            count += 1;
+        }
+        out.push_str(&body[last..]);
+        out.push_str(ending);
+    }
+    (out, count)
+}
+
+#[derive(Deserialize, Clone)]
+pub struct ReplaceOptions {
+    #[serde(flatten)]
+    search: SearchOptions,
+    replacement: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Replaced {
+    text: String,
+    count: usize,
+}
+
+/// Replace in a text the editor holds (an open file): same rules as search.
+#[tauri::command]
+pub fn replace_in_text(
+    text: String,
+    options: ReplaceOptions,
+    lines: Option<Vec<usize>>,
+) -> Result<Replaced, String> {
+    let regex = build_regex(&options.search)?;
+    let (text, count) = replace_text(
+        &text,
+        &regex,
+        &options.replacement,
+        options.search.regex,
+        lines.as_deref(),
+    );
+    Ok(Replaced { text, count })
+}
+
+#[derive(Deserialize)]
+pub struct FileToReplace {
+    path: PathBuf,
+    /// Only these lines (1-based); all when absent.
+    lines: Option<Vec<usize>>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct FileReplaced {
+    path: PathBuf,
+    count: usize,
+    error: Option<String>,
+}
+
+fn replace_file(
+    file: &FileToReplace,
+    regex: &Regex,
+    options: &ReplaceOptions,
+) -> Result<(usize, Vec<u8>), String> {
+    let bytes = std::fs::read(&file.path).map_err(|e| e.to_string())?;
+    let (text, encoding) = text::decode(&bytes).map_err(|_| "not a text file".to_string())?;
+    let (new, count) = replace_text(
+        &text,
+        regex,
+        &options.replacement,
+        options.search.regex,
+        file.lines.as_deref(),
+    );
+    if count == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let bytes = text::encode(&new, encoding)?;
+    let mut tmp = file.path.clone().into_os_string();
+    tmp.push(".fractal-tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &file.path).map_err(|e| e.to_string())?;
+    Ok((count, bytes))
+}
+
+/// Replace in files on disk (ones not open in the editor), keeping each
+/// file's encoding and line endings.
+#[tauri::command]
+pub fn replace_in_files(
+    files: Vec<FileToReplace>,
+    options: ReplaceOptions,
+    watcher: State<'_, crate::watch::FileWatcher>,
+) -> Result<Vec<FileReplaced>, String> {
+    let regex = build_regex(&options.search)?;
+    Ok(files
+        .iter()
+        .map(|file| match replace_file(file, &regex, &options) {
+            Ok((count, bytes)) => {
+                if count > 0 {
+                    watcher.record(&file.path, &bytes);
+                }
+                FileReplaced {
+                    path: file.path.clone(),
+                    count,
+                    error: None,
+                }
+            }
+            Err(e) => FileReplaced {
+                path: file.path.clone(),
+                count: 0,
+                error: Some(e),
+            },
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replaces_literally_keeping_line_endings() {
+        let re = build_regex(&opts("a.b", false, false, false)).unwrap();
+        let (out, n) = replace_text("a.b axb\r\nA.B\nend", &re, "$1", false, None);
+        assert_eq!(out, "$1 axb\r\n$1\nend");
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn expands_groups_in_regex_mode_and_respects_lines() {
+        let re = build_regex(&opts(r"(\w+)=(\d+)", true, false, true)).unwrap();
+        let text = "x=1 y=2\nz=3\n";
+        assert_eq!(
+            replace_text(text, &re, "$2=$1", true, None),
+            ("1=x 2=y\n3=z\n".to_string(), 3)
+        );
+        assert_eq!(
+            replace_text(text, &re, "$2=$1", true, Some(&[2])),
+            ("x=1 y=2\n3=z\n".to_string(), 1)
+        );
+    }
+
+    #[test]
+    fn whole_words_and_empty_matches() {
+        let re = build_regex(&opts("let", true, true, false)).unwrap();
+        assert_eq!(
+            replace_text("let letter = let;", &re, "var", false, None).0,
+            "var letter = var;"
+        );
+        let empty = build_regex(&opts("x*", true, false, true)).unwrap();
+        assert_eq!(
+            replace_text("ab", &empty, "!", true, None),
+            ("ab".to_string(), 0)
+        );
+    }
+
+    #[test]
+    fn replaces_in_files_keeping_encoding() {
+        let dir = std::env::temp_dir().join(format!("fe-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let utf16 = dir.join("a.txt");
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "foo\r\nfoo".encode_utf16() {
+            bytes.extend(unit.to_le_bytes());
+        }
+        std::fs::write(&utf16, &bytes).unwrap();
+        let options = ReplaceOptions {
+            search: opts("foo", true, false, false),
+            replacement: "bär".into(),
+        };
+        let regex = build_regex(&options.search).unwrap();
+        let (count, _) = replace_file(
+            &FileToReplace {
+                path: utf16.clone(),
+                lines: None,
+            },
+            &regex,
+            &options,
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        let (text, encoding) = text::decode(&std::fs::read(&utf16).unwrap()).unwrap();
+        assert_eq!(text, "bär\r\nbär");
+        assert!(matches!(encoding, text::Encoding::Utf16Le));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     fn opts(query: &str, case_sensitive: bool, whole_word: bool, regex: bool) -> SearchOptions {

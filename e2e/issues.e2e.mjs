@@ -279,6 +279,80 @@ try {
     assert.equal(await page.locator("#agent-history-list .row").count(), 0);
   });
 
+  await check("the editor's find bar: count, next, options, replace", async () => {
+    await page.click(".cm-content");
+    await page.evaluate(() => window.__test.emit("menu", "find"));
+    await page.waitForSelector(".find-bar .fb-input");
+    await page.fill(".find-bar .fb-input", "i32");
+    await page.waitForFunction(() => /^2 matches$|of 2$/.test(document.querySelector(".fb-count").textContent));
+    await page.press(".find-bar .fb-input", "Enter");
+    await page.waitForFunction(() => /^\d of 2$/.test(document.querySelector(".fb-count").textContent));
+    await page.click('.fb-option[title="Match Case"]');
+    await page.fill(".find-bar .fb-input", "I32");
+    await page.waitForFunction(() => document.querySelector(".fb-count").textContent === "No results");
+    await page.click('.fb-option[title="Match Case"]');
+    await page.fill(".find-bar .fb-input", "i32");
+    await shot("findbar");
+
+    await page.evaluate(() => window.__test.emit("menu", "find-replace"));
+    await page.waitForSelector(".fb-replace:not([hidden])");
+    await page.fill(".fb-replace .fb-input", "u64");
+    await page.click('.fb-button[title^="Replace every"]');
+    await page.waitForFunction(() => document.querySelector(".fb-count").textContent === "No results");
+    assert.equal((await page.locator(".cm-content").textContent()).match(/u64/g).length, 2);
+    await shot("findbar-replace");
+    await page.click(".fb-toggle"); // hide Replace again for later runs
+    await page.press(".find-bar .fb-input", "Escape");
+    await page.waitForSelector(".find-bar", { state: "detached" });
+    await page.keyboard.press("Meta+z"); // put i32 back
+  });
+
+  await check("the navigator buttons sit beside the window buttons, and move left in full screen", async () => {
+    const left = () =>
+      page.evaluate(() => ({
+        toggle: Math.round(document.querySelector("#toggle-sidebar").getBoundingClientRect().left),
+        project: Math.round(document.querySelector('.nav-tab[data-pane="project"]').getBoundingClientRect().left),
+        top: Math.round(document.querySelector('.nav-tab[data-pane="project"]').getBoundingClientRect().top),
+        mac: document.documentElement.classList.contains("mac"),
+      }));
+    const windowed = await left();
+    assert.ok(windowed.top < 52, "in the title row");
+    assert.ok(windowed.project > windowed.toggle, "after the toggle");
+    await page.evaluate(() => document.documentElement.classList.add("fullscreen"));
+    await page.waitForTimeout(400); // the slide
+    const full = await left();
+    if (windowed.mac) assert.equal(windowed.toggle - full.toggle, 80, "the traffic lights' space is gone");
+    assert.equal(full.toggle, 10);
+    assert.equal(full.project - full.toggle, windowed.project - windowed.toggle, "the group moves together");
+    await shot("fullscreen");
+    await page.evaluate(() => document.documentElement.classList.remove("fullscreen"));
+  });
+
+  await check("Find and Replace in Workspace: preview, Replace All in open and closed files", async () => {
+    await page.evaluate(() => window.__test.emit("menu", "replace-in-workspace"));
+    await page.waitForSelector("#replace-row:not([hidden])");
+    await page.fill("#find-input", "undefinedName");
+    await page.press("#find-input", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".find-file").length === 2);
+    await page.fill("#replace-input", "answer");
+    assert.equal(await page.locator(".find-match ins").first().textContent(), "answer");
+    assert.equal(await page.locator(".find-match mark.replacing").count(), 3);
+    await shot("replace");
+
+    await page.click("#replace-all");
+    await page.waitForFunction(() => document.querySelectorAll(".find-file").length === 0, null, { timeout: 5000 });
+    const dialog = (await page.evaluate(() => window.__test.dialogs)).at(-1);
+    assert.match(dialog, /Replace 3 results in 2 files with “answer”\?/);
+    assert.match(dialog, /1 of these file isn't open/);
+    // The open file was edited in the editor (undoable, unsaved)…
+    assert.match(await page.locator(".cm-content").textContent(), /return answer;/);
+    assert.equal(await page.locator(".tab.active.dirty").count(), 1);
+    // …the closed one was written on disk.
+    assert.ok((await page.evaluate(() => window.__test.commands)).includes("replace /p/other.frc 2"));
+    await page.waitForFunction(() => document.querySelector("#find-summary").textContent === "No results");
+    await page.keyboard.press("Meta+z"); // undo in the editor puts it back
+  });
+
   await check("a launch with nothing to open shows the welcome screen; New Project creates and opens one", async () => {
     const fresh = await browser.newPage({ viewport: { width: 1200, height: 800 } });
     fresh.on("pageerror", (e) => pageErrors.push(e.message));

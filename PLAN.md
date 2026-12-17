@@ -246,6 +246,21 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - Later: indentation/folding rules for assembly; an x86 instruction
   reference on hover.
 
+## Find and Replace; title-row navigator buttons ✅
+- Find navigator: a Replace field (⇧⌥⌘F, or the ▸ beside the search
+  field) with a live preview (old text struck through, new text after it),
+  Replace All (asks first), and Replace per file / per line on hover.
+  Regex mode expands `$1` / `${name}`. Open files change in the editor
+  (undoable, unsaved); other files are rewritten keeping their encoding and
+  line endings. Searches read open files' unsaved text.
+- Find and Replace in the current file: ⌥⌘F. The editor's find bar (⌘F)
+  is custom (src/editor/findbar.ts): search field with "3 of 12" count,
+  ‹ ›, Aa / ab / .* toggles, Done, and a Replace row (Replace / All);
+  ⏎ next, ⇧⏎ previous, ⌘⏎ replace all, Esc closes.
+- The Project / Find buttons sit in the title row next to the navigator
+  toggle; in full screen (no traffic lights) the group moves to the left
+  edge.
+
 ## Step 9 — Ship
 - Windows/Linux window chrome: Mica on Windows, custom window controls if
   decorations are turned off.

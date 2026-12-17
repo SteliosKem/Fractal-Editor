@@ -2,9 +2,13 @@
 
 /* Traffic lights span x = 20…80pt (macOS 26) with trafficLightPosition x: 20. */
 html.mac { --lights-width: 80px; }
+/* In full screen macOS hides the window buttons: the title row starts at the edge. */
+html.mac.fullscreen { --lights-width: 0px; }
 
 /* ---------- Layout ---------- */
 * { box-sizing: border-box; }
+/* Icons fill their box exactly; as inline SVG they'd sit on a text baseline, off-centre. */
+.icon > svg { display: block; }
 
 html, body {
   margin: 0;
@@ -39,19 +43,22 @@ html.mac, html.mac body { background: transparent; }
 #app.sidebar-hidden #sidebar { margin-left: calc(-1 * var(--sidebar-width)); }
 #app.resizing #sidebar { transition: none; }
 
+/* The title-bar row: [traffic lights] [toggle navigator] [project | find]. */
 .sidebar-top {
   flex: none;
+  display: flex;
+  align-items: center;
   height: var(--toolbar-height);
+  /* lights + the toggle button (fixed, 38px incl. its margin) + a gap */
+  padding-left: calc(var(--lights-width) + 10px + 38px + 2px);
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--separator);
+  transition: padding-left 0.22s ease;
 }
 
 #navigator-bar {
-  flex: none;
   display: flex;
-  justify-content: center;
-  gap: 4px;
-  padding: 0 10px 6px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--separator);
+  gap: 2px;
 }
 .nav-tab {
   display: grid;
@@ -84,8 +91,38 @@ html.mac, html.mac body { background: transparent; }
   display: flex;
   flex-direction: column;
 }
-.find-field { padding: 0 10px; }
-#find-input {
+.find-field { padding: 0 10px; display: flex; align-items: center; gap: 4px; }
+#replace-row { margin-top: 5px; padding-left: 32px; }
+#replace-row[hidden] { display: none; }
+.find-mode {
+  flex: none;
+  width: 18px;
+  height: 22px;
+  padding: 3px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--label-2);
+  display: grid;
+  place-items: center;
+}
+.find-mode:hover { background: var(--fill); color: var(--label); }
+.find-mode .icon { width: 10px; height: 10px; transition: transform 0.15s; }
+.find-mode.open .icon { transform: rotate(90deg); }
+.replace-all {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 11px;
+  background: var(--fill-strong);
+  color: var(--label);
+  white-space: nowrap;
+}
+.replace-all:disabled { opacity: 0.4; }
+#find-input, #replace-input {
   width: 100%;
   height: 24px;
   padding: 0 8px;
@@ -98,7 +135,9 @@ html.mac, html.mac body { background: transparent; }
   user-select: text;
   -webkit-user-select: text;
 }
-#find-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+#replace-input { flex: 1; min-width: 0; width: auto; }
+#find-input { flex: 1; min-width: 0; width: auto; }
+#find-input:focus, #replace-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
 
 .find-options {
   display: flex;
@@ -333,6 +372,7 @@ html.mac, html.mac body { background: transparent; }
   top: calc((var(--toolbar-height) - 26px) / 2);
   left: calc(var(--lights-width) + 10px);
   z-index: 10;
+  transition: left 0.22s ease;
 }
 
 /* ---------- Main column ---------- */
@@ -359,6 +399,8 @@ html.mac, html.mac body { background: transparent; }
 }
 
 #app.sidebar-hidden #toolbar { padding-left: calc(var(--lights-width) + 56px); }
+/* The traffic lights and toggle move with full screen; keep the toolbar in step. */
+#toolbar, .sidebar-top { transition: padding-left 0.22s ease; }
 
 /* Only the toolbar itself is a drag target; let clicks on text fall through to it. */
 #toolbar * { pointer-events: none; }
@@ -1295,3 +1337,104 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 #editor .cm-gutters, #editor .cm-chunkButtons { cursor: default; }
 #editor .cm-jump-link { cursor: pointer; }
 textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agent-tool pre.block { cursor: text; }
+
+/* Replace previews and per-file / per-line buttons in the Find results */
+.find-match mark.replacing { text-decoration: line-through; text-decoration-color: var(--syn-invalid); background: color-mix(in srgb, var(--syn-invalid) 18%, transparent); }
+.find-match ins { text-decoration: none; background: color-mix(in srgb, var(--run-green) 22%, transparent); border-radius: 2px; }
+.find-match, .find-file-header { position: relative; }
+.find-replace-one {
+  display: none;
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 7px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  font: 11px var(--font-ui);
+  background: var(--accent);
+  color: #fff;
+}
+.find-match:hover .find-replace-one, .find-file-header:hover .find-replace-one { display: block; }
+
+/* ---------- Find bar in the editor (⌘F) ---------- */
+#editor .find-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 5px 10px 5px 6px;
+  font: 12px var(--font-ui);
+  color: var(--label);
+}
+#editor .fb-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+#editor .fb-row[hidden] { display: none; }
+#editor .fb-replace { padding-left: 26px; }
+#editor .find-bar button {
+  flex: none;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  color: var(--label-2);
+  font: inherit;
+  cursor: default;
+}
+#editor .find-bar button:hover { background: var(--fill-strong); color: var(--label); }
+#editor .fb-toggle, #editor .fb-nav { width: 22px; padding: 0; display: grid; place-items: center; }
+#editor .fb-toggle .icon, #editor .fb-nav .icon, #editor .fb-search-icon { display: block; }
+#editor .fb-toggle .icon { width: 10px; height: 10px; transition: transform 0.15s; }
+#editor .fb-toggle.open .icon { transform: rotate(90deg); }
+#editor .fb-nav .icon { width: 11px; height: 11px; }
+#editor .fb-prev .icon { transform: rotate(180deg); }
+
+#editor .fb-field {
+  flex: 1;
+  min-width: 80px;
+  max-width: 460px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--fill);
+  border: 1px solid var(--separator);
+  cursor: text;
+}
+#editor .fb-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+#editor .fb-search-icon { flex: none; width: 12px; height: 12px; color: var(--label-2); }
+#editor .fb-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--label);
+}
+#editor .fb-input.invalid { color: var(--syn-invalid); }
+#editor .fb-count { flex: none; font-size: 11px; color: var(--label-2); font-variant-numeric: tabular-nums; }
+#editor .fb-count.none { color: var(--syn-invalid); }
+
+#editor .fb-options { display: flex; gap: 2px; margin: 0 4px; }
+#editor .find-bar .fb-option {
+  min-width: 26px;
+  padding: 0 5px;
+  font: 11px var(--font-mono);
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+#editor .find-bar .fb-option.on { color: var(--accent); border-color: var(--accent); }
+#editor .find-bar .fb-done,
+#editor .find-bar .fb-button {
+  padding: 0 10px;
+  background: var(--fill-strong);
+  color: var(--label);
+}
+#editor .find-bar .fb-done { margin-left: auto; }
+#editor .find-bar .fb-done:hover, #editor .find-bar .fb-button:hover { background: var(--label-3); }

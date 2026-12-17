@@ -120,8 +120,18 @@ export class Buffer {
    * reload is undoable.
    */
   reloadFromDisk(file: LoadedFile) {
+    this.setText(file.text);
+    this.encoding = file.encoding;
+    this.lineEnding = this.savedLineEnding = file.line_ending;
+    this.saved = this.state.doc;
+    this.missingOnDisk = false;
+    this.note = "Reloaded";
+    this.host.changed();
+  }
+
+  /** Change the text to `next` as one undoable edit of only the part that differs. */
+  setText(next: string) {
     const current = this.state.doc.toString();
-    const next = file.text;
     let start = 0;
     const max = Math.min(current.length, next.length);
     while (start < max && current.charCodeAt(start) === next.charCodeAt(start)) start++;
@@ -138,12 +148,6 @@ export class Buffer {
     if (start !== endCurrent || start !== endNext) {
       this.dispatch({ changes: { from: start, to: endCurrent, insert: next.slice(start, endNext) } });
     }
-    this.encoding = file.encoding;
-    this.lineEnding = this.savedLineEnding = file.line_ending;
-    this.saved = this.state.doc;
-    this.missingOnDisk = false;
-    this.note = "Reloaded";
-    this.host.changed();
   }
 
   /**

@@ -9,6 +9,7 @@ export const SOURCE = "<define>\nfn main(): i32 {\n    let x: i32 = 5;\n    retu
 
 interface TestHooks {
   agentStarts: unknown[];
+  dialogs: string[];
   agentSent: Record<string, any>[];
   /** Everything written to the terminal (keystrokes). */
   terminalWrites: string[];
@@ -24,6 +25,7 @@ interface TestHooks {
 const hooks: TestHooks = {
   terminalWrites: [],
   agentStarts: [],
+  dialogs: [],
   agentSent: [],
   emit,
   buildFails: false,
@@ -78,6 +80,29 @@ const SAMPLE_TREE = [
 /** Saved agent conversations; kept in sessionStorage so a reload (a "restart") finds them. */
 const conversations: Record<string, { id: string; workspace: string | null; title: string; updatedAt: number; data: string }> =
   JSON.parse(sessionStorage.getItem("e2eConversations") ?? "{}");
+
+const OTHER = "<define>\n// uses undefinedName too\nfn f(): i32 { return undefinedName; }\n<!define>\n";
+
+/** Literal, line-by-line search (what the real search does for plain text). */
+function searchLines(text: string, query: string, caseSensitive: boolean) {
+  const norm = (s: string) => (caseSensitive ? s : s.toLowerCase());
+  return text.split("\n").flatMap((line, i) => {
+    const ranges: [number, number][] = [];
+    for (let at = norm(line).indexOf(norm(query)); at >= 0; at = norm(line).indexOf(norm(query), at + query.length))
+      ranges.push([at, at + query.length]);
+    return ranges.length ? [{ line: i + 1, col: ranges[0][0], col_end: ranges[0][1], preview: line, ranges }] : [];
+  });
+}
+
+function replaceLines(text: string, query: string, replacement: string, caseSensitive: boolean, lines: number[] | null) {
+  let count = 0;
+  const flags = caseSensitive ? "g" : "gi";
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
+  const out = text.split("\n").map((line, i) =>
+    lines && !lines.includes(i + 1) ? line : line.replace(pattern, () => (count++, replacement)),
+  );
+  return { text: out.join("\n"), count };
+}
 
 /** File contents written by the app or the fake agent (others read as SOURCE). */
 const files: Record<string, string> = { ...((window as { __e2eFiles?: Record<string, string> }).__e2eFiles ?? {}) };
@@ -243,6 +268,41 @@ mockIPC(
         }
         return null;
       }
+      // Find in Workspace over two files: main.frc (or its unsaved text) and other.frc.
+      case "search_workspace": {
+        const o = a.options as { query: string; case_sensitive: boolean };
+        const unsaved = (a.unsaved ?? {}) as Record<string, string>;
+        const disk: Record<string, string> = {
+          "/p/main.frc": files["/p/main.frc"] ?? SOURCE,
+          "/p/other.frc": files["/p/other.frc"] ?? OTHER,
+        };
+        const found = Object.entries(disk)
+          .map(([path, text]) => ({ path, relative: path.slice(3), matches: searchLines(unsaved[path] ?? text, o.query, o.case_sensitive) }))
+          .filter((f) => f.matches.length);
+        const id = Number(a.id);
+        setTimeout(() => {
+          void emit("search-results", { id, files: found });
+          void emit("search-done", { id, files: found.length, matches: found.reduce((n, f) => n + f.matches.length, 0), truncated: false, cancelled: false });
+        }, 10);
+        return null;
+      }
+      case "replace_in_text": {
+        const o = a.options as { query: string; replacement: string; case_sensitive: boolean };
+        return replaceLines(String(a.text), o.query, o.replacement, o.case_sensitive, a.lines as number[] | null);
+      }
+      case "replace_in_files": {
+        const o = a.options as { query: string; replacement: string; case_sensitive: boolean };
+        return (a.files as { path: string; lines: number[] | null }[]).map(({ path, lines }) => {
+          const before = files[path] ?? (path === "/p/other.frc" ? OTHER : SOURCE);
+          const { text, count } = replaceLines(before, o.query, o.replacement, o.case_sensitive, lines);
+          files[path] = text;
+          hooks.commands.push(`replace ${path} ${count}`);
+          return { path, count, error: null };
+        });
+      }
+      case "plugin:dialog|message":
+        hooks.dialogs.push(String(a.message));
+        return a.title === "Replace All" ? "Replace" : null;
       default:
         return null;
     }

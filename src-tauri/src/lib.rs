@@ -63,6 +63,8 @@ pub fn run() {
             search::quick_open,
             search::search_workspace,
             search::cancel_search,
+            search::replace_in_text,
+            search::replace_in_files,
             settings::get_settings,
             settings::update_settings,
             settings::open_settings_window,
