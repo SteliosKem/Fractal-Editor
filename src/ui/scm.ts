@@ -596,7 +596,8 @@ export class SourceControlView {
     }
   }
 
-  private flash(text: string) {
+  /** A short note at the top of the changes (e.g. "Committed …", "Merged …"). */
+  flash(text: string) {
     const note = document.createElement("div");
     note.className = "git-flash";
     note.textContent = text;

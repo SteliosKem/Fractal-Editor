@@ -260,6 +260,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&MenuItemBuilder::with_id("rename-branch", "Rename Branch…").build(app)?)
         .item(&MenuItemBuilder::with_id("new-tag", "New Tag…").build(app)?)
         .separator()
+        .item(&MenuItemBuilder::with_id("git-merge", "Merge into Current Branch…").build(app)?)
+        .item(&MenuItemBuilder::with_id("git-rebase", "Rebase Current Branch…").build(app)?)
+        .separator()
         .item(&MenuItemBuilder::with_id("git-history", "Show History").build(app)?)
         .item(&MenuItemBuilder::with_id("git-file-history", "Show File History").build(app)?)
         .item(&item(

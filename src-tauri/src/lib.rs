@@ -110,6 +110,8 @@ pub fn run() {
             git::git_push_tag,
             git::git_checkout_detached,
             git::git_previous_branch,
+            git::git_merge,
+            git::git_rebase,
             git::git_stashes,
             git::git_stash_push,
             git::git_stash_action,

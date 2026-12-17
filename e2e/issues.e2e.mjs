@@ -667,6 +667,30 @@ try {
       if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-blame.png` });
       await fresh.evaluate(() => window.__test.emit("menu", "toggle-blame"));
       await fresh.waitForSelector(".cm-blame-gutter", { state: "detached" });
+
+      // Start a merge: the picker asks which branch (not the current one).
+      await fresh.evaluate(() => window.__test.emit("menu", "git-merge"));
+      await fresh.waitForSelector("#branch-picker:not([hidden]) .bp-item");
+      assert.equal(await fresh.getAttribute("#branch-input", "placeholder"), "Merge which branch into main?");
+      const names = await fresh.locator(".bp-item .qo-name").allTextContents();
+      assert.ok(!names.some((n) => n.startsWith("main")), "the current branch isn't offered");
+      await fresh.fill("#branch-input", "feature/login");
+      await fresh.press("#branch-input", "Enter");
+      await fresh.waitForSelector(".git-flash");
+      assert.match(await fresh.locator(".git-flash").textContent(), /Fast-forwarded main to feature\/login\./);
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git merge feature/login"));
+
+      // A rebase that stops on conflicts: the banner and conflicts take over.
+      await fresh.evaluate(() => window.__test.emit("menu", "git-rebase"));
+      await fresh.waitForSelector("#branch-picker:not([hidden]) .bp-item");
+      assert.equal(await fresh.getAttribute("#branch-input", "placeholder"), "Rebase main onto which branch?");
+      await fresh.fill("#branch-input", "experiment");
+      await fresh.press("#branch-input", "Enter");
+      await fresh.waitForSelector("#git-operation:not([hidden])");
+      assert.match(await fresh.locator("#git-operation").textContent(), /Rebasing main onto abc1234/);
+      assert.match(await fresh.locator(".git-flash").textContent(), /The rebase stopped on conflicts/);
+      assert.equal(await fresh.locator(".git-conflicts .git-file").count(), 1);
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git rebase origin/experiment"));
     } finally {
       await fresh.close();
     }

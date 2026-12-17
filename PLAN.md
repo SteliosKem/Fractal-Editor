@@ -325,8 +325,16 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   branch), Branch… (start a branch there), Tag… and Copy. While not on a
   branch, Source Control says so, with Back to <previous branch> and
   Create Branch Here.
-- Next: starting a merge / rebase from the app, deleting branches and tags
-  on the remote, cherry-pick / revert a commit from History.
+- Starting a merge / rebase: Source Control › Merge into Current Branch… /
+  Rebase Current Branch… open the branch picker to choose the other branch
+  (or tag); hovering a branch in the picker offers both too. Asks first
+  (rebase explains it rewrites commits), saves unsaved edits, never opens a
+  text editor. A clean result is summarised (fast-forward / merged /
+  rebased / already up to date); stopping on conflicts hands over to the
+  conflict helpers and the Continue / Abort banner. git's refusals (e.g.
+  local changes in the way) are shown and nothing starts.
+- Next: deleting branches and tags on the remote, cherry-pick / revert a
+  commit from History, interactive rebase.
 
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a

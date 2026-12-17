@@ -40,9 +40,16 @@ export interface BranchActions {
   checkoutTag(name: string): Promise<void>;
   deleteTag(name: string): Promise<void>;
   pushTag(name: string): Promise<void>;
+  /** Merge a branch / tag into the current branch. */
+  merge(name: string): Promise<void>;
+  /** Rebase the current branch onto a branch / tag. */
+  rebase(name: string): Promise<void>;
 }
 
-type Manage = "rename" | "remove" | "deleteTag" | "pushTag";
+/** What choosing a row does. */
+export type PickerMode = "switch" | "create" | "merge" | "rebase";
+
+type Manage = "rename" | "remove" | "deleteTag" | "pushTag" | "merge" | "rebase";
 
 type Row =
   | { kind: "create"; name: string }
@@ -85,6 +92,7 @@ export class BranchPicker {
   private rows: Row[] = [];
   private selected = 0;
   private busy = false;
+  private mode: PickerMode = "switch";
 
   constructor(private readonly actions: BranchActions) {
     this.el.querySelector(".qo-icon")!.innerHTML = icons.branch;
@@ -124,8 +132,12 @@ export class BranchPicker {
     return !this.el.hidden;
   }
 
-  /** Open the picker; with `create`, start in "new branch" mode (empty field, create row first). */
-  async show(create = false) {
+  /**
+   * Open the picker. "switch" (default) switches; "create" starts with a new
+   * name; "merge" / "rebase" pick the other branch for that.
+   */
+  async show(mode: PickerMode = this.mode) {
+    this.mode = mode;
     const root = this.actions.root();
     if (!root) return;
     [this.branches, this.tags] = await Promise.all([
@@ -133,7 +145,13 @@ export class BranchPicker {
       invoke<Tag[]>("git_tags", { root }).catch(() => []),
     ]);
     this.input.value = "";
-    this.input.placeholder = create ? "Name of the new branch" : "Switch to a branch, or type a new branch name";
+    const current = this.branches.current ?? "the current commit";
+    this.input.placeholder = {
+      switch: "Switch to a branch, or type a new branch name",
+      create: "Name of the new branch",
+      merge: `Merge which branch into ${current}?`,
+      rebase: `Rebase ${current} onto which branch?`,
+    }[mode];
     this.selected = 0;
     this.el.hidden = false;
     this.render();
@@ -146,6 +164,10 @@ export class BranchPicker {
 
   private render() {
     this.rows = branchRows(this.branches, this.input.value, this.tags);
+    if (this.mode === "merge" || this.mode === "rebase") {
+      // Pick something to integrate: no "create", and not the branch you're on.
+      this.rows = this.rows.filter((r) => r.kind !== "create" && !(r.kind === "local" && r.branch.name === this.branches.current));
+    }
     this.selected = Math.min(this.selected, Math.max(0, this.rows.length - 1));
     this.results.replaceChildren();
     let section = "";
@@ -195,11 +217,12 @@ export class BranchPicker {
       }
       text.append(name, detail);
       item.append(text);
-      if (row.kind === "local" || row.kind === "tag") {
+      if (row.kind !== "create" && (this.mode === "switch" || this.mode === "create")) {
         const buttons = document.createElement("span");
         buttons.className = "bp-buttons";
         const target = row.kind === "tag" ? row.tag.name : row.branch.name;
-        const button = (iconName: "pencil" | "trash" | "arrowUp", title: string, action: Manage) => {
+        const current = this.branches.current;
+        const button = (iconName: "pencil" | "trash" | "arrowUp" | "merge" | "rebase", title: string, action: Manage) => {
           const b = document.createElement("button");
           b.className = "bp-button";
           b.title = title;
@@ -211,12 +234,17 @@ export class BranchPicker {
           });
           buttons.append(b);
         };
+        const isCurrent = row.kind === "local" && row.branch.name === current;
+        if (current && !isCurrent) {
+          button("merge", `Merge into ${current}…`, "merge");
+          button("rebase", `Rebase ${current} onto this…`, "rebase");
+        }
         if (row.kind === "tag") {
           button("arrowUp", "Push Tag to origin", "pushTag");
           button("trash", "Delete Tag… (⌘⌫)", "deleteTag");
-        } else {
+        } else if (row.kind === "local") {
           button("pencil", "Rename Branch… (F2)", "rename");
-          if (row.branch.name !== this.branches.current) button("trash", "Delete Branch… (⌘⌫)", "remove");
+          if (!isCurrent) button("trash", "Delete Branch… (⌘⌫)", "remove");
         }
         item.append(buttons);
       }
@@ -242,10 +270,18 @@ export class BranchPicker {
     const filter = this.input.value;
     this.hide(); // the question sheets sit below the picker
     try {
-      await { rename: this.actions.rename, remove: this.actions.remove, deleteTag: this.actions.deleteTag, pushTag: this.actions.pushTag }[action](name);
+      await {
+        rename: this.actions.rename,
+        remove: this.actions.remove,
+        deleteTag: this.actions.deleteTag,
+        pushTag: this.actions.pushTag,
+        merge: this.actions.merge,
+        rebase: this.actions.rebase,
+      }[action](name);
     } finally {
       this.busy = false;
     }
+    if (action === "merge" || action === "rebase") return; // done with the picker
     await this.show();
     this.input.value = filter;
     this.render();
@@ -253,11 +289,16 @@ export class BranchPicker {
 
   private async choose(row: Row | undefined) {
     if (!row || this.busy) return;
-    if (row.kind !== "create" && row.kind === "local" && row.branch.name === this.branches.current) return this.hide();
+    if (this.mode !== "merge" && this.mode !== "rebase" && row.kind === "local" && row.branch.name === this.branches.current) {
+      return this.hide();
+    }
     this.busy = true;
     this.hide();
+    const name = row.kind === "create" ? row.name : row.kind === "tag" ? row.tag.name : row.branch.name;
     try {
-      if (row.kind === "create") await this.actions.create(row.name);
+      if (this.mode === "merge") await this.actions.merge(name);
+      else if (this.mode === "rebase") await this.actions.rebase(name);
+      else if (row.kind === "create") await this.actions.create(row.name);
       else if (row.kind === "tag") await this.actions.checkoutTag(row.tag.name);
       else await this.actions.switchTo(row.branch.name);
     } finally {

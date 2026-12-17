@@ -630,6 +630,93 @@ pub async fn git_previous_branch(root: PathBuf) -> Option<String> {
     .flatten()
 }
 
+// ---------- Starting a merge or rebase ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Integration {
+    /// It stopped on conflicts (now resolved in the app, then Continue / Abort).
+    pub conflicts: bool,
+    /// git's one-line account ("Fast-forward", "Already up to date.", …).
+    pub summary: String,
+}
+
+/// Run a merge / rebase. Stopping on conflicts is an outcome, not an error;
+/// anything else git refuses (e.g. local changes in the way) is an error.
+fn integrate(root: &Path, args: &[&str], kind: &str) -> Result<Integration, String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("PATH", crate::env::path_var())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true") // never stop for a message
+        .output()
+        .map_err(|e| format!("Couldn't run git: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Progress lines end in \r ("Rebasing (1/1)\rSuccessfully rebased…").
+    let summary = text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .find(|l| {
+            l.starts_with("Fast-forward")
+                || l.starts_with("Already up to date")
+                || l.starts_with("Merge made by")
+                || l.starts_with("Successfully rebased")
+                || l.starts_with("Current branch")
+        })
+        .unwrap_or("")
+        .to_string();
+    if out.status.success() {
+        return Ok(Integration {
+            conflicts: false,
+            summary,
+        });
+    }
+    let dir = git_dir(root);
+    let in_progress = dir.is_some_and(|d| match kind {
+        "merge" => d.join("MERGE_HEAD").exists(),
+        _ => d.join("rebase-merge").exists() || d.join("rebase-apply").exists(),
+    });
+    if in_progress {
+        Ok(Integration {
+            conflicts: true,
+            summary,
+        })
+    } else {
+        Err(text
+            .trim()
+            .trim_start_matches("fatal: ")
+            .trim_start_matches("error: ")
+            .to_string())
+    }
+}
+
+/// Merge `branch` (or tag / commit) into the current branch.
+#[tauri::command]
+pub async fn git_merge(root: PathBuf, branch: String, no_ff: bool) -> Result<Integration, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["merge", "--no-edit"];
+        if no_ff {
+            args.push("--no-ff");
+        }
+        args.push(&branch);
+        integrate(&root, &args, "merge")
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Rebase the current branch onto `onto`.
+#[tauri::command]
+pub async fn git_rebase(root: PathBuf, onto: String) -> Result<Integration, String> {
+    tauri::async_runtime::spawn_blocking(move || integrate(&root, &["rebase", &onto], "rebase"))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 // ---------- Stash ----------
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -1560,6 +1647,85 @@ mod tests {
 
             git_delete_tag(dir.clone(), "v1".into()).await.unwrap();
             assert_eq!(git_tags(dir.clone()).await.unwrap().len(), 1);
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn starts_merges_and_rebases_in_a_real_repo() {
+        let dir = repo("integrate");
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write("a.frc", "one\n");
+        git_ok(&dir, &["add", "."]).unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
+        tauri::async_runtime::block_on(async {
+            // Fast-forward merge, then "already up to date".
+            git_create_branch(dir.clone(), "ff".into(), None)
+                .await
+                .unwrap();
+            write("b.frc", "b\n");
+            git_ok(&dir, &["add", "."]).unwrap();
+            git_ok(&dir, &["commit", "--quiet", "-m", "B"]).unwrap();
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+            let r = git_merge(dir.clone(), "ff".into(), false).await.unwrap();
+            assert_eq!((r.conflicts, r.summary.as_str()), (false, "Fast-forward"));
+            let r = git_merge(dir.clone(), "ff".into(), false).await.unwrap();
+            assert!(r.summary.starts_with("Already up to date"), "{}", r.summary);
+            assert!(git_merge(dir.clone(), "nope".into(), false).await.is_err());
+
+            // Diverged branches: a rebase that replays cleanly.
+            git_create_branch(dir.clone(), "side".into(), None)
+                .await
+                .unwrap();
+            write("c.frc", "c\n");
+            git_ok(&dir, &["add", "."]).unwrap();
+            git_ok(&dir, &["commit", "--quiet", "-m", "C"]).unwrap();
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+            write("d.frc", "d\n");
+            git_ok(&dir, &["add", "."]).unwrap();
+            git_ok(&dir, &["commit", "--quiet", "-m", "D"]).unwrap();
+            git_switch(dir.clone(), "side".into()).await.unwrap();
+            let r = git_rebase(dir.clone(), "main".into()).await.unwrap();
+            assert!(
+                !r.conflicts && r.summary.starts_with("Successfully rebased"),
+                "{}",
+                r.summary
+            );
+            assert!(dir.join("d.frc").exists());
+
+            // A merge that conflicts stops with the merge in progress.
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+            write("a.frc", "main\n");
+            git_ok(&dir, &["commit", "--quiet", "-am", "Main edit"]).unwrap();
+            git_switch(dir.clone(), "side".into()).await.unwrap();
+            write("a.frc", "side\n");
+            git_ok(&dir, &["commit", "--quiet", "-am", "Side edit"]).unwrap();
+            let r = git_merge(dir.clone(), "main".into(), false).await.unwrap();
+            assert!(r.conflicts);
+            assert_eq!(git_operation(dir.clone()).await.unwrap().kind, "merge");
+            git_operation_action(dir.clone(), "merge".into(), "abort".into())
+                .await
+                .unwrap();
+
+            // The same as a rebase: stops on conflicts, rebase in progress.
+            let r = git_rebase(dir.clone(), "main".into()).await.unwrap();
+            assert!(r.conflicts);
+            assert_eq!(git_operation(dir.clone()).await.unwrap().kind, "rebase");
+            git_operation_action(dir.clone(), "rebase".into(), "abort".into())
+                .await
+                .unwrap();
+            assert_eq!(git_operation(dir.clone()).await, None);
+
+            // Local changes in the way: an error, nothing started.
+            write("a.frc", "uncommitted\n");
+            let err = git_merge(dir.clone(), "main".into(), false)
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("overwritten") || err.contains("commit your changes"),
+                "{err}"
+            );
+            assert_eq!(git_operation(dir.clone()).await, None);
         });
         std::fs::remove_dir_all(&dir).unwrap();
     }

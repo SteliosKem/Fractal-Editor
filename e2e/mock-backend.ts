@@ -332,6 +332,14 @@ mockIPC(
           gitRepo.commit = short;
         }
         return null;
+      case "git_merge":
+        hooks.commands.push(`git merge ${a.branch}`);
+        return { conflicts: false, summary: "Fast-forward" };
+      case "git_rebase":
+        hooks.commands.push(`git rebase ${a.onto}`);
+        gitOperation = { kind: "rebase", incoming: "abc1234", message: "" };
+        gitRepo.files = [{ path: "/p/main.frc", orig: null, index: "U", worktree: "U" }];
+        return { conflicts: true, summary: "" };
       case "git_previous_branch":
         return "main";
       case "git_create_branch":
@@ -449,7 +457,7 @@ mockIPC(
         hooks.dialogs.push(String(a.message));
         if (a.title === "Replace All") return "Replace";
         // Confirm these; other questions are answered "Cancel".
-        return ["Delete Branch", "Check Out", "Delete Tag"].includes(String(a.title)) ? "Ok" : null;
+        return ["Delete Branch", "Check Out", "Delete Tag", "Merge", "Rebase"].includes(String(a.title)) ? "Ok" : null;
       default:
         return null;
     }

@@ -72,7 +72,7 @@ import { GitState } from "./git";
 import { SourceControlView } from "./ui/scm";
 import { setGitBase } from "./editor/gitgutter";
 import { CompareView } from "./editor/compare";
-import { BranchPicker, branchNameFrom } from "./ui/branches";
+import { BranchPicker, branchNameFrom, type PickerMode } from "./ui/branches";
 import { prompt } from "./ui/prompt";
 import type { Commit, CommitFile } from "./ui/history";
 import { isBlameShown, setBlame, type BlameLine } from "./editor/blame";
@@ -882,6 +882,8 @@ const menuActions: Record<string, () => unknown> = {
   "new-branch": () => pickBranch(true),
   "rename-branch": () => renameBranch(),
   "new-tag": () => createTag(),
+  "git-merge": () => pickBranch("merge"),
+  "git-rebase": () => pickBranch("rebase"),
   "git-commit": () => focusPane("git"),
   "git-pull": () => scm.sync("pull"),
   "git-push": () => scm.sync("push"),
@@ -1036,6 +1038,8 @@ const branchActions = {
     }
     await git.refresh();
   },
+  merge: (name: string) => integrate("merge", name),
+  rebase: (name: string) => integrate("rebase", name),
   rename: (name: string) => renameBranch(name),
   remove: (name: string) => deleteBranch(name),
   checkoutTag: (name: string) => checkoutRevision(name, name),
@@ -1186,14 +1190,63 @@ async function deleteBranch(name: string) {
   await git.refresh();
 }
 
-/** Open the branch picker (or say why not). */
-async function pickBranch(create = false) {
+/** Open the branch picker (or say why not): to switch, create, or pick what to merge / rebase onto. */
+async function pickBranch(mode: boolean | PickerMode = "switch") {
   await git.refresh();
   if (!git.status) {
     await message("Open a folder that's a Git repository to work with branches.", { title: "Branches", kind: "info" });
     return;
   }
-  await branchPicker.show(create);
+  const m: PickerMode = mode === true ? "create" : mode === false ? "switch" : mode;
+  if ((m === "merge" || m === "rebase") && !git.status.branch) {
+    await message(`Switch to a branch first: you're not on one, so there's nothing to ${m} into.`, {
+      title: m === "merge" ? "Merge" : "Rebase",
+      kind: "info",
+    });
+    return;
+  }
+  await branchPicker.show(m);
+}
+
+/**
+ * Merge `name` into the current branch, or rebase the current branch onto
+ * it. Asks first; conflicts land in Source Control (banner + conflicts).
+ */
+async function integrate(kind: "merge" | "rebase", name: string) {
+  const root = git.status?.root;
+  const current = git.status?.branch;
+  if (!root || !current) return;
+  const question =
+    kind === "merge"
+      ? `Merge “${name}” into “${current}”?`
+      : `Rebase “${current}” onto “${name}”?\n\nYour commits on ${current} that aren't on ${name} are replayed on top of it, so they get new hashes. Avoid rebasing commits you've already pushed and shared.`;
+  const verb = kind === "merge" ? "Merge" : "Rebase";
+  const choice = await message(question, { title: verb, kind: "info", buttons: { ok: verb, cancel: "Cancel" } });
+  if (choice !== verb && choice !== "Ok") return;
+  if (!(await saveBeforeSwitching())) return;
+  let result: { conflicts: boolean; summary: string };
+  try {
+    result =
+      kind === "merge"
+        ? await invoke("git_merge", { root, branch: name, noFf: false })
+        : await invoke("git_rebase", { root, onto: name });
+  } catch (err) {
+    await message(String(err), { title: `Couldn't ${kind} ${name}`, kind: "error" });
+    await git.refresh();
+    return;
+  }
+  await git.refresh();
+  focusPane("git");
+  scm.setMode("changes");
+  if (result.conflicts) {
+    scm.flash(`The ${kind} stopped on conflicts. Resolve them in the editor, mark them resolved, then Continue.`);
+  } else if (/^Already up to date|^Current branch .* is up to date/.test(result.summary)) {
+    scm.flash(`${current} is already up to date with ${name}.`);
+  } else if (kind === "merge") {
+    scm.flash(result.summary === "Fast-forward" ? `Fast-forwarded ${current} to ${name}.` : `Merged ${name} into ${current}.`);
+  } else {
+    scm.flash(`Rebased ${current} onto ${name}.`);
+  }
 }
 
 // ---------- Side-by-side comparison ----------
