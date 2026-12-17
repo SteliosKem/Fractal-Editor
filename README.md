@@ -66,6 +66,7 @@ src/                 frontend (TypeScript, Vite)
   git.ts             Git status for the tree, gutter and navigator
   ui/scm.ts          the Source Control navigator
   editor/gitgutter.ts  change bars vs HEAD, with peek and revert
+  editor/compare.ts  side-by-side comparison with the last commit
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
@@ -118,6 +119,7 @@ src-tauri/           backend (Rust)
 | Toggle Navigator | Cmd/Ctrl+0 |
 | Show Agent (Claude Code) | Cmd/Ctrl+Alt+0 |
 | Project / Source Control / Find Navigator | Cmd/Ctrl+1 / 2 / 3 |
+| Compare with Last Commit | Cmd/Ctrl+Alt+Shift+Enter |
 
 See [PLAN.md](PLAN.md) for the roadmap.
 

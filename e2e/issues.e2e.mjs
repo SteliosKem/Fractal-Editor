@@ -373,7 +373,10 @@ try {
       assert.equal(await fresh.locator("#np-create").isDisabled(), true);
       assert.match(await fresh.locator("#np-error").textContent(), /starting with a letter/);
       await fresh.fill("#np-name", "Hello");
-      assert.match(await fresh.locator("#np-preview").textContent(), /~\/Documents\/Hello\/ with build_config\.json and src\/Hello\.frc/);
+      assert.match(
+        await fresh.locator("#np-preview").textContent(),
+        /~\/Documents\/Hello\/ with build_config\.json and src\/Hello\.frc, as a Git repository with a first commit/,
+      );
       if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/new-project.png` });
       await fresh.keyboard.press("Enter");
 
@@ -382,7 +385,7 @@ try {
       assert.match(await fresh.locator(".tab.active").textContent(), /Hello\.frc/);
       assert.equal(await fresh.locator("#project-name").textContent(), "Hello");
       const commands = await fresh.evaluate(() => window.__test.commands);
-      assert.ok(commands.includes("create /Users/me/Documents/Hello"));
+      assert.ok(commands.includes("create /Users/me/Documents/Hello +git"), "a Git repository by default");
 
       // Window › Welcome lists it as a recent project.
       await fresh.evaluate(() => window.__test.emit("menu", "welcome"));
@@ -438,6 +441,25 @@ try {
       await fresh.locator(".cm-git-peek button", { hasText: "Revert" }).dispatchEvent("mousedown");
       await fresh.waitForSelector(".cm-git-modified", { state: "detached" });
       assert.match(await fresh.locator(".cm-content").textContent(), /return 0;/);
+      await fresh.click(".cm-content");
+      await fresh.keyboard.press("Meta+z"); // the revert is undoable
+      await fresh.waitForSelector(".cm-git-modified");
+
+      // Side by side: last commit on the left, working copy on the right.
+      await fresh.evaluate(() => window.__test.emit("menu", "compare"));
+      await fresh.waitForSelector("#compare:not([hidden]) .cm-merge-b");
+      assert.match(await fresh.locator("#compare .cm-merge-a .cm-content").textContent(), /return 0;/);
+      assert.match(await fresh.locator("#compare .cm-merge-b .cm-content").textContent(), /return undefinedName;/);
+      assert.equal(await fresh.locator(".compare-count").textContent(), "1 change");
+      assert.match(await fresh.locator(".compare-title").textContent(), /main\.frc — Last Commit↔main\.frc — Working Copy/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-compare.png` });
+      await fresh.locator(".compare-revert").first().dispatchEvent("mousedown");
+      await fresh.waitForFunction(() => document.querySelector(".compare-count").textContent === "No changes");
+      await fresh.click(".compare-done");
+      await fresh.waitForSelector("#compare", { state: "hidden" });
+      // The working copy is the open file: it changed too.
+      assert.match(await fresh.locator(".cm-content").textContent(), /return 0;/);
+      assert.equal(await fresh.locator(".cm-git-modified").count(), 0);
 
       // Source Control: groups, stage one file, commit.
       await fresh.evaluate(() => window.__test.emit("menu", "show-source-control"));

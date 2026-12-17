@@ -71,6 +71,7 @@ import { openFindReplace } from "./editor/findbar";
 import { GitState } from "./git";
 import { SourceControlView } from "./ui/scm";
 import { setGitBase } from "./editor/gitgutter";
+import { CompareView } from "./editor/compare";
 import {
   acceptAll,
   endReview,
@@ -221,9 +222,10 @@ $("toggle-agent").innerHTML = icons.sparkle;
 
 const newProject = new NewProjectSheet({
   pickFolder,
-  created: async ({ folder, mainFile }) => {
+  created: async ({ folder, mainFile, gitProblem }) => {
     await openWorkspace(folder);
     await openPath(mainFile);
+    if (gitProblem) await message(gitProblem, { title: "Git", kind: "warning" });
   },
 });
 const welcome = new WelcomeScreen({
@@ -336,7 +338,10 @@ let sessionReady = false;
 
 function refresh() {
   agentContextChanged();
-  if (gitReady) gitBasesForNewTabs();
+  if (gitReady) {
+    gitBasesForNewTabs();
+    syncGitWithEditor();
+  }
   const buffer = editor.active;
   renderReviewBar(buffer);
   const workspace = tree.rootPath;
@@ -867,6 +872,7 @@ const menuActions: Record<string, () => unknown> = {
   "show-project-navigator": () => focusPane("project"),
   "show-find-navigator": () => focusPane("find"),
   "show-source-control": () => focusPane("git"),
+  compare: () => compareWithHead(),
   "find-in-workspace": () => focusPane("find"),
   "open-quickly": () => quickOpen.show(),
   "next-tab": () => editor.cycle(1),
@@ -908,8 +914,14 @@ void listen<WorkspaceChange>("workspace-changed", (e) => {
 
 // ---------- Git ----------
 
+/** Where Git looks: the open folder, or else the open file's folder. */
+function gitDir(): string | null {
+  const file = editor.active?.path;
+  return tree.rootPath ?? (file ? file.slice(0, file.lastIndexOf("/")) || "/" : null);
+}
+
 const git: GitState = new GitState(
-  () => tree.rootPath,
+  gitDir,
   () => {
     tree.redecorate();
     scm.render();
@@ -918,8 +930,9 @@ const git: GitState = new GitState(
   },
 );
 const scm = new SourceControlView(git, {
-  workspace: () => tree.rootPath,
+  workspace: gitDir,
   open: (path) => void guard(() => openPath(path)),
+  compare: (path) => void guard(() => compareWithHead(path)),
   confirm: async (text, title, yes) => {
     const choice = await message(text, { title, kind: "warning", buttons: { ok: yes, cancel: "Cancel" } });
     return choice === yes || choice === "Ok";
@@ -963,6 +976,48 @@ async function updateGitBases(only?: Buffer[]) {
 function gitBasesForNewTabs() {
   const fresh = editor.buffers.filter((b) => !gitBased.has(b));
   if (fresh.length && git.status) void updateGitBases(fresh);
+}
+
+// ---------- Side-by-side comparison ----------
+
+const compare = new CompareView($("compare"), {
+  settings: () => settings,
+  closed: () => {
+    editor.view.focus();
+    refresh();
+  },
+});
+
+/** Compare a file (default: the active one) with its last commit, side by side. */
+async function compareWithHead(path = editor.active?.path) {
+  if (!path) return;
+  await openPath(path);
+  const buffer = editor.find(path);
+  if (!buffer) return;
+  await git.refresh();
+  if (!git.inRepo(path)) {
+    await message(`“${buffer.name}” isn't in a Git repository.`, { title: "Compare", kind: "info" });
+    return;
+  }
+  const base = await invoke<string | null>("git_head_text", { path });
+  compare.open(buffer, base ?? "", {
+    left: base === null ? "Not in the last commit" : `${buffer.name} — Last Commit`,
+    right: `${buffer.name} — Working Copy`,
+  });
+}
+window.addEventListener("git-compare", () => void guard(() => compareWithHead()));
+
+/** Follow the editor: close when another tab shows, pick up outside changes. */
+let lastGitDir: string | null = null;
+function syncGitWithEditor() {
+  if (compare.active && compare.active !== editor.active) compare.close(false);
+  else compare.syncFromBuffer();
+  // Without a folder, Git follows the open file's repository.
+  const dir = gitDir();
+  if (dir !== lastGitDir) {
+    lastGitDir = dir;
+    git.refreshSoon(0);
+  }
 }
 
 gitReady = true;

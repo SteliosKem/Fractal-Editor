@@ -121,11 +121,12 @@ function tildify(path: string): string {
 
 export interface NewProjectActions {
   pickFolder(): Promise<string | null>;
-  /** Make the project and open it. */
-  created(project: { folder: string; mainFile: string }): Promise<void>;
+  /** Open the project that was made (and say if its Git setup had a problem). */
+  created(project: { folder: string; mainFile: string; gitProblem: string | null }): Promise<void>;
 }
 
 const LOCATION_KEY = "newProjectLocation";
+const GIT_KEY = "newProjectGit";
 const NAME_RULE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 
 /** The New Project sheet: a name and a location. */
@@ -136,6 +137,12 @@ export class NewProjectSheet {
   private location = "";
 
   constructor(private readonly actions: NewProjectActions) {
+    const git = $<HTMLInputElement>("np-git");
+    git.checked = localStorage.getItem(GIT_KEY) !== "false";
+    git.addEventListener("change", () => {
+      localStorage.setItem(GIT_KEY, String(git.checked));
+      this.update();
+    });
     this.name.addEventListener("input", () => this.update());
     $("np-cancel").addEventListener("click", () => this.hide());
     $("np-choose").addEventListener("click", async () => {
@@ -184,7 +191,8 @@ export class NewProjectSheet {
     const valid = NAME_RULE.test(name);
     $("np-preview").textContent =
       valid && this.location
-        ? `Creates ${tildify(this.location)}/${name}/ with build_config.json and src/${name}.frc`
+        ? `Creates ${tildify(this.location)}/${name}/ with build_config.json and src/${name}.frc` +
+          ($<HTMLInputElement>("np-git").checked ? ", as a Git repository with a first commit" : "")
         : "";
     this.error.hidden = valid || !name;
     this.error.textContent = valid || !name ? "" : "Use letters, digits, - and _, starting with a letter.";
@@ -195,9 +203,10 @@ export class NewProjectSheet {
     const name = this.name.value.trim();
     if (!NAME_RULE.test(name) || !this.location) return;
     try {
-      const project = await invoke<{ folder: string; mainFile: string }>("create_project", {
+      const project = await invoke<{ folder: string; mainFile: string; gitProblem: string | null }>("create_project", {
         parent: this.location,
         name,
+        git: $<HTMLInputElement>("np-git").checked,
       });
       this.hide();
       await this.actions.created(project);

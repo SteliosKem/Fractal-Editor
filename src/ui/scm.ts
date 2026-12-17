@@ -8,6 +8,8 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 export interface ScmActions {
   workspace(): string | null;
   open(path: string): void;
+  /** Show the file side by side with its last commit. */
+  compare(path: string): void;
   /** Ask a yes / no question; resolves true for yes. */
   confirm(message: string, title: string, yes: string): Promise<boolean>;
   error(message: string): void;
@@ -137,7 +139,6 @@ export class SourceControlView {
         ? decorationOf({ ...file, worktree: "." })
         : decorationOf({ ...file, index: file.index === "?" ? "?" : "." });
       row.className = `git-file git-${decoration?.kind ?? "modified"}`;
-      row.title = file.path;
       const rel = file.path.slice(root.length + 1);
       const slash = rel.lastIndexOf("/");
       const fileName = document.createElement("span");
@@ -151,6 +152,7 @@ export class SourceControlView {
       letter.textContent = decoration?.letter ?? "";
       const buttons = document.createElement("span");
       buttons.className = "git-row-buttons";
+      if (decoration?.kind !== "deleted") buttons.append(this.button("file", "Open File", () => this.actions.open(file.path)));
       if (staged) {
         buttons.append(this.button("minus", "Unstage", () => this.run(() => invoke("git_unstage", { root, paths: [file.path] }))));
       } else {
@@ -160,8 +162,11 @@ export class SourceControlView {
         );
       }
       row.append(fileIcon(fileName.textContent ?? ""), fileName, dir, buttons, letter);
+      row.title = `${file.path}\nClick to compare with the last commit`;
       row.addEventListener("click", () => {
-        if (decoration?.kind !== "deleted") this.actions.open(file.path);
+        if (decoration?.kind === "deleted") return;
+        if (file.index === "?") this.actions.open(file.path); // new: nothing to compare with
+        else this.actions.compare(file.path);
       });
       box.append(row);
     }

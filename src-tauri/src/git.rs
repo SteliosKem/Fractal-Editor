@@ -22,7 +22,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<Output, String> {
 }
 
 /// Run git and return stdout, or stderr as the error.
-fn git_ok(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_ok(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = git(dir, args)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

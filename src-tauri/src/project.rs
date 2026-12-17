@@ -62,6 +62,9 @@ pub fn check_name(name: &str) -> Result<(), String> {
 pub struct CreatedProject {
     folder: PathBuf,
     main_file: PathBuf,
+    /// Asked for a Git repository but part of it didn't work (e.g. no
+    /// user.name / user.email for the first commit): why.
+    git_problem: Option<String>,
 }
 
 pub fn create(parent: &Path, name: &str) -> Result<CreatedProject, String> {
@@ -90,7 +93,11 @@ pub fn create(parent: &Path, name: &str) -> Result<CreatedProject, String> {
         Ok(main)
     };
     match write() {
-        Ok(main_file) => Ok(CreatedProject { folder, main_file }),
+        Ok(main_file) => Ok(CreatedProject {
+            folder,
+            main_file,
+            git_problem: None,
+        }),
         Err(e) => {
             let _ = std::fs::remove_dir_all(&folder); // don't leave half a project
             Err(format!("Couldn't create the project: {e}"))
@@ -98,9 +105,31 @@ pub fn create(parent: &Path, name: &str) -> Result<CreatedProject, String> {
     }
 }
 
+/// Make the project a Git repository with everything in a first commit.
+/// The repository stays even if the commit fails (it's reported instead).
+pub fn init_git(folder: &Path) -> Result<(), String> {
+    crate::git::git_ok(folder, &["init", "--quiet"])?;
+    crate::git::git_ok(folder, &["add", "--all"])?;
+    crate::git::git_ok(folder, &["commit", "--quiet", "-m", "Initial commit"])
+        .map(|_| ())
+        .map_err(|e| format!("The repository was created, but the first commit failed: {e}"))
+}
+
 #[tauri::command]
-pub fn create_project(parent: PathBuf, name: String) -> Result<CreatedProject, String> {
-    create(&parent, name.trim())
+pub async fn create_project(
+    parent: PathBuf,
+    name: String,
+    git: Option<bool>,
+) -> Result<CreatedProject, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut made = create(&parent, name.trim())?;
+        if git.unwrap_or(false) {
+            made.git_problem = init_git(&made.folder).err();
+        }
+        Ok(made)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// A name that's free in `parent`: `MyProject`, `MyProject2`, …
@@ -162,6 +191,27 @@ mod tests {
             create(&dir, "Hello")
                 .unwrap_err()
                 .contains("already exists")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn initializes_git_with_a_first_commit() {
+        let dir = temp("git");
+        let made = create(&dir, "Hello").unwrap();
+        // Give the test repo an identity (the user's global one may not exist here).
+        crate::git::git_ok(&made.folder, &["init", "--quiet"]).unwrap();
+        crate::git::git_ok(&made.folder, &["config", "user.email", "test@example.com"]).unwrap();
+        crate::git::git_ok(&made.folder, &["config", "user.name", "Test"]).unwrap();
+        crate::git::git_ok(&made.folder, &["config", "commit.gpgsign", "false"]).unwrap();
+        init_git(&made.folder).unwrap();
+        let log = crate::git::git_ok(&made.folder, &["log", "--format=%s"]).unwrap();
+        assert_eq!(log.trim(), "Initial commit");
+        let files = crate::git::git_ok(&made.folder, &["ls-files"]).unwrap();
+        assert!(
+            files.contains("src/Hello.frc")
+                && files.contains("build_config.json")
+                && files.contains(".gitignore")
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

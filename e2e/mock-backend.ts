@@ -252,8 +252,8 @@ mockIPC(
       case "suggest_project_name":
         return "MyProject";
       case "create_project":
-        hooks.commands.push(`create ${a.parent}/${a.name}`);
-        return { folder: `${a.parent}/${a.name}`, mainFile: `${a.parent}/${a.name}/src/${a.name}.frc` };
+        hooks.commands.push(`create ${a.parent}/${a.name}${a.git ? " +git" : ""}`);
+        return { folder: `${a.parent}/${a.name}`, mainFile: `${a.parent}/${a.name}/src/${a.name}.frc`, gitProblem: null };
       // A fake repository at /p (only when the tree test opens /p).
       case "git_status":
         return String(a.dir) === "/p" ? { ...gitRepo, files: gitRepo.files.map((f) => ({ ...f })) } : null;

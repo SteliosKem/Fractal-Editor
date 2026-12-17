@@ -277,8 +277,16 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   Trash), commit box (⌘⏎, Amend; nothing staged → offer to stage all),
   Pull / Push (an unpublished branch is pushed to origin and tracked),
   Initialize Repository.
-- Next: side-by-side diff for a file, branches (switch / create), stash,
-  blame, merge-conflict helpers, history.
+- Side-by-side comparison with the last commit (⌥⇧⌘↩, clicking a file
+  in Source Control, or Compare in a change bar's popup): read-only HEAD
+  on the left, the working copy on the right (it edits the open file), →
+  copies a change back from the commit, ‹ › between changes, Esc / Done.
+- With no folder open, Git follows the open file's repository.
+- New Project can make the project a Git repository with a first commit
+  (on by default); if the commit can't be made (no user.name / email),
+  the repository is still created and the reason is shown.
+- Next: branches (switch / create), stash, blame, merge-conflict helpers,
+  history.
 
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a

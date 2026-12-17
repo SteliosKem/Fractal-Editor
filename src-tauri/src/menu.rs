@@ -204,6 +204,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .item(&item(
             app,
+            "compare",
+            "Compare with Last Commit",
+            "Alt+Shift+CmdOrCtrl+Enter",
+        )?)
+        .item(&item(
+            app,
             "show-find-navigator",
             "Show Find Navigator",
             "CmdOrCtrl+3",

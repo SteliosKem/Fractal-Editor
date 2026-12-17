@@ -129,13 +129,21 @@ class PeekWidget extends WidgetType {
       e.preventDefault();
       revertChunkAt(view, this.from);
     });
+    const compare = document.createElement("button");
+    compare.textContent = "Compare";
+    compare.title = "Show the whole file side by side with the last commit";
+    compare.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      view.dispatch({ effects: setPeek.of(null) });
+      window.dispatchEvent(new CustomEvent("git-compare"));
+    });
     const close = document.createElement("button");
     close.textContent = "Close";
     close.addEventListener("mousedown", (e) => {
       e.preventDefault();
       view.dispatch({ effects: setPeek.of(null) });
     });
-    head.append(title, revert, close);
+    head.append(title, compare, revert, close);
     box.append(head);
     if (this.old) {
       const pre = document.createElement("pre");
