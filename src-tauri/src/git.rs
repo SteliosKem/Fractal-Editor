@@ -482,6 +482,154 @@ pub async fn git_rename_branch(root: PathBuf, from: String, to: String) -> Resul
     .map_err(|e| e.to_string())?
 }
 
+// ---------- Tags and past commits ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Tag {
+    pub name: String,
+    /// The commit it points at (short hash).
+    pub commit: String,
+    /// Annotated tags have a message (and their own date / author).
+    pub annotated: bool,
+    pub message: String,
+    pub date: i64,
+}
+
+pub fn parse_tags(out: &str) -> Vec<Tag> {
+    let mut tags: Vec<Tag> = out
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\0').collect();
+            if f.len() < 6 {
+                return None;
+            }
+            let annotated = f[1] == "tag";
+            Some(Tag {
+                name: f[0].to_string(),
+                commit: if annotated { f[3] } else { f[2] }.to_string(),
+                annotated,
+                message: if annotated {
+                    f[5].to_string()
+                } else {
+                    String::new()
+                },
+                date: f[4].parse().unwrap_or(0),
+            })
+        })
+        .collect();
+    tags.sort_by_key(|t| std::cmp::Reverse(t.date));
+    tags
+}
+
+#[tauri::command]
+pub async fn git_tags(root: PathBuf) -> Result<Vec<Tag>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = git_ok(
+            &root,
+            &[
+                "for-each-ref",
+                "refs/tags",
+                "--format=%(refname:short)%00%(objecttype)%00%(objectname:short)%00%(*objectname:short)%00%(creatordate:unix)%00%(contents:subject)",
+            ],
+        )?;
+        Ok(parse_tags(&out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Tag `rev` (default HEAD): annotated with a message, lightweight without.
+#[tauri::command]
+pub async fn git_create_tag(
+    root: PathBuf,
+    name: String,
+    rev: Option<String>,
+    message: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = name.trim();
+        if name.is_empty()
+            || git_ok(&root, &["check-ref-format", &format!("refs/tags/{name}")]).is_err()
+        {
+            return Err(format!("“{name}” isn't a valid tag name."));
+        }
+        let rev = rev
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| "HEAD".into());
+        let message = message
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        let mut args = vec!["tag"];
+        if let Some(m) = &message {
+            args.extend(["--annotate", "--message", m]);
+        }
+        args.extend([name, &rev]);
+        git_ok(&root, &args).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_delete_tag(root: PathBuf, name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        git_ok(&root, &["tag", "--delete", &name]).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Send one tag to origin.
+#[tauri::command]
+pub async fn git_push_tag(root: PathBuf, name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        git_ok(
+            &root,
+            &["push", "--quiet", "origin", &format!("refs/tags/{name}")],
+        )
+        .map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Look at a past commit (or tag): the working tree becomes that version,
+/// not on any branch ("detached HEAD").
+#[tauri::command]
+pub async fn git_checkout_detached(root: PathBuf, rev: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        git_ok(&root, &["switch", "--quiet", "--detach", &rev]).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The branch that was checked out before (for "Back to …"), if any.
+#[tauri::command]
+pub async fn git_previous_branch(root: PathBuf) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = git_ok(&root, &["rev-parse", "--abbrev-ref", "@{-1}"]).ok()?;
+        let name = name.trim();
+        // A previous detached checkout reads as a hash; only offer branches.
+        let is_branch = git(
+            &root,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{name}"),
+            ],
+        )
+        .ok()?
+        .status
+        .success();
+        is_branch.then(|| name.to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 // ---------- Stash ----------
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -1354,6 +1502,64 @@ mod tests {
                 .map(|b| b.name)
                 .collect();
             assert_eq!(names, ["trunk"]);
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tags_and_past_commits_in_a_real_repo() {
+        let dir = repo("tags");
+        std::fs::write(dir.join("a.frc"), "one\n").unwrap();
+        git_ok(&dir, &["add", "."]).unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
+        let first = git_ok(&dir, &["rev-parse", "--short", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        std::fs::write(dir.join("a.frc"), "two\n").unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-am", "Second"]).unwrap();
+        tauri::async_runtime::block_on(async {
+            git_create_tag(dir.clone(), "v1".into(), Some(first.clone()), None)
+                .await
+                .unwrap();
+            git_create_tag(dir.clone(), "v2".into(), None, Some("Release two".into()))
+                .await
+                .unwrap();
+            assert!(
+                git_create_tag(dir.clone(), "bad tag".into(), None, None)
+                    .await
+                    .unwrap_err()
+                    .contains("valid")
+            );
+            assert!(
+                git_create_tag(dir.clone(), "v1".into(), None, None)
+                    .await
+                    .is_err()
+            ); // exists
+            let tags = git_tags(dir.clone()).await.unwrap();
+            let v1 = tags.iter().find(|t| t.name == "v1").unwrap();
+            let v2 = tags.iter().find(|t| t.name == "v2").unwrap();
+            assert_eq!((v1.commit.as_str(), v1.annotated), (first.as_str(), false));
+            assert_eq!((v2.annotated, v2.message.as_str()), (true, "Release two"));
+            assert_ne!(v2.commit, first);
+
+            // Check out the tagged past commit: not on a branch; then back.
+            git_checkout_detached(dir.clone(), "v1".into())
+                .await
+                .unwrap();
+            let status = git_status(dir.clone()).await.unwrap().unwrap();
+            assert_eq!(status.branch, None);
+            assert_eq!(status.commit.as_deref(), Some(&first[..7]));
+            assert_eq!(std::fs::read_to_string(dir.join("a.frc")).unwrap(), "one\n");
+            assert_eq!(
+                git_previous_branch(dir.clone()).await.as_deref(),
+                Some("main")
+            );
+            git_switch(dir.clone(), "main".into()).await.unwrap();
+            assert_eq!(std::fs::read_to_string(dir.join("a.frc")).unwrap(), "two\n");
+
+            git_delete_tag(dir.clone(), "v1".into()).await.unwrap();
+            assert_eq!(git_tags(dir.clone()).await.unwrap().len(), 1);
         });
         std::fs::remove_dir_all(&dir).unwrap();
     }

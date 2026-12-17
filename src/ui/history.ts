@@ -28,6 +28,11 @@ export interface HistoryActions {
   root(): string | null;
   /** Show a file before and after a commit, side by side. */
   compare(commit: Commit, file: CommitFile): void;
+  /** Check out this commit (not on a branch). */
+  checkout(commit: Commit): void;
+  /** Start a branch from this commit. */
+  branchFrom(commit: Commit): void;
+  tag(commit: Commit): void;
 }
 
 /** How a ref shows: "HEAD -> main" is the current branch; "tag: v1" a tag. */
@@ -90,6 +95,7 @@ export class HistoryView {
 
   private async reload() {
     const root = this.actions.root();
+    const wasOpen = new Set(this.open); // keep opened commits open (e.g. after tagging one)
     this.generation++;
     this.commits = [];
     this.done = false;
@@ -99,6 +105,11 @@ export class HistoryView {
     if (!root) return;
     await this.more();
     this.loadedFor = `${root}|${this.path}|${this.commits[0]?.hash ?? ""}`;
+    for (const commit of this.commits) {
+      if (!wasOpen.has(commit.hash)) continue;
+      const box = this.list.querySelector<HTMLElement>(`.git-commit[data-hash="${commit.hash}"]`);
+      if (box) void this.toggle(commit, box);
+    }
   }
 
   private async more() {
@@ -152,20 +163,36 @@ export class HistoryView {
     const meta = document.createElement("div");
     meta.className = "git-commit-meta";
     meta.textContent = `${commit.short} · ${commit.author} · ${ago(commit.date * 1000)}`;
-    const copy = document.createElement("button");
-    copy.className = "git-icon-button git-copy";
-    copy.title = "Copy the commit hash";
-    copy.textContent = "Copy";
-    copy.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void navigator.clipboard?.writeText(commit.hash);
-      copy.textContent = "Copied";
-      setTimeout(() => (copy.textContent = "Copy"), 1200);
-    });
-    head.append(subject, meta, copy);
+    head.append(subject, meta);
     head.addEventListener("click", () => void this.toggle(commit, box));
     box.append(head);
     return box;
+  }
+
+  /** Check Out / Branch… / Tag… / Copy, shown when a commit is opened. */
+  private commitActions(commit: Commit): HTMLElement {
+    const actions = document.createElement("div");
+    actions.className = "git-commit-actions";
+    const action = (text: string, title: string, run: (b: HTMLButtonElement) => void) => {
+      const b = document.createElement("button");
+      b.className = "git-text-button";
+      b.textContent = text;
+      b.title = title;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        run(b);
+      });
+      actions.append(b);
+    };
+    action("Check Out", "Look at the project as it was at this commit (not on a branch)", () => this.actions.checkout(commit));
+    action("Branch…", "Start a new branch from this commit", () => this.actions.branchFrom(commit));
+    action("Tag…", "Tag this commit", () => this.actions.tag(commit));
+    action("Copy", "Copy the commit hash", (b) => {
+      void navigator.clipboard?.writeText(commit.hash);
+      b.textContent = "Copied";
+      setTimeout(() => (b.textContent = "Copy"), 1200);
+    });
+    return actions;
   }
 
   private async toggle(commit: Commit, box: HTMLElement) {
@@ -182,10 +209,14 @@ export class HistoryView {
     this.open.add(commit.hash);
     const list = document.createElement("div");
     list.className = "git-commit-files";
+    list.append(this.commitActions(commit));
     box.append(list);
     const files = await invoke<CommitFile[]>("git_commit_files", { root, hash: commit.hash }).catch(() => []);
     if (!files.length) {
-      list.textContent = commit.parents.length > 1 ? "A merge commit (no changes of its own)." : "No file changes.";
+      const note = document.createElement("div");
+      note.className = "git-commit-note";
+      note.textContent = commit.parents.length > 1 ? "A merge commit (no changes of its own)." : "No file changes.";
+      list.append(note);
       return;
     }
     for (const file of files) {

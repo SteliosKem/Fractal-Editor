@@ -881,6 +881,7 @@ const menuActions: Record<string, () => unknown> = {
   "switch-branch": () => pickBranch(),
   "new-branch": () => pickBranch(true),
   "rename-branch": () => renameBranch(),
+  "new-tag": () => createTag(),
   "git-commit": () => focusPane("git"),
   "git-pull": () => scm.sync("pull"),
   "git-push": () => scm.sync("push"),
@@ -950,6 +951,11 @@ const scm = new SourceControlView(git, {
   open: (path) => void guard(() => openPath(path)),
   compare: (path) => void guard(() => compareWithHead(path)),
   compareCommit: (commit, file) => void guard(() => compareCommit(commit, file)),
+  checkoutCommit: (commit) => void guard(() => checkoutRevision(commit.hash, commit.short)),
+  branchFrom: (commit) => void guard(() => branchFromCommit(commit)),
+  tagCommit: (commit) => void guard(() => createTag(commit.hash, commit.short)),
+  newBranch: () => void guard(() => pickBranch(true)),
+  switchTo: (name) => void guard(() => branchActions.switchTo(name)),
   confirm: async (text, title, yes) => {
     const choice = await message(text, { title, kind: "warning", buttons: { ok: yes, cancel: "Cancel" } });
     return choice === yes || choice === "Ok";
@@ -1018,9 +1024,9 @@ async function saveBeforeSwitching(): Promise<boolean> {
   return true;
 }
 
-const branchPicker = new BranchPicker({
+const branchActions = {
   root: () => git.status?.root ?? null,
-  switchTo: async (name) => {
+  switchTo: async (name: string) => {
     const root = git.status?.root;
     if (!root || !(await saveBeforeSwitching())) return;
     try {
@@ -1030,9 +1036,12 @@ const branchPicker = new BranchPicker({
     }
     await git.refresh();
   },
-  rename: (name) => renameBranch(name),
-  remove: (name) => deleteBranch(name),
-  create: async (name) => {
+  rename: (name: string) => renameBranch(name),
+  remove: (name: string) => deleteBranch(name),
+  checkoutTag: (name: string) => checkoutRevision(name, name),
+  deleteTag: (name: string) => deleteTag(name),
+  pushTag: (name: string) => pushTag(name),
+  create: async (name: string) => {
     const root = git.status?.root;
     if (!root || !(await saveBeforeSwitching())) return;
     try {
@@ -1042,7 +1051,97 @@ const branchPicker = new BranchPicker({
     }
     await git.refresh();
   },
-});
+};
+const branchPicker = new BranchPicker(branchActions);
+
+// ---------- Tags and past commits ----------
+
+/** Look at a past commit or tag (not on a branch). */
+async function checkoutRevision(rev: string, label: string) {
+  const root = git.status?.root;
+  if (!root) return;
+  const choice = await message(
+    `Check out ${label}?\n\nYou'll see the project as it was then, not on any branch. To keep working from there, create a branch; to come back, switch to a branch.`,
+    { title: "Check Out", kind: "info", buttons: { ok: "Check Out", cancel: "Cancel" } },
+  );
+  if (choice !== "Check Out" && choice !== "Ok") return;
+  if (!(await saveBeforeSwitching())) return;
+  try {
+    await invoke("git_checkout_detached", { root, rev });
+  } catch (err) {
+    await message(String(err), { title: `Couldn't check out ${label}`, kind: "error" });
+  }
+  await git.refresh();
+}
+
+async function branchFromCommit(commit: Commit) {
+  const root = git.status?.root;
+  if (!root) return;
+  const answer = await prompt({ title: `New Branch from ${commit.short}`, placeholder: "Branch name", confirm: "Create Branch" });
+  const name = answer ? branchNameFrom(answer.value) : "";
+  if (!name || !(await saveBeforeSwitching())) return;
+  try {
+    await invoke("git_create_branch", { root, name, start: commit.hash });
+  } catch (err) {
+    await message(String(err), { title: "Couldn't create the branch", kind: "error" });
+  }
+  await git.refresh();
+}
+
+/** Tag a commit (default the current one); a message makes it an annotated tag. */
+async function createTag(rev: string | null = null, label = "the current commit") {
+  await git.refresh();
+  const root = git.status?.root;
+  if (!root) {
+    await message("Open a folder that's a Git repository to tag it.", { title: "New Tag", kind: "info" });
+    return;
+  }
+  const answer = await prompt({
+    title: `Tag ${label}`,
+    placeholder: "Tag name, e.g. v1.0",
+    confirm: "Create Tag",
+    checkbox: { label: "Add a message (annotated tag)", checked: false },
+  });
+  const name = answer?.value.trim();
+  if (!name) return;
+  let msg: string | null = null;
+  if (answer!.checked) {
+    const m = await prompt({ title: `Message for ${name}`, placeholder: "e.g. First release", confirm: "Create Tag" });
+    if (!m) return;
+    msg = m.value;
+  }
+  try {
+    await invoke("git_create_tag", { root, name, rev, message: msg });
+  } catch (err) {
+    await message(String(err), { title: "Couldn't create the tag", kind: "error" });
+  }
+  await git.refresh();
+  if (scm.history) void scm.history.show();
+}
+
+async function deleteTag(name: string) {
+  const root = git.status?.root;
+  if (!root) return;
+  const choice = await message(`Delete the tag “${name}”?\n\nOnly this copy is deleted; a copy already pushed stays on the remote.`, {
+    title: "Delete Tag",
+    kind: "warning",
+    buttons: { ok: "Delete", cancel: "Cancel" },
+  });
+  if (choice !== "Delete" && choice !== "Ok") return;
+  await invoke("git_delete_tag", { root, name }).catch((e) => message(String(e), { title: "Couldn't delete the tag", kind: "error" }));
+  await git.refresh();
+}
+
+async function pushTag(name: string) {
+  const root = git.status?.root;
+  if (!root) return;
+  try {
+    await invoke("git_push_tag", { root, name });
+    await message(`Pushed “${name}” to origin.`, { title: "Push Tag", kind: "info" });
+  } catch (err) {
+    await message(String(err), { title: `Couldn't push ${name}`, kind: "error" });
+  }
+}
 
 /** Rename a branch (default: the current one). */
 async function renameBranch(name = git.status?.branch ?? null) {

@@ -317,8 +317,16 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   Control › Rename Branch… (the current branch). Deleting asks; a branch
   whose commits aren't merged anywhere asks again before forcing. The
   current branch can be renamed but not deleted. Local branches only.
-- Next: tags, checking out a past commit, starting a merge / rebase from
-  the app, deleting branches on the remote.
+- Tags: listed in the branch picker (choosing one checks it out), with
+  Push (to origin) and Delete; Source Control › New Tag… tags the current
+  commit and History's Tag… a past one — lightweight, or annotated with a
+  message.
+- Past commits: opening a commit in History shows Check Out (not on a
+  branch), Branch… (start a branch there), Tag… and Copy. While not on a
+  branch, Source Control says so, with Back to <previous branch> and
+  Create Branch Here.
+- Next: starting a merge / rebase from the app, deleting branches and tags
+  on the remote, cherry-pick / revert a commit from History.
 
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a

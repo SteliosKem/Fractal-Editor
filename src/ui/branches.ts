@@ -20,6 +20,14 @@ export interface Branches {
   remote: Branch[];
 }
 
+export interface Tag {
+  name: string;
+  commit: string;
+  annotated: boolean;
+  message: string;
+  date: number;
+}
+
 export interface BranchActions {
   /** The repository to work in (null: none). */
   root(): string | null;
@@ -28,19 +36,26 @@ export interface BranchActions {
   rename(name: string): Promise<void>;
   /** Delete a local branch (asks first). */
   remove(name: string): Promise<void>;
+  /** Check out a tag's commit (not on a branch). */
+  checkoutTag(name: string): Promise<void>;
+  deleteTag(name: string): Promise<void>;
+  pushTag(name: string): Promise<void>;
 }
+
+type Manage = "rename" | "remove" | "deleteTag" | "pushTag";
 
 type Row =
   | { kind: "create"; name: string }
-  | { kind: "local" | "remote"; branch: Branch };
+  | { kind: "local" | "remote"; branch: Branch }
+  | { kind: "tag"; tag: Tag };
 
 /** Spaces aren't allowed in branch names; offer the dashed form instead. */
 export function branchNameFrom(text: string): string {
   return text.trim().replace(/\s+/g, "-");
 }
 
-/** Rows for a filter: a "create" row when the name is new, then matching local and remote branches. */
-export function branchRows(branches: Branches, filter: string): Row[] {
+/** Rows for a filter: a "create" row when the name is new, then matching branches (local, remote) and tags. */
+export function branchRows(branches: Branches, filter: string, tags: Tag[] = []): Row[] {
   const q = filter.trim().toLowerCase();
   const match = (b: Branch) => !q || b.name.toLowerCase().includes(q);
   const localNames = new Set(branches.local.map((b) => b.name));
@@ -52,6 +67,7 @@ export function branchRows(branches: Branches, filter: string): Row[] {
   if (name && !exists) rows.push({ kind: "create", name });
   rows.push(...branches.local.filter(match).map((branch) => ({ kind: "local" as const, branch })));
   rows.push(...remote.filter(match).map((branch) => ({ kind: "remote" as const, branch })));
+  rows.push(...tags.filter((t) => !q || t.name.toLowerCase().includes(q)).map((tag) => ({ kind: "tag" as const, tag })));
   return rows;
 }
 
@@ -65,6 +81,7 @@ export class BranchPicker {
   private readonly input = $<HTMLInputElement>("branch-input");
   private readonly results = $("branch-results");
   private branches: Branches = { current: null, local: [], remote: [] };
+  private tags: Tag[] = [];
   private rows: Row[] = [];
   private selected = 0;
   private busy = false;
@@ -89,9 +106,13 @@ export class BranchPicker {
         this.hide();
       } else if (e.key === "F2" || ((e.metaKey || e.ctrlKey) && e.key === "Backspace")) {
         const row = this.rows[this.selected];
-        if (row?.kind !== "local") return;
-        e.preventDefault();
-        void this.manage(e.key === "F2" ? "rename" : "remove", row.branch.name);
+        if (row?.kind === "tag" && e.key === "Backspace") {
+          e.preventDefault();
+          void this.manage("deleteTag", row.tag.name);
+        } else if (row?.kind === "local") {
+          e.preventDefault();
+          void this.manage(e.key === "F2" ? "rename" : "remove", row.branch.name);
+        }
       }
     });
     this.el.addEventListener("mousedown", (e) => {
@@ -107,7 +128,10 @@ export class BranchPicker {
   async show(create = false) {
     const root = this.actions.root();
     if (!root) return;
-    this.branches = await invoke<Branches>("git_branches", { root }).catch(() => ({ current: null, local: [], remote: [] }));
+    [this.branches, this.tags] = await Promise.all([
+      invoke<Branches>("git_branches", { root }).catch(() => ({ current: null, local: [], remote: [] })),
+      invoke<Tag[]>("git_tags", { root }).catch(() => []),
+    ]);
     this.input.value = "";
     this.input.placeholder = create ? "Name of the new branch" : "Switch to a branch, or type a new branch name";
     this.selected = 0;
@@ -121,12 +145,13 @@ export class BranchPicker {
   }
 
   private render() {
-    this.rows = branchRows(this.branches, this.input.value);
+    this.rows = branchRows(this.branches, this.input.value, this.tags);
     this.selected = Math.min(this.selected, Math.max(0, this.rows.length - 1));
     this.results.replaceChildren();
     let section = "";
     this.rows.forEach((row, i) => {
-      const heading = row.kind === "create" ? "" : row.kind === "local" ? "Branches" : "Remote Branches";
+      const heading =
+        row.kind === "create" ? "" : row.kind === "local" ? "Branches" : row.kind === "remote" ? "Remote Branches" : "Tags";
       if (heading && heading !== section) {
         section = heading;
         const h = document.createElement("div");
@@ -146,6 +171,11 @@ export class BranchPicker {
         item.append(icon("plus"));
         name.textContent = `Create branch “${row.name}”`;
         detail.textContent = `From ${this.branches.current ?? "the current commit"}, and switch to it`;
+      } else if (row.kind === "tag") {
+        const t = row.tag;
+        item.append(icon("tag"));
+        name.textContent = t.name;
+        detail.textContent = [t.message, t.commit, t.date ? ago(t.date * 1000) : ""].filter(Boolean).join(" · ") + " — check out this version";
       } else {
         const b = row.branch;
         item.append(icon("branch"));
@@ -165,10 +195,11 @@ export class BranchPicker {
       }
       text.append(name, detail);
       item.append(text);
-      if (row.kind === "local") {
+      if (row.kind === "local" || row.kind === "tag") {
         const buttons = document.createElement("span");
         buttons.className = "bp-buttons";
-        const button = (iconName: "pencil" | "trash", title: string, action: "rename" | "remove") => {
+        const target = row.kind === "tag" ? row.tag.name : row.branch.name;
+        const button = (iconName: "pencil" | "trash" | "arrowUp", title: string, action: Manage) => {
           const b = document.createElement("button");
           b.className = "bp-button";
           b.title = title;
@@ -176,12 +207,17 @@ export class BranchPicker {
           b.addEventListener("mousedown", (e) => {
             e.preventDefault();
             e.stopPropagation();
-            void this.manage(action, row.branch.name);
+            void this.manage(action, target);
           });
           buttons.append(b);
         };
-        button("pencil", "Rename Branch… (F2)", "rename");
-        if (row.branch.name !== this.branches.current) button("trash", "Delete Branch… (⌘⌫)", "remove");
+        if (row.kind === "tag") {
+          button("arrowUp", "Push Tag to origin", "pushTag");
+          button("trash", "Delete Tag… (⌘⌫)", "deleteTag");
+        } else {
+          button("pencil", "Rename Branch… (F2)", "rename");
+          if (row.branch.name !== this.branches.current) button("trash", "Delete Branch… (⌘⌫)", "remove");
+        }
         item.append(buttons);
       }
       item.addEventListener("mousedown", (e) => {
@@ -198,15 +234,15 @@ export class BranchPicker {
     }
   }
 
-  /** Rename or delete, then come back to the (updated) list. */
-  private async manage(action: "rename" | "remove", name: string) {
+  /** Rename / delete a branch or delete / push a tag, then come back to the (updated) list. */
+  private async manage(action: Manage, name: string) {
     if (this.busy) return;
     if (action === "remove" && name === this.branches.current) return;
     this.busy = true;
     const filter = this.input.value;
     this.hide(); // the question sheets sit below the picker
     try {
-      await (action === "rename" ? this.actions.rename(name) : this.actions.remove(name));
+      await { rename: this.actions.rename, remove: this.actions.remove, deleteTag: this.actions.deleteTag, pushTag: this.actions.pushTag }[action](name);
     } finally {
       this.busy = false;
     }
@@ -222,6 +258,7 @@ export class BranchPicker {
     this.hide();
     try {
       if (row.kind === "create") await this.actions.create(row.name);
+      else if (row.kind === "tag") await this.actions.checkoutTag(row.tag.name);
       else await this.actions.switchTo(row.branch.name);
     } finally {
       this.busy = false;

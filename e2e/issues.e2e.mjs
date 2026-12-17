@@ -486,7 +486,7 @@ try {
       await fresh.click("#status-git");
       await fresh.waitForSelector("#branch-picker:not([hidden]) .bp-item");
       const rows = await fresh.locator(".bp-item .qo-name").allTextContents();
-      assert.deepEqual(rows, ["maincurrent", "feature/login", "origin/experiment"]);
+      assert.deepEqual(rows, ["maincurrent", "feature/login", "origin/experiment", "v0.1"]);
       if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/branches.png` });
       await fresh.fill("#branch-input", "login");
       await fresh.press("#branch-input", "Enter"); // "login" isn't a branch: the first row creates it
@@ -562,6 +562,37 @@ try {
       assert.match(await fresh.locator("#compare .cm-merge-b .cm-content").textContent(), /return 0;/);
       await fresh.click(".compare-done");
       await fresh.waitForSelector("#compare", { state: "hidden" });
+
+      // Tag a past commit, then check it out (not on a branch) and go back.
+      await fresh.locator(".git-commit-head").nth(1).click(); // open it: its actions show
+      const second = fresh.locator(".git-commit").nth(1);
+      await second.locator('.git-text-button:text("Tag…")').click();
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      await fresh.fill("#prompt-input", "v0.2");
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForFunction(() => window.__test.commands.includes("git tag v0.2 c2"));
+      await fresh.waitForSelector(".git-commit:nth-child(2).open .git-commit-actions");
+      await fresh.locator(".git-commit").nth(1).locator('.git-text-button:text("Check Out")').click();
+      await fresh.waitForFunction(() => window.__test.commands.includes("git checkout --detach c2c2c2c"));
+      await fresh.click('.git-mode[data-mode="changes"]');
+      await fresh.waitForSelector("#git-detached:not([hidden])");
+      assert.match(await fresh.locator("#git-detached").textContent(), /Looking at c2c2c2c — not on a branch/);
+      assert.match(await fresh.locator("#status-git").textContent(), /c2c2c2c/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-detached.png` });
+      await fresh.click('#git-detached button:text("Back to main")');
+      await fresh.waitForSelector("#git-detached", { state: "hidden" });
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git switch main"));
+
+      // Tags in the branch picker: push one.
+      await fresh.click("#status-git");
+      await fresh.waitForSelector("#branch-picker:not([hidden]) .bp-item");
+      const tagRows = fresh.locator(".bp-item", { has: fresh.locator('.qo-name:text-is("v0.1")') });
+      assert.match(await tagRows.textContent(), /First release · c2c2c2c/);
+      await tagRows.hover();
+      await tagRows.locator('.bp-button[title="Push Tag to origin"]').dispatchEvent("mousedown");
+      await fresh.waitForFunction(() => window.__test.commands.includes("git push tag v0.1"));
+      await fresh.press("#branch-input", "Escape");
+      await fresh.click('.git-mode[data-mode="history"]');
 
       await fresh.evaluate(() => window.__test.emit("menu", "git-file-history"));
       await fresh.waitForSelector("#git-history-filter:not([hidden])");

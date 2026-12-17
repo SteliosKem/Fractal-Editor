@@ -54,6 +54,8 @@ export const icons = {
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3"/><path d="M8 2.5v5M5.8 5.3 8 7.5l2.2-2.2"/></svg>',
   history:
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8"/><path d="M2.3 2.6v2.6h2.6"/><path d="M8 5v3.2l2 1.3"/></svg>',
+  tag:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2 2.5v4.6l6.6 6.6a1 1 0 0 0 1.4 0l3.7-3.7a1 1 0 0 0 0-1.4L7.1 2H2.5a.5.5 0 0 0-.5.5z"/><circle cx="5" cy="5" r="1.1"/></svg>',
   trash:
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4 4.5l.7 8.6a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8.6"/></svg>',
   pencil:

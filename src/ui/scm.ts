@@ -27,6 +27,12 @@ export interface ScmActions {
   compare(path: string): void;
   /** Show a file before and after a past commit. */
   compareCommit(commit: Commit, file: CommitFile): void;
+  checkoutCommit(commit: Commit): void;
+  branchFrom(commit: Commit): void;
+  tagCommit(commit: Commit): void;
+  /** Leave a past commit: make a branch here, or go back to a branch. */
+  newBranch(): void;
+  switchTo(branch: string): void;
   /** Ask a yes / no question; resolves true for yes. */
   confirm(message: string, title: string, yes: string): Promise<boolean>;
   error(message: string): void;
@@ -57,7 +63,13 @@ export class SourceControlView {
     private readonly git: GitState,
     private readonly actions: ScmActions,
   ) {
-    this.history = new HistoryView({ root: () => this.git.status?.root ?? null, compare: actions.compareCommit });
+    this.history = new HistoryView({
+      root: () => this.git.status?.root ?? null,
+      compare: actions.compareCommit,
+      checkout: actions.checkoutCommit,
+      branchFrom: actions.branchFrom,
+      tag: actions.tagCommit,
+    });
     for (const button of document.querySelectorAll<HTMLButtonElement>(".git-mode")) {
       button.addEventListener("click", () => this.setMode(button.dataset.mode as "changes" | "history"));
     }
@@ -146,6 +158,7 @@ export class SourceControlView {
     const unstaged = status.files.filter(isUnstaged);
     // (#git-empty is for "not a repository"; a clean tree gets a note at the top of the list.)
     this.empty.hidden = true;
+    void this.renderDetached(status.root, status.branch === null ? status.commit : null);
     if (conflicts.length) this.list.append(this.conflictGroup(conflicts, status.root));
     void this.loadOperation(status.root, conflicts.length);
     if (staged.length + unstaged.length + conflicts.length === 0) {
@@ -162,6 +175,45 @@ export class SourceControlView {
     this.renderStashes();
     void this.loadStashes(status.root);
     this.updateCommitButton();
+  }
+
+  // ---------- Not on a branch (a past commit checked out) ----------
+
+  private detachedFor: string | null = null;
+
+  private async renderDetached(root: string, commit: string | null) {
+    const banner = $("git-detached");
+    if (!commit) {
+      banner.hidden = true;
+      this.detachedFor = null;
+      return;
+    }
+    if (this.detachedFor === commit && !banner.hidden) return;
+    this.detachedFor = commit;
+    const previous = await invoke<string | null>("git_previous_branch", { root }).catch(() => null);
+    banner.replaceChildren();
+    const text = document.createElement("div");
+    text.className = "git-operation-text";
+    const title = document.createElement("b");
+    title.textContent = `Looking at ${commit} — not on a branch`;
+    const detail = document.createElement("span");
+    detail.textContent = "Commits made here won't be on any branch. To keep working from this version, create a branch.";
+    text.append(title, detail);
+    const buttons = document.createElement("div");
+    buttons.className = "git-operation-buttons";
+    if (previous) {
+      const back = document.createElement("button");
+      back.textContent = `Back to ${previous}`;
+      back.addEventListener("click", () => this.actions.switchTo(previous));
+      buttons.append(back);
+    }
+    const create = document.createElement("button");
+    create.className = "primary";
+    create.textContent = "Create Branch Here";
+    create.addEventListener("click", () => this.actions.newBranch());
+    buttons.append(create);
+    banner.append(text, buttons);
+    banner.hidden = false;
   }
 
   // ---------- Merges in progress ----------

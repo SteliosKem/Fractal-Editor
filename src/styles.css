@@ -1779,8 +1779,8 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .git-ref.head { background: var(--accent); color: #fff; }
 .git-ref.tag { background: color-mix(in srgb, var(--git-modified) 25%, transparent); color: var(--label); }
 .git-ref.remote { background: color-mix(in srgb, var(--git-bar-modified) 18%, transparent); color: var(--label); }
-.git-copy { position: absolute; top: 5px; right: 6px; visibility: hidden; background: var(--toolbar-bg); }
-.git-commit-head:hover .git-copy { visibility: visible; }
+.git-commit-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px 6px 0; }
+.git-commit-note { padding: 2px 0 4px; }
 .git-commit-files { padding: 0 4px 6px 8px; font-size: 11px; color: var(--label-2); }
 
 /* Stashes */
@@ -1847,7 +1847,7 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 #editor .cm-blame-when { flex: none; color: var(--label-3); font-variant-numeric: tabular-nums; }
 
 /* ---------- Merge / rebase in progress (Source Control) ---------- */
-#git-operation {
+#git-operation, #git-detached {
   margin: 0 10px 8px;
   padding: 8px 10px;
   border-radius: 8px;
@@ -1858,7 +1858,11 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
   gap: 6px;
   font-size: 12px;
 }
-#git-operation[hidden] { display: none; }
+#git-operation[hidden], #git-detached[hidden] { display: none; }
+#git-detached {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
 .git-operation-text { display: flex; flex-direction: column; gap: 2px; }
 .git-operation-text span { color: var(--label-2); font-size: 11px; }
 .git-operation-buttons { display: flex; justify-content: flex-end; gap: 6px; }
@@ -1875,3 +1879,5 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .bp-button { width: 24px; height: 22px; padding: 4px; border: none; border-radius: 5px; background: none; color: inherit; opacity: 0.75; }
 .bp-button:hover { opacity: 1; background: rgba(127, 127, 127, 0.2); }
 .bp-button .icon { width: 14px; height: 14px; }
+.git-operation-buttons { flex-wrap: wrap; }
+.git-operation-buttons button { white-space: nowrap; }

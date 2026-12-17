@@ -109,6 +109,7 @@ const HEAD_SOURCE = SOURCE.replace("return undefinedName;", "return 0;");
 const CONFLICTED = "<define>\nfn main(): i32 {\n<<<<<<< HEAD\n    return 0;\n=======\n    return 1;\n>>>>>>> feature\n}\n<!define>\n";
 let gitOperation: { kind: string; incoming: string; message: string } | null = null;
 const gitBranches = ["main", "feature/login"];
+const gitTags = [{ name: "v0.1", commit: "c2c2c2c", annotated: true, message: "First release", date: 1_700_000_200 }];
 const gitStashes: { message: string; date: number }[] = [];
 const gitRepo = {
   root: "/p",
@@ -309,6 +310,30 @@ mockIPC(
         gitBranches[gitBranches.indexOf(String(a.from))] = String(a.to);
         if (gitRepo.branch === a.from) gitRepo.branch = String(a.to);
         return null;
+      case "git_tags":
+        return gitTags;
+      case "git_create_tag":
+        hooks.commands.push(`git tag ${a.name} ${String(a.rev ?? "HEAD").slice(0, 2)}${a.message ? ` -m ${a.message}` : ""}`);
+        gitTags.unshift({ name: String(a.name), commit: String(a.rev ?? "c3").slice(0, 7), annotated: !!a.message, message: String(a.message ?? ""), date: 1_700_000_400 });
+        return null;
+      case "git_delete_tag":
+        hooks.commands.push(`git tag -d ${a.name}`);
+        gitTags.splice(gitTags.findIndex((t) => t.name === a.name), 1);
+        return null;
+      case "git_push_tag":
+        hooks.commands.push(`git push tag ${a.name}`);
+        return null;
+      case "git_checkout_detached":
+        {
+          // The fake hashes are "c2000…"; their short form in the fake log is "c2c2c2c".
+          const short = String(a.rev).startsWith("c") ? String(a.rev).slice(0, 2).repeat(4).slice(0, 7) : String(a.rev);
+          hooks.commands.push(`git checkout --detach ${short}`);
+          gitRepo.branch = null as unknown as string;
+          gitRepo.commit = short;
+        }
+        return null;
+      case "git_previous_branch":
+        return "main";
       case "git_create_branch":
         hooks.commands.push(`git create ${a.name}`);
         gitBranches.push(String(a.name));
@@ -423,7 +448,8 @@ mockIPC(
       case "plugin:dialog|message":
         hooks.dialogs.push(String(a.message));
         if (a.title === "Replace All") return "Replace";
-        return a.title === "Delete Branch" ? "Ok" : null; // confirm branch deletions
+        // Confirm these; other questions are answered "Cancel".
+        return ["Delete Branch", "Check Out", "Delete Tag"].includes(String(a.title)) ? "Ok" : null;
       default:
         return null;
     }
