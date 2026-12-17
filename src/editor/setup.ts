@@ -28,6 +28,7 @@ import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { baseTheme, xcodeHighlight } from "./theme";
 import { findBar } from "./findbar";
 import { conflictHelpers } from "./conflicts";
+import { extrasFor } from "./extras";
 import { icons } from "../ui/icons";
 import type { Settings } from "../settings";
 
@@ -68,6 +69,7 @@ export function configExtensions(settings: Settings, large: boolean): Extension[
 
   ext.push(bracketMatching(), highlightSelectionMatches());
   if (settings.wordWrap) ext.push(EditorView.lineWrapping);
+  ext.push(extrasFor(settings));
   if (settings.codeFolding) {
     ext.push(
       indentFolding,

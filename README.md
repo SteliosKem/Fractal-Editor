@@ -72,6 +72,9 @@ src/                 frontend (TypeScript, Vite)
   ui/prompt.ts       a one-line question sheet
   ui/palette.ts      the command palette
   ui/docitems.ts     Show Document Items (the file's outline)
+  editor/split.ts    the second editor pane (mirrors edits with the buffer)
+  editor/extras.ts   minimap, indent guides, whitespace, ruler, sticky scroll
+  editor/format.ts   Format Document
   language/fractal/workspace-symbols.ts  symbol index for Open Quickly
   editor/blame.ts    Show Authors (git blame) column
   editor/conflicts.ts  merge-conflict tinting and Accept actions
@@ -124,6 +127,8 @@ src-tauri/           backend (Rust)
 | Find References | Ctrl+Shift+Cmd+F (Shift+F12 elsewhere) |
 | Edit All in Scope | Ctrl+Cmd+E |
 | Show Document Items | Ctrl+6 |
+| Split Editor | Ctrl+Cmd+T |
+| Re-Indent / Format Document | Ctrl+I / Shift+Alt+F |
 | Next / Previous Issue | Cmd/Ctrl+' / Cmd/Ctrl+Shift+' |
 | Run / Build / Stop | Cmd/Ctrl+R / Cmd/Ctrl+B / Cmd/Ctrl+. |
 | Show Console | Cmd/Ctrl+Shift+Y |

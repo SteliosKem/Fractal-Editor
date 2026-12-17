@@ -258,6 +258,7 @@ export class TabbedEditor implements BufferHost {
     const buffer = this.active;
     if (!buffer) return;
     buffer.state = u.state;
+    if (u.docChanged) buffer.notify(u.transactions);
     if (u.docChanged) {
       buffer.note = null;
       this.events.bufferEvent?.(buffer, "edited");

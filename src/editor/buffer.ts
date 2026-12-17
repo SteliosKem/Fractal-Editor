@@ -1,7 +1,8 @@
-import { Compartment, EditorState, StateEffect, Text, type TransactionSpec } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, Text, type Transaction, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { message } from "@tauri-apps/plugin-dialog";
 import { languageFor, loadLanguage } from "../language";
+import { formatChange } from "./format";
 import { pickFileToSave, writeFile, type Encoding, type LineEnding, type LoadedFile } from "../fs";
 import type { Snapshot } from "../recovery";
 import type { Settings } from "../settings";
@@ -106,12 +107,24 @@ export class Buffer {
     return this.hasEdits || this.missingOnDisk;
   }
 
+  /** Told about every change to the text (e.g. a split view showing this buffer too). */
+  readonly listeners = new Set<(tr: Transaction) => void>();
+
+  /** Report transactions applied to this buffer (by the host for the visible one). */
+  notify(transactions: readonly Transaction[]) {
+    if (!this.listeners.size) return;
+    for (const tr of transactions) if (tr.docChanged) for (const l of this.listeners) l(tr);
+  }
+
   /** Apply a transaction, whether or not this buffer is the one on screen. */
   dispatch(spec: TransactionSpec) {
     if (this.host.isActive(this)) return this.host.view.dispatch(spec);
     const tr = this.state.update(spec);
     this.state = tr.state;
-    if (tr.docChanged) this.host.edited(this);
+    if (tr.docChanged) {
+      this.host.edited(this);
+      this.notify([tr]);
+    }
   }
 
   /**
@@ -210,9 +223,13 @@ export class Buffer {
     return choice === "Don't Save" || choice === "No";
   }
 
-  /** Apply the on-save settings (trim trailing whitespace, final newline) as an edit. */
+  /** Apply the on-save settings (format, trim trailing whitespace, final newline) as an edit. */
   private prepareForSave() {
-    const { trimTrailingWhitespace, insertFinalNewline } = this.host.settings;
+    const { trimTrailingWhitespace, insertFinalNewline, formatOnSave } = this.host.settings;
+    if (formatOnSave && !this.large) {
+      const format = formatChange(this.state);
+      if (format) this.dispatch(format);
+    }
     const doc = this.state.doc;
     const changes: { from: number; to?: number; insert?: string }[] = [];
     if (trimTrailingWhitespace) {

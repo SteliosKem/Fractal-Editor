@@ -64,6 +64,26 @@ pub struct Settings {
     pub fractal_diagnostics: DiagnosticsMode,
     /// Claude Code for the agent panel: a path; empty = look it up.
     pub claude_path: String,
+    /// The code overview down the right edge.
+    pub minimap: bool,
+    /// Vertical lines showing indentation levels.
+    pub indent_guides: bool,
+    /// Keep the enclosing function / class header visible while scrolling.
+    pub sticky_scroll: bool,
+    /// Show spaces and tabs: "none", "trailing" or "all".
+    pub show_whitespace: WhitespaceMode,
+    /// A vertical line at this column (0 = none).
+    pub ruler: u32,
+    /// Re-indent and tidy the file when saving.
+    pub format_on_save: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum WhitespaceMode {
+    None,
+    Trailing,
+    All,
 }
 
 impl Default for Settings {
@@ -86,6 +106,12 @@ impl Default for Settings {
             fractal_compiler: String::new(),
             fractal_diagnostics: DiagnosticsMode::WhileTyping,
             claude_path: String::new(),
+            minimap: true,
+            indent_guides: true,
+            sticky_scroll: true,
+            show_whitespace: WhitespaceMode::None,
+            ruler: 0,
+            format_on_save: false,
         }
     }
 }
@@ -98,6 +124,7 @@ impl Settings {
         self.line_height = finite_or(self.line_height, d.line_height).clamp(1.0, 3.0);
         self.tab_size = self.tab_size.clamp(1, 16);
         self.large_file_mb = finite_or(self.large_file_mb, d.large_file_mb).clamp(0.5, 512.0);
+        self.ruler = self.ruler.min(400);
         self
     }
 }

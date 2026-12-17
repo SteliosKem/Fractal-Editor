@@ -105,9 +105,21 @@
           <button id="review-reject-all" title="Put the file back as it was before Claude's edits">Reject All</button>
           <button id="review-accept-all" class="primary" title="Keep all of Claude's edits">Accept All</button>
         </div>
-        <div id="editor">
-          <div id="no-editor">No Editor</div>
-          <div id="compare" hidden></div>
+        <div id="editors">
+          <div id="editor">
+            <div id="no-editor">No Editor</div>
+            <div id="compare" hidden></div>
+          </div>
+          <div id="split-resizer" hidden></div>
+          <section id="split-pane" hidden>
+            <header id="split-bar">
+              <select id="split-file" title="File in this editor"></select>
+              <span id="split-dirty" title="Edited" hidden></span>
+              <span class="split-spacer"></span>
+              <button id="split-close" class="tool-button" title="Close Split (⌃⌘T)"></button>
+            </header>
+            <div id="split-body"></div>
+          </section>
         </div>
         <section id="bottom-panel" hidden>
           <div id="panel-resizer"></div>

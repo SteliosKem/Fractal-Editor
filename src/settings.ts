@@ -23,6 +23,17 @@ export interface Settings {
   fractalDiagnostics: "whileTyping" | "onSave" | "off";
   /** Claude Code for the agent panel; empty = look it up. */
   claudePath: string;
+  /** The code overview down the right edge. */
+  minimap: boolean;
+  /** Vertical lines showing indentation levels. */
+  indentGuides: boolean;
+  /** Keep the enclosing function / class header visible while scrolling. */
+  stickyScroll: boolean;
+  showWhitespace: "none" | "trailing" | "all";
+  /** A vertical line at this column (0 = none). */
+  ruler: number;
+  /** Re-indent and tidy the file when saving. */
+  formatOnSave: boolean;
 }
 
 export const defaultSettings: Settings = {
@@ -43,6 +54,12 @@ export const defaultSettings: Settings = {
   fractalCompiler: "",
   fractalDiagnostics: "whileTyping",
   claudePath: "",
+  minimap: true,
+  indentGuides: true,
+  stickyScroll: true,
+  showWhitespace: "none",
+  ruler: 0,
+  formatOnSave: false,
 };
 
 interface SettingsInfo {

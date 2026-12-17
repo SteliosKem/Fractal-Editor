@@ -868,6 +868,64 @@ try {
     }
   });
 
+  await check("editor extras: minimap, guides, sticky scroll, split editor, format document", async () => {
+    const body = Array.from({ length: 80 }, (_, i) => `    let v${i} = ${i};`).join("\n");
+    const SRC = `<define>\nfn big(): i32 {\n${body}\n    return 0;\n}\nfn tidy(): i32 {\nlet x = 1;   \n\n\n      return x;\n}\n<!define>\n`;
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript((files) => {
+      window.__e2eFiles = files;
+    }, { "/p/main.frc": SRC });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector("#editor .cm-line");
+      assert.equal(await fresh.locator("#editor .cm-minimap-gutter").count(), 1, "minimap");
+      assert.ok((await fresh.locator("#editor .cm-indent-markers").count()) > 0, "indent guides");
+
+      // Sticky scroll: scrolled into big(), its header stays at the top.
+      await fresh.evaluate(() => (document.querySelector("#editor .cm-scroller").scrollTop = 600));
+      await fresh.waitForSelector("#editor .cm-sticky:not([hidden]) .cm-sticky-line");
+      const sticky = await fresh.locator("#editor .cm-sticky-line").allTextContents();
+      assert.ok(sticky.some((t) => /fn big\(\): i32 \{/.test(t)), JSON.stringify(sticky));
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/sticky-minimap.png` });
+      await fresh.locator("#editor .cm-sticky-line", { hasText: "fn big" }).dispatchEvent("mousedown");
+      // Scrolled to the header: it's in the text again, not pinned (the outer <define> may be).
+      await fresh.waitForFunction(() =>
+        ![...document.querySelectorAll("#editor .cm-sticky:not([hidden]) .cm-sticky-line")].some((l) => l.textContent.includes("fn big")),
+      );
+
+      // Split editor: the same file on the right; edits go both ways.
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-split"));
+      await fresh.waitForSelector("#split-pane:not([hidden]) .cm-content");
+      assert.equal(await fresh.locator("#split-file option:checked").textContent(), "main.frc");
+      await fresh.locator("#split-body .cm-content").click();
+      await fresh.keyboard.press("Meta+ArrowUp");
+      await fresh.keyboard.type("// from split\n");
+      await fresh.waitForFunction(() => document.querySelector("#editor .cm-content").textContent.includes("// from split"));
+      assert.equal(await fresh.locator(".tab.active.dirty").count(), 1, "the tab shows the edit");
+      await fresh.locator("#editor .cm-content").click();
+      await fresh.keyboard.press("Meta+ArrowUp");
+      await fresh.keyboard.type("// from main\n");
+      await fresh.waitForFunction(() => document.querySelector("#split-body .cm-content").textContent.includes("// from main"));
+      // Menu commands act on the pane typed in last: toggle comment in the split.
+      await fresh.locator("#split-body .cm-content").click();
+      await fresh.keyboard.press("Meta+ArrowUp");
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-comment"));
+      await fresh.waitForFunction(() => !document.querySelector("#editor .cm-line").textContent.startsWith("//"));
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/split.png` });
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-split"));
+      await fresh.waitForSelector("#split-pane", { state: "hidden" });
+
+      // Format Document re-indents tidy() and tidies blank lines and trailing spaces.
+      await fresh.locator("#editor .cm-content").click();
+      await fresh.evaluate(() => window.__test.emit("menu", "format-document"));
+      await fresh.keyboard.press("Meta+ArrowDown"); // the end of the file is off screen (lines render as they scroll in)
+      await fresh.waitForFunction(() => document.querySelector("#editor .cm-content").textContent.includes("fn tidy(): i32 {    let x = 1;    return x;"));
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("the command palette finds a command by name and runs it", async () => {
     await page.evaluate(() => window.__test.emit("menu", "command-palette"));
     await page.waitForSelector("#command-palette:not([hidden]) .cp-item");

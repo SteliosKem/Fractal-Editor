@@ -200,6 +200,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, "settings", "Settings…", "CmdOrCtrl+,")?);
 
     let editor = SubmenuBuilder::new(app, "Editor")
+        .item(&item(app, "re-indent", "Re-Indent", "Ctrl+I")?)
+        .item(&item(
+            app,
+            "format-document",
+            "Format Document",
+            "Alt+Shift+F", // VS Code's (⌥⇧⌘F is Find and Replace in Workspace)
+        )?)
+        .separator()
         .item(&item(
             app,
             "toggle-comment",
@@ -322,6 +330,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .item(&item(app, "toggle-terminal", "Show Terminal", "Ctrl+`")?)
         .item(&item(app, "toggle-agent", "Show Agent", "Alt+CmdOrCtrl+0")?)
+        .item(&item(
+            app,
+            "toggle-split",
+            "Split Editor",
+            "Ctrl+CmdOrCtrl+T",
+        )?)
         .separator()
         .item(&MenuItemBuilder::with_id("toggle-word-wrap", "Wrap Lines").build(app)?)
         .item(&item(
@@ -474,6 +488,8 @@ const EDITOR_ONLY: &[&str] = &[
     "unfold",
     "fold-all",
     "unfold-all",
+    "re-indent",
+    "format-document",
     "jump-to-definition",
     "find-references",
     "edit-all-in-scope",

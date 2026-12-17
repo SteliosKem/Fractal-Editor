@@ -15,6 +15,12 @@ import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
 import { OutputView, TerminalView } from "./ui/terminal";
 import { Runner } from "./runner";
 import { EditorView } from "@codemirror/view";
+import { indentSelection } from "@codemirror/commands";
+import { formatChange } from "./editor/format";
+import { SplitPane } from "./editor/split";
+import { baseExtensions, configExtensions } from "./editor/setup";
+import { languageFor } from "./language";
+import type { Command } from "@codemirror/view";
 import { editAllInScope, jumpToDefinition } from "./language/fractal";
 import { outline, outlinePath, references, renameProblem, symbolAt, type OutlineItem } from "./language/fractal/symbols";
 import { WorkspaceSymbols } from "./language/fractal/workspace-symbols";
@@ -209,6 +215,102 @@ const quickOpen = new QuickOpen(
   quickOpenSuggestions,
   (query) => symbolMatches(query),
 );
+
+// ---------- Split editor (View › Split Editor, ⌃⌘T) ----------
+
+const split = new SplitPane($("split-body"), {
+  extensions: (buffer) => [baseExtensions(), configExtensions(settings, buffer.large), languageFor(buffer.path)],
+  changed: () => renderSplitBar(),
+});
+/** Where editor commands from the menu go: the pane typed in last. */
+let lastPane: "main" | "split" = "main";
+$("editors").addEventListener("focusin", (e) => {
+  lastPane = $("split-pane").contains(e.target as Node) ? "split" : "main";
+});
+
+function runEditor(command: Command) {
+  if (lastPane === "split" && split.view) {
+    split.view.focus();
+    command(split.view);
+  } else {
+    editor.run(command);
+  }
+}
+
+function toggleSplit() {
+  if (split.isOpen) return closeSplit();
+  const buffer = editor.active;
+  if (!buffer) return;
+  $("split-pane").hidden = false;
+  $("split-resizer").hidden = false;
+  split.show(buffer);
+  split.view?.focus();
+}
+
+function closeSplit() {
+  split.close();
+  $("split-pane").hidden = true;
+  $("split-resizer").hidden = true;
+  lastPane = "main";
+  editor.view.focus();
+}
+
+/** The split's file menu (any open tab) and edited dot; closes if its file was closed. */
+let splitKey = "";
+function renderSplitBar() {
+  if (!split.isOpen) return;
+  if (split.buffer && !editor.buffers.includes(split.buffer)) {
+    if (editor.active) split.show(editor.active);
+    else return closeSplit();
+  }
+  const key = editor.buffers.map((b) => `${b.id}:${b.name}`).join("|") + `>${split.buffer?.id}:${split.buffer?.dirty}`;
+  if (key === splitKey) return;
+  splitKey = key;
+  const select = $("split-file") as HTMLSelectElement;
+  select.replaceChildren(
+    ...editor.buffers.map((b) => {
+      const o = document.createElement("option");
+      o.value = b.id;
+      o.textContent = b.name;
+      return o;
+    }),
+  );
+  select.value = split.buffer?.id ?? "";
+  $("split-dirty").hidden = !split.buffer?.dirty;
+}
+$("split-file").addEventListener("change", (e) => {
+  const buffer = editor.buffers.find((b) => b.id === (e.target as HTMLSelectElement).value);
+  if (buffer) {
+    split.show(buffer);
+    split.view?.focus();
+  }
+});
+$("split-close").innerHTML = icons.close;
+$("split-close").addEventListener("click", () => closeSplit());
+{
+  // Drag the divider; the width is remembered.
+  const resizer = $("split-resizer");
+  const setWidth = (px: number) => {
+    const total = $("editors").getBoundingClientRect().width;
+    const width = Math.round(Math.min(Math.max(px, 220), total - 220));
+    $("editors").style.setProperty("--split-width", `${width}px`);
+    return width;
+  };
+  const saved = Number(localStorage.getItem("splitWidth"));
+  if (saved) $("editors").style.setProperty("--split-width", `${saved}px`);
+  resizer.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    resizer.setPointerCapture(e.pointerId);
+    const right = $("editors").getBoundingClientRect().right;
+    const move = (ev: PointerEvent) => localStorage.setItem("splitWidth", String(setWidth(right - ev.clientX)));
+    const up = () => {
+      resizer.removeEventListener("pointermove", move);
+      resizer.removeEventListener("pointerup", up);
+    };
+    resizer.addEventListener("pointermove", move);
+    resizer.addEventListener("pointerup", up);
+  });
+}
 
 // ---------- Fractal symbols: workspace index, outline, references, rename ----------
 
@@ -476,6 +578,7 @@ let sessionReady = false;
 function refresh() {
   agentContextChanged();
   if (gitReady) {
+    renderSplitBar();
     gitBasesForNewTabs();
     syncGitWithEditor();
     syncBlame();
@@ -648,6 +751,7 @@ function applySettings(next: Settings) {
   settings = next;
   applyAppearance(next);
   editor.applySettings(next);
+  if (gitReady && split.isOpen) split.reconfigure();
   const font = next.fontFamily ? `${next.fontFamily}, monospace` : undefined;
   terminal.applyTheme(font, next.fontSize);
   output.applyTheme(font, next.fontSize);
@@ -985,38 +1089,46 @@ const menuActions: Record<string, () => unknown> = {
   "close-tab": withActive((b) => editor.close(b)),
   "close-window": () => appWindow.close(), // goes through onCloseRequested below
   quit: () => appWindow.close(),
-  undo: () => editor.run(undo),
-  redo: () => editor.run(redo),
-  find: () => editor.run(openSearchPanel),
-  "find-replace": () => editor.run(openFindReplace),
+  undo: () => runEditor(undo),
+  redo: () => runEditor(redo),
+  find: () => runEditor(openSearchPanel),
+  "find-replace": () => runEditor(openFindReplace),
   "replace-in-workspace": () => {
     focusPane("find");
     find.focusReplace();
   },
-  "find-next": () => editor.run(findNext),
-  "find-previous": () => editor.run(findPrevious),
-  "goto-line": () => editor.run(gotoLine),
+  "find-next": () => runEditor(findNext),
+  "find-previous": () => runEditor(findPrevious),
+  "goto-line": () => runEditor(gotoLine),
   settings: () => invoke("open_settings_window"),
-  "toggle-comment": () => editor.run(toggleComment),
-  "shift-left": () => editor.run(indentLess),
-  "shift-right": () => editor.run(indentMore),
-  "move-line-up": () => editor.run(moveLineUp),
-  "move-line-down": () => editor.run(moveLineDown),
-  fold: () => editor.run(foldCode),
-  unfold: () => editor.run(unfoldCode),
-  "fold-all": () => editor.run(foldAll),
-  "unfold-all": () => editor.run(unfoldAll),
+  "toggle-comment": () => runEditor(toggleComment),
+  "shift-left": () => runEditor(indentLess),
+  "shift-right": () => runEditor(indentMore),
+  "move-line-up": () => runEditor(moveLineUp),
+  "move-line-down": () => runEditor(moveLineDown),
+  fold: () => runEditor(foldCode),
+  unfold: () => runEditor(unfoldCode),
+  "fold-all": () => runEditor(foldAll),
+  "unfold-all": () => runEditor(unfoldAll),
   "toggle-word-wrap": () => changeSettings({ wordWrap: !settings.wordWrap }),
   "font-bigger": () => changeSettings({ fontSize: settings.fontSize + 1 }),
   "font-smaller": () => changeSettings({ fontSize: settings.fontSize - 1 }),
   "font-reset": () => changeSettings({ fontSize: defaultSettings.fontSize }),
-  "jump-to-definition": () => editor.run(jumpToDefinition),
-  "edit-all-in-scope": () => editor.run(editAllInScope),
+  "jump-to-definition": () => runEditor(jumpToDefinition),
+  "edit-all-in-scope": () => runEditor(editAllInScope),
+  "re-indent": () => runEditor(indentSelection),
+  "toggle-split": () => toggleSplit(),
+  "format-document": () =>
+    runEditor((view) => {
+      const change = formatChange(view.state);
+      if (change) view.dispatch(change);
+      return true;
+    }),
   "find-references": () => findReferences(),
   "rename-symbol": () => renameSymbol(),
   "document-items": () => showDocumentItems(),
-  "next-issue": () => editor.run(nextDiagnostic),
-  "previous-issue": () => editor.run(previousDiagnostic),
+  "next-issue": () => runEditor(nextDiagnostic),
+  "previous-issue": () => runEditor(previousDiagnostic),
   build: () => runner.build(false),
   run: () => runner.build(true),
   stop: () => runner.stop(),
@@ -1055,7 +1167,8 @@ const menuActions: Record<string, () => unknown> = {
 const EDITOR_COMMANDS = new Set([
   "undo", "redo", "find", "find-next", "find-previous", "goto-line", "toggle-comment", "shift-left",
   "shift-right", "move-line-up", "move-line-down", "fold", "unfold", "fold-all", "unfold-all",
-  "jump-to-definition", "next-issue", "previous-issue", "find-replace", "edit-all-in-scope",
+  "jump-to-definition", "next-issue", "previous-issue", "find-replace", "edit-all-in-scope", "re-indent",
+  "format-document",
 ]);
 
 void listen<string>("menu", (e) => {

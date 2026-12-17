@@ -363,9 +363,25 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   follow yet); a member reached through `.` / `->` resolves to the first
   class with that member (no types yet).
 
+## Editing extras ✅
+- Split editor (View › Split Editor, ⌃⌘T): a second pane on the right with
+  any open file (a picker in its header), the same one included; edits are
+  mirrored both ways through the buffer, so saving / dirty state / checks
+  stay in one place. Menu editor commands act on the pane typed in last.
+  Drag the divider; its width is remembered.
+- Minimap (characters, viewport shaded), indentation guides (the current
+  block highlighted), visible whitespace (hidden / at line ends / all), a
+  column ruler, and sticky scroll (up to three enclosing headers, from the
+  language's folding, so it works beyond Fractal; click one to go there).
+  All are settings (Text Editing pane).
+- Re-Indent (⌃I) and Format Document (⇧⌥F): re-indents by the language's
+  rules, trims trailing whitespace, keeps at most one blank line in a row,
+  ends with one newline. Optional format on save (Files pane).
+- Later: more than two panes / vertical splits, a real Fractal formatter
+  (spacing inside lines), user snippets and key bindings.
+
 ## Next (beyond Git)
-- Editing: split editors, minimap, indent guides / rulers / whitespace,
-  sticky scroll, format document, user snippets and key bindings.
+- Editing: user snippets and key bindings.
 - Files: image viewer, Markdown preview, preview tabs, auto-save, local
   history.
 - App: multiple windows, themes, LSP for other languages, extensions.

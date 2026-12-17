@@ -531,9 +531,11 @@ html.mac, html.mac body { background: transparent; }
 .tab.dirty:not(:hover) .close .dot { display: block; }
 
 /* ---------- Editor ---------- */
+#editors { flex: 1; min-height: 0; display: flex; position: relative; }
 #editor {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   user-select: text;
   -webkit-user-select: text;
@@ -1959,3 +1961,68 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .doc-item.selected { background: var(--accent); color: #fff; }
 .doc-item.empty { color: var(--label-2); font-family: var(--font-ui); padding-left: 8px; }
 .doc-item-name b { text-decoration: underline; }
+
+/* ---------- Split editor ---------- */
+#split-pane {
+  flex: none;
+  width: var(--split-width, 50%);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--separator);
+  background: var(--editor-bg);
+}
+#split-pane[hidden], #split-resizer[hidden] { display: none; }
+#split-resizer { flex: none; width: 5px; margin: 0 -3px 0 -2px; cursor: col-resize; z-index: 3; }
+#split-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border-bottom: 1px solid var(--separator);
+  font-size: 12px;
+  color: var(--label-2);
+}
+#split-file {
+  max-width: 70%;
+  border: none;
+  background: none;
+  color: var(--label);
+  font: 12px var(--font-ui);
+  border-radius: 4px;
+}
+#split-file:hover { background: var(--fill); }
+#split-dirty::before { content: "●"; font-size: 9px; color: var(--label-2); }
+#split-dirty[hidden] { display: none; }
+.split-spacer { flex: 1; }
+#split-bar .tool-button { width: 22px; height: 22px; padding: 4px; }
+#split-bar .tool-button svg { width: 12px; height: 12px; }
+#split-body { flex: 1; min-height: 0; position: relative; user-select: text; -webkit-user-select: text; }
+#split-body .cm-editor { height: 100%; }
+#split-body .cm-scroller, #split-body .cm-content { cursor: text; }
+
+/* ---------- Ruler, sticky scroll, minimap, whitespace ---------- */
+.cm-ruler { position: absolute; bottom: 0; width: 1px; background: var(--separator); pointer-events: none; z-index: 1; }
+.cm-sticky {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  background: var(--editor-bg);
+  box-shadow: 0 1px 0 var(--separator), 0 4px 8px -6px rgba(0, 0, 0, 0.25);
+  font-family: var(--editor-font);
+  font-size: var(--editor-font-size);
+  line-height: var(--editor-line-height);
+}
+.cm-sticky[hidden] { display: none; }
+.cm-sticky-line { display: flex; white-space: pre; overflow: hidden; cursor: pointer; color: var(--editor-fg); }
+.cm-sticky-line:hover { background: var(--fill); }
+.cm-sticky-number { flex: none; position: absolute; left: 0; text-align: right; color: var(--gutter-fg); font-size: 0.92em; }
+.cm-minimap-gutter { background: var(--editor-bg); border-left: 1px solid var(--separator); }
+.cm-minimap-overlay { background: var(--label) !important; opacity: 0.06 !important; }
+.cm-highlightSpace { background-image: radial-gradient(circle at 50% 55%, var(--label-3) 11%, transparent 5%) !important; }
+.cm-highlightTab { background-image: none !important; position: relative; }
+.cm-highlightTab::before { content: "→"; position: absolute; left: 0; color: var(--label-3); }
+.cm-trailingSpace { background: color-mix(in srgb, var(--syn-invalid) 16%, transparent) !important; }

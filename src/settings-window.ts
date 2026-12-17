@@ -75,7 +75,28 @@ const panes: Pane[] = [
           { kind: "checkbox", key: "lineNumbers", label: "Line numbers" },
           { kind: "checkbox", key: "highlightActiveLine", label: "Highlight current line" },
           { kind: "checkbox", key: "codeFolding", label: "Code folding ribbon" },
+          { kind: "checkbox", key: "minimap", label: "Minimap" },
+          { kind: "checkbox", key: "indentGuides", label: "Indentation guides" },
+          { kind: "checkbox", key: "stickyScroll", label: "Keep the enclosing function's header in view (sticky scroll)" },
         ],
+      },
+      {
+        label: "Whitespace:",
+        controls: [
+          {
+            kind: "segmented",
+            key: "showWhitespace",
+            options: [
+              ["none", "Hidden"],
+              ["trailing", "At Line Ends"],
+              ["all", "All"],
+            ],
+          },
+        ],
+      },
+      {
+        label: "Column ruler:",
+        controls: [{ kind: "number", key: "ruler", min: 0, max: 400, step: 1, unit: "(0 = none)" }],
       },
       {
         label: "Editing:",
@@ -164,6 +185,7 @@ const panes: Pane[] = [
       {
         label: "When saving:",
         controls: [
+          { kind: "checkbox", key: "formatOnSave", label: "Format the document (re-indent, tidy blank lines)" },
           { kind: "checkbox", key: "trimTrailingWhitespace", label: "Trim trailing whitespace" },
           { kind: "checkbox", key: "insertFinalNewline", label: "Ensure the file ends with a newline" },
         ],
