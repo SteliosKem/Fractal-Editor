@@ -578,7 +578,7 @@ html.mac, html.mac body { background: transparent; }
 .status-item:hover { background: var(--fill-strong); color: var(--label); }
 
 /* ---------- Open Quickly ---------- */
-#quick-open, #branch-picker {
+#quick-open, #branch-picker, #command-palette {
   position: fixed;
   inset: 0;
   z-index: 100;
@@ -587,7 +587,7 @@ html.mac, html.mac body { background: transparent; }
   align-items: flex-start;
   padding-top: 14vh;
 }
-#quick-open[hidden], #branch-picker[hidden] { display: none; }
+#quick-open[hidden], #branch-picker[hidden], #command-palette[hidden] { display: none; }
 
 .qo-panel {
   width: min(640px, 80vw);
@@ -606,7 +606,7 @@ html.mac, html.mac body { background: transparent; }
 }
 .qo-icon { width: 18px; height: 18px; color: var(--label-2); }
 .qo-icon svg { width: 100%; height: 100%; }
-#quick-open-input, #branch-input {
+#quick-open-input, #branch-input, #command-input {
   flex: 1;
   font: 20px var(--font-ui);
   color: var(--label);
@@ -616,7 +616,7 @@ html.mac, html.mac body { background: transparent; }
   user-select: text;
   -webkit-user-select: text;
 }
-#quick-open-results, #branch-results {
+#quick-open-results, #branch-results, #command-results {
   max-height: 50vh;
   overflow: auto;
   padding: 6px;
@@ -1892,3 +1892,70 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
   color: var(--label);
   font: 12px var(--font-ui);
 }
+
+/* Command palette rows */
+.cp-item { gap: 10px; }
+.cp-title { flex: none; font-size: 13px; }
+.cp-title b { font-weight: 700; }
+.cp-path { flex: 1; min-width: 0; font-size: 11px; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qo-item.selected .cp-path { color: rgba(255, 255, 255, 0.75); }
+.cp-keys { flex: none; font: 12px var(--font-ui); color: var(--label-2); letter-spacing: 1px; }
+.qo-item.selected .cp-keys { color: rgba(255, 255, 255, 0.85); }
+.cp-item.disabled { opacity: 0.45; }
+
+/* ---------- Symbols: kind badges, jump bar, Document Items ---------- */
+.sym-badge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font: 700 10px var(--font-ui);
+  color: #fff;
+  background: #8e8e93;
+}
+.sym-badge.kind-function, .sym-badge.kind-method { background: #3b8fd0; }
+.sym-badge.kind-class { background: #a855c7; }
+.sym-badge.kind-variable, .sym-badge.kind-field { background: #2e9d8f; }
+.sym-badge.kind-constant { background: #c57a1b; }
+.sym-badge.kind-parameter { background: #6b7280; }
+.qo-item.selected .sym-badge { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6); }
+.qo-symbol .qo-text { flex-direction: row; align-items: baseline; gap: 8px; }
+.qo-symbol .qo-name { font-family: var(--font-mono); font-size: 13px; }
+
+#jumpbar .crumb { cursor: default; border-radius: 4px; padding: 0 3px; }
+#jumpbar .crumb:hover { background: var(--fill); color: var(--label); }
+#jumpbar .crumb.symbol { font-family: var(--font-mono); font-size: 11.5px; }
+#jumpbar .crumb .sym-badge { width: 13px; height: 13px; font-size: 8.5px; border-radius: 3px; margin-right: 3px; }
+
+#doc-items {
+  position: fixed;
+  z-index: 40;
+  width: min(380px, 60vw);
+  max-height: 50vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 9px;
+  background: var(--editor-bg);
+  border: 1px solid var(--separator);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+}
+#doc-items[hidden] { display: none; }
+#doc-items input {
+  margin: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--separator);
+  border-radius: 5px;
+  background: var(--fill);
+  color: var(--label);
+  font: 12px var(--font-ui);
+  outline: none;
+}
+.doc-items-list { overflow-y: auto; padding: 0 4px 6px; }
+.doc-item { display: flex; align-items: center; gap: 7px; height: 24px; padding-right: 8px; border-radius: 5px; font: 12px var(--font-mono); }
+.doc-item.current .doc-item-name { font-weight: 700; }
+.doc-item.selected { background: var(--accent); color: #fff; }
+.doc-item.empty { color: var(--label-2); font-family: var(--font-ui); padding-left: 8px; }
+.doc-item-name b { text-decoration: underline; }

@@ -339,6 +339,37 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   parent. Conflicts go to the conflict helpers and the banner.
 - Next: deleting branches and tags on the remote, interactive rebase.
 
+## Command palette ✅
+- View › Command Palette… (⇧⌘P): every command in the app menu, read from
+  the live menu (so nothing gets out of date), with its menu and shortcut.
+  Fuzzy matching prefers word starts ("fiw" → Find in Workspace) and also
+  searches menu names ("source pull" → Source Control › Pull); recently
+  used commands come first; disabled ones are dimmed.
+
+## Fractal code navigation ✅
+- Find References (⌃⇧⌘F; Shift+F12 elsewhere): every use of the symbol at
+  the cursor, listed in the Find navigator — resolved with the language's
+  scoping (shadowing locals, parameters, class members), not by text.
+- Edit All in Scope (⌃⌘E): a cursor on every reference; type to rename.
+  Rename Symbol…: asks for the name, refuses invalid names, keywords and
+  clashes with something visible there; one undoable edit.
+- Outline: the jump bar shows where the cursor is (class › function);
+  Show Document Items (⌃6, or click the jump bar) lists the file's
+  definitions with kind badges, filterable, ⏎ to jump.
+- Workspace symbols: Open Quickly also finds functions, classes, methods,
+  fields and globals in every .frc file (open files use unsaved text);
+  selecting one opens it at the definition.
+- Limits: references and rename are per file (Fractal has no imports to
+  follow yet); a member reached through `.` / `->` resolves to the first
+  class with that member (no types yet).
+
+## Next (beyond Git)
+- Editing: split editors, minimap, indent guides / rulers / whitespace,
+  sticky scroll, format document, user snippets and key bindings.
+- Files: image viewer, Markdown preview, preview tabs, auto-save, local
+  history.
+- App: multiple windows, themes, LSP for other languages, extensions.
+
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a
   dark tile), rebuilt from geometry by `scripts/make-logo.py` so all six

@@ -351,6 +351,16 @@ mockIPC(
         gitBranches.push(String(a.name));
         gitRepo.branch = String(a.name);
         return null;
+      case "workspace_files":
+        return Object.keys(files).filter((f) => f.endsWith(".frc"));
+      case "menu_commands":
+        return [
+          { id: "find-in-workspace", title: "Find in Workspace", path: ["Edit"], shortcut: "CmdOrCtrl+Shift+F", enabled: true },
+          { id: "toggle-sidebar", title: "Toggle Navigator", path: ["View"], shortcut: "CmdOrCtrl+0", enabled: true },
+          { id: "toggle-console", title: "Show Console", path: ["View"], shortcut: "CmdOrCtrl+Shift+Y", enabled: true },
+          { id: "git-pull", title: "Pull", path: ["Source Control"], shortcut: null, enabled: true },
+          { id: "compare", title: "Compare with Last Commit", path: ["Source Control"], shortcut: "Alt+Shift+CmdOrCtrl+Enter", enabled: true },
+        ];
       case "git_operation":
         return gitOperation;
       case "git_operation_action":

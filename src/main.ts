@@ -14,7 +14,12 @@ import { BottomPanel } from "./ui/panel";
 import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
 import { OutputView, TerminalView } from "./ui/terminal";
 import { Runner } from "./runner";
-import { jumpToDefinition } from "./language/fractal";
+import { EditorView } from "@codemirror/view";
+import { editAllInScope, jumpToDefinition } from "./language/fractal";
+import { outline, outlinePath, references, renameProblem, symbolAt, type OutlineItem } from "./language/fractal/symbols";
+import { WorkspaceSymbols } from "./language/fractal/workspace-symbols";
+import { DocumentItems } from "./ui/docitems";
+import { fuzzyScore } from "./ui/palette";
 import { findNext, findPrevious, gotoLine, openSearchPanel } from "@codemirror/search";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -61,7 +66,7 @@ import { applyAppearance } from "./theme";
 import { FileTree } from "./ui/tree";
 import { isWithin } from "./paths";
 import { FindNavigator, type MatchLocation, type ReplaceRequest, type ReplaceTarget } from "./ui/find";
-import { QuickOpen, type QuickOpenItem } from "./ui/quickopen";
+import { QuickOpen, kindBadge, type QuickOpenItem } from "./ui/quickopen";
 import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
 import { fileIcon } from "./ui/fileicons";
@@ -74,6 +79,7 @@ import { setGitBase } from "./editor/gitgutter";
 import { CompareView } from "./editor/compare";
 import { BranchPicker, branchNameFrom, type PickerMode } from "./ui/branches";
 import { prompt } from "./ui/prompt";
+import { CommandPalette } from "./ui/palette";
 import type { Commit, CommitFile } from "./ui/history";
 import { isBlameShown, setBlame, type BlameLine } from "./editor/blame";
 import {
@@ -194,9 +200,136 @@ const find = new FindNavigator(
 );
 const quickOpen = new QuickOpen(
   $("quick-open"),
-  (path) => void guard(() => openPath(path)),
+  (path, line, col) =>
+    void guard(async () => {
+      if (line === undefined) return openPath(path);
+      await openMatch({ path, line, col: col ?? 0, colEnd: col ?? 0 });
+      editor.view.dispatch({ effects: EditorView.scrollIntoView(editor.view.state.selection.main.head, { y: "center" }) });
+    }),
   quickOpenSuggestions,
+  (query) => symbolMatches(query),
 );
+
+// ---------- Fractal symbols: workspace index, outline, references, rename ----------
+
+const workspaceSymbols = new WorkspaceSymbols(
+  async (path) => (await readFile(path).catch(() => null))?.text ?? null,
+  (path) => editor.find(path)?.state.doc.toString() ?? null,
+);
+/** One read of the workspace per Open Quickly session (not per keystroke). */
+let symbolSnapshot: { at: number; symbols: ReturnType<WorkspaceSymbols["all"]> } | null = null;
+
+async function symbolMatches(query: string): Promise<QuickOpenItem[]> {
+  if (!symbolSnapshot || Date.now() - symbolSnapshot.at > 3000) symbolSnapshot = { at: Date.now(), symbols: workspaceSymbols.all() };
+  const all = await symbolSnapshot.symbols;
+  const root = tree.rootPath;
+  return all
+    .map((s) => ({ s, m: fuzzyScore(query, s.name) }))
+    .filter((x): x is { s: (typeof all)[number]; m: { score: number; positions: number[] } } => !!x.m)
+    .sort((a, b) => b.m.score - a.m.score || a.s.name.length - b.s.name.length)
+    .slice(0, 25)
+    .map(({ s, m }) => ({
+      path: s.path,
+      relative: root && s.path.startsWith(root + "/") ? s.path.slice(root.length + 1) : baseName(s.path),
+      indices: m.positions,
+      symbol: { name: s.name, kind: s.kind, detail: s.detail, container: s.container, line: s.line, col: s.col },
+    }));
+}
+
+/** Outlines are cached per document version. */
+const outlines = new WeakMap<object, OutlineItem[]>();
+function outlineOf(buffer: Buffer): OutlineItem[] {
+  if (!buffer.path || !/\.frc$/i.test(buffer.path)) return [];
+  const doc = buffer.state.doc;
+  let items = outlines.get(doc);
+  if (!items) {
+    items = outline(buffer.state);
+    outlines.set(doc, items);
+  }
+  return items;
+}
+
+const docItems = new DocumentItems(document.body);
+
+/** Show Document Items (⌃6 / clicking the jump bar): the file's symbols to jump to. */
+function showDocumentItems() {
+  const buffer = editor.active;
+  if (!buffer) return;
+  const items = outlineOf(buffer);
+  const here = outlinePath(items, buffer.state.selection.main.head);
+  const box = ui.jumpbar.getBoundingClientRect();
+  const el = document.getElementById("doc-items")!;
+  el.style.left = `${box.left + 8}px`;
+  el.style.top = `${box.bottom + 2}px`;
+  docItems.show(items, here[here.length - 1] ?? null, (item) => {
+    editor.activate(buffer);
+    editor.select(item.from, item.to);
+    editor.view.dispatch({ effects: EditorView.scrollIntoView(item.from, { y: "center" }) });
+    editor.view.focus();
+  });
+}
+ui.jumpbar.addEventListener("click", (e) => {
+  if ((e.target as HTMLElement).closest(".crumb")) showDocumentItems();
+});
+
+/** The Fractal symbol at the cursor, or a reason there isn't one. */
+async function symbolAtCursor(action: string) {
+  const buffer = editor.active;
+  if (!buffer?.path || !/\.frc$/i.test(buffer.path)) {
+    await message(`${action} works in Fractal (.frc) files.`, { title: action, kind: "info" });
+    return null;
+  }
+  const found = symbolAt(buffer.state, buffer.state.selection.main.head);
+  if (!found) {
+    await message("Put the cursor on a name (a function, class, variable or parameter) first.", { title: action, kind: "info" });
+    return null;
+  }
+  return { buffer, symbol: found.symbol };
+}
+
+/** Find References (⌃⇧⌘F): every use of the symbol at the cursor, in the Find navigator. */
+async function findReferences() {
+  const found = await symbolAtCursor("Find References");
+  if (!found) return;
+  const { buffer, symbol } = found;
+  const state = buffer.state;
+  const refs = references(state, symbol);
+  const byLine = new Map<number, [number, number][]>();
+  for (const r of refs) {
+    const line = state.doc.lineAt(r.from);
+    const list = byLine.get(line.number) ?? [];
+    list.push([r.from - line.from, r.to - line.from]);
+    byLine.set(line.number, list);
+  }
+  const root = tree.rootPath;
+  const path = buffer.path!;
+  showPane("find");
+  ui.app.classList.remove("sidebar-hidden");
+  find.showResults(`${refs.length} ${refs.length === 1 ? "reference" : "references"} to ${symbol.name}`, [
+    {
+      path,
+      relative: root && path.startsWith(root + "/") ? path.slice(root.length + 1) : buffer.name,
+      lines: [...byLine].map(([line, ranges]) => ({ line, text: state.doc.line(line).text, ranges })),
+    },
+  ]);
+}
+
+/** Rename Symbol…: ask for the new name, check it, change every reference (one undoable edit). */
+async function renameSymbol() {
+  const found = await symbolAtCursor("Rename Symbol");
+  if (!found) return;
+  const { buffer, symbol } = found;
+  const answer = await prompt({ title: `Rename ${symbol.kind} “${symbol.name}”`, value: symbol.name, confirm: "Rename" });
+  const name = answer?.value.trim();
+  if (!name || name === symbol.name || !editor.buffers.includes(buffer)) return;
+  const problem = renameProblem(buffer.state, symbol, name);
+  if (problem) {
+    await message(problem, { title: "Can't rename", kind: "warning" });
+    return;
+  }
+  const refs = references(buffer.state, symbol);
+  buffer.dispatch({ changes: refs.map((r) => ({ from: r.from, to: r.to, insert: name })), userEvent: "input.rename" });
+}
 
 const agent = new AgentPanel({
   workspace: () => tree.rootPath,
@@ -464,7 +597,8 @@ function renderConsole() {
 /** Xcode-style breadcrumb: workspace › folders › file. */
 let lastCrumbs = "";
 function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
-  const key = `${workspace}|${buffer?.id}|${buffer?.path}`;
+  const symbolPath = buffer ? outlinePath(outlineOf(buffer), buffer.state.selection.main.head) : [];
+  const key = `${workspace}|${buffer?.id}|${buffer?.path}|${symbolPath.map((s) => s.name).join(".")}`;
   if (key === lastCrumbs) return;
   lastCrumbs = key;
 
@@ -490,6 +624,17 @@ function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
     crumb.append(fileIcon(part, !last), label);
     ui.jumpbar.append(crumb);
   });
+  // Where the cursor is: class › function (click for Document Items).
+  for (const item of symbolPath) {
+    const sep = icon("chevron");
+    sep.className = "sep";
+    const crumb = document.createElement("span");
+    crumb.className = "crumb symbol";
+    const label = document.createElement("span");
+    label.textContent = item.name;
+    crumb.append(kindBadge(item.kind), label);
+    ui.jumpbar.append(sep, crumb);
+  }
 }
 
 // ---------- Settings ----------
@@ -763,7 +908,7 @@ async function onDiskChange({ path, kind }: DiskChange) {
 // ---------- Sidebar ----------
 
 ui.toggleSidebar.innerHTML = icons.sidebar;
-document.querySelector(".qo-icon")!.innerHTML = icons.search;
+document.querySelector("#quick-open .qo-icon")!.innerHTML = icons.search;
 
 type Pane = "project" | "git" | "find";
 const navTabs = [...document.querySelectorAll<HTMLButtonElement>(".nav-tab")];
@@ -866,6 +1011,10 @@ const menuActions: Record<string, () => unknown> = {
   "font-smaller": () => changeSettings({ fontSize: settings.fontSize - 1 }),
   "font-reset": () => changeSettings({ fontSize: defaultSettings.fontSize }),
   "jump-to-definition": () => editor.run(jumpToDefinition),
+  "edit-all-in-scope": () => editor.run(editAllInScope),
+  "find-references": () => findReferences(),
+  "rename-symbol": () => renameSymbol(),
+  "document-items": () => showDocumentItems(),
   "next-issue": () => editor.run(nextDiagnostic),
   "previous-issue": () => editor.run(previousDiagnostic),
   build: () => runner.build(false),
@@ -882,6 +1031,7 @@ const menuActions: Record<string, () => unknown> = {
   "new-branch": () => pickBranch(true),
   "rename-branch": () => renameBranch(),
   "new-tag": () => createTag(),
+  "command-palette": () => palette.show(),
   "git-merge": () => pickBranch("merge"),
   "git-rebase": () => pickBranch("rebase"),
   "git-commit": () => focusPane("git"),
@@ -905,7 +1055,7 @@ const menuActions: Record<string, () => unknown> = {
 const EDITOR_COMMANDS = new Set([
   "undo", "redo", "find", "find-next", "find-previous", "goto-line", "toggle-comment", "shift-left",
   "shift-right", "move-line-up", "move-line-down", "fold", "unfold", "fold-all", "unfold-all",
-  "jump-to-definition", "next-issue", "previous-issue", "find-replace",
+  "jump-to-definition", "next-issue", "previous-issue", "find-replace", "edit-all-in-scope",
 ]);
 
 void listen<string>("menu", (e) => {
@@ -918,6 +1068,14 @@ void listen<string>("menu", (e) => {
     return;
   }
   if (id.startsWith("recent:")) return void guard(() => openRecent(id.slice("recent:".length)));
+  void guard(() => menuActions[id]?.());
+});
+
+// ---------- Command palette (⇧⌘P) ----------
+
+const palette = new CommandPalette((id) => {
+  // Editor commands act on the editor, which the palette's field had focus from.
+  if (EDITOR_COMMANDS.has(id)) editor.view.focus();
   void guard(() => menuActions[id]?.());
 });
 void listen("open-requested", () => void guard(handleOpenRequests));

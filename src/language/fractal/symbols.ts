@@ -252,3 +252,116 @@ export function docComment(state: EditorState, symbol: FractalSymbol): string {
   }
   return lines.join("\n");
 }
+
+// ---------- References, outline ----------
+
+export interface Reference {
+  from: number;
+  to: number;
+  /** This occurrence is the definition itself. */
+  definition: boolean;
+}
+
+/** Name nodes that can refer to a symbol (or define one). */
+const REFERENCE_NODES = new Set(["VariableName", "TypeName", "PropertyName", ...Object.values(NAME_NODES)]);
+
+/** Is `a` the same definition as `b`? (Symbols are rebuilt on each lookup.) */
+const same = (a: FractalSymbol, b: FractalSymbol) => a.from === b.from && a.to === b.to;
+
+/**
+ * Every place in the file that refers to `symbol` (its definition
+ * included), in document order — resolved with the same scoping as Jump to
+ * Definition, so a shadowing local or another class's member isn't counted.
+ */
+export function references(state: EditorState, symbol: FractalSymbol): Reference[] {
+  const out: Reference[] = [];
+  const tree = syntaxTree(state);
+  tree.iterate({
+    enter: (n) => {
+      if (!REFERENCE_NODES.has(n.name)) return;
+      if (n.to - n.from !== symbol.to - symbol.from || state.sliceDoc(n.from, n.to) !== symbol.name) return;
+      const found = symbolAt(state, n.from);
+      if (found && same(found.symbol, symbol)) out.push({ from: n.from, to: n.to, definition: n.from === symbol.from });
+    },
+  });
+  return out;
+}
+
+export interface OutlineItem {
+  name: string;
+  kind: SymbolKind;
+  /** The definition's name (to jump to). */
+  from: number;
+  to: number;
+  /** The whole definition (to tell which one the cursor is in). */
+  start: number;
+  end: number;
+  detail: string;
+  children: OutlineItem[];
+}
+
+/** The file's definitions in order: globals, functions and classes (with their members). */
+export function outline(state: EditorState): OutlineItem[] {
+  const program = syntaxTree(state).topNode;
+  const item = (symbol: FractalSymbol, children: OutlineItem[] = []): OutlineItem => {
+    const whole = symbol.node.parent?.name === "DecoratedDefinition" || symbol.node.parent?.name === "Member" ? symbol.node.parent : symbol.node;
+    return {
+      name: symbol.name,
+      kind: symbol.kind,
+      from: symbol.from,
+      to: symbol.to,
+      start: whole.from,
+      end: whole.to,
+      detail: signature(state, symbol),
+      children,
+    };
+  };
+  const out: OutlineItem[] = [];
+  const add = (def: SyntaxNode) => {
+    const symbol = symbolFor(state, def);
+    if (!symbol) return;
+    out.push(item(symbol, def.name === "ClassDefinition" ? classMembers(state, def).map((m) => item(m)) : []));
+  };
+  for (const node of children(program)) {
+    if (node.name === "DefineBlock") {
+      for (const entry of children(node)) {
+        const def = unwrap(entry);
+        if (def) add(def);
+      }
+    } else if (node.name === "VariableDefinition") {
+      add(node);
+    }
+  }
+  return out;
+}
+
+/** The innermost outline items containing `pos` (outermost first), e.g. [class Point, fn length]. */
+export function outlinePath(items: OutlineItem[], pos: number): OutlineItem[] {
+  for (const it of items) {
+    if (pos >= it.start && pos <= it.end) return [it, ...outlinePath(it.children, pos)];
+  }
+  return [];
+}
+
+/** Fractal's reserved words (the grammar's `kw<…>`): not usable as names. */
+export const KEYWORDS = new Set(
+  ("fn let const class public private return if else while loop break continue and or true false null this " +
+    "i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str external internal").split(" "),
+);
+
+/**
+ * Why `name` can't replace `symbol`'s name (null if it can): not an
+ * identifier, a keyword, or already the name of something visible there.
+ */
+export function renameProblem(state: EditorState, symbol: FractalSymbol, name: string): string | null {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return "Use letters, digits and _, starting with a letter or _.";
+  if (KEYWORDS.has(name)) return `“${name}” is a keyword.`;
+  if (name === symbol.name) return null;
+  // Clash where the symbol is defined, or where it's used.
+  const places = [symbol.from, ...references(state, symbol).map((r) => r.from)];
+  for (const pos of places) {
+    const clash = visibleSymbols(state, pos).find((s) => s.name === name && !same(s, symbol));
+    if (clash) return `“${name}” is already used here (${clash.kind} on line ${state.doc.lineAt(clash.from).number}).`;
+  }
+  return null;
+}

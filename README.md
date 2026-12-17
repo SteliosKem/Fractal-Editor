@@ -70,6 +70,9 @@ src/                 frontend (TypeScript, Vite)
   ui/branches.ts     the branch picker (switch / create)
   ui/history.ts      commit history (and per-file history)
   ui/prompt.ts       a one-line question sheet
+  ui/palette.ts      the command palette
+  ui/docitems.ts     Show Document Items (the file's outline)
+  language/fractal/workspace-symbols.ts  symbol index for Open Quickly
   editor/blame.ts    Show Authors (git blame) column
   editor/conflicts.ts  merge-conflict tinting and Accept actions
 src-tauri/           backend (Rust)
@@ -94,6 +97,7 @@ src-tauri/           backend (Rust)
 
 | Action  | Shortcut          |
 | ------- | ----------------- |
+| Command Palette | Cmd/Ctrl+Shift+P |
 | New     | Cmd/Ctrl+N        |
 | New Project | Cmd/Ctrl+Shift+N |
 | Welcome Screen | Cmd/Ctrl+Shift+1 |
@@ -117,6 +121,9 @@ src-tauri/           backend (Rust)
 | Rename (navigator) | F2 |
 | Move to Trash (navigator) | Cmd/Ctrl+Backspace or Delete |
 | Jump to Definition | Ctrl+Cmd+J or Cmd-click (F12 / Ctrl-click elsewhere) |
+| Find References | Ctrl+Shift+Cmd+F (Shift+F12 elsewhere) |
+| Edit All in Scope | Ctrl+Cmd+E |
+| Show Document Items | Ctrl+6 |
 | Next / Previous Issue | Cmd/Ctrl+' / Cmd/Ctrl+Shift+' |
 | Run / Build / Stop | Cmd/Ctrl+R / Cmd/Ctrl+B / Cmd/Ctrl+. |
 | Show Console | Cmd/Ctrl+Shift+Y |

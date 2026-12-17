@@ -11,7 +11,8 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { docComment, signature, symbolAt } from "./symbols";
+import { docComment, references, signature, symbolAt } from "./symbols";
+import { EditorSelection } from "@codemirror/state";
 
 const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
 /** ⌘ on macOS, Ctrl elsewhere: the "jump" modifier. */
@@ -34,6 +35,25 @@ function jumpFrom(view: EditorView, pos: number): boolean {
 
 /** Jump to the definition of the name at the cursor (⌃⌘J). */
 export const jumpToDefinition: Command = (view) => jumpFrom(view, view.state.selection.main.head);
+
+/**
+ * Edit All in Scope (⌃⌘E, as in Xcode): select every reference to the
+ * symbol at the cursor, so typing renames them all at once.
+ */
+export const editAllInScope: Command = (view) => {
+  const head = view.state.selection.main.head;
+  const found = symbolAt(view.state, head);
+  if (!found) return false;
+  const refs = references(view.state, found.symbol);
+  if (!refs.length) return false;
+  const main = Math.max(0, refs.findIndex((r) => head >= r.from && head <= r.to));
+  view.dispatch({
+    selection: EditorSelection.create(refs.map((r) => EditorSelection.range(r.from, r.to)), main),
+    userEvent: "select.scope",
+  });
+  view.focus();
+  return true;
+};
 
 /** ⌘-click jumps; holding ⌘ underlines what can be jumped to, like Xcode. */
 const jumpLinks = ViewPlugin.fromClass(

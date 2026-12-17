@@ -133,6 +133,28 @@ export class FindNavigator {
     });
   }
 
+  /**
+   * Show results computed elsewhere (e.g. Find References) in the same
+   * list: `lines` are [path, relative, 1-based line, line text, [from, to] columns].
+   */
+  showResults(summary: string, groups: { path: string; relative: string; lines: { line: number; text: string; ranges: [number, number][] }[] }[]) {
+    this.clear();
+    for (const g of groups) {
+      const matches = g.lines.map(({ line, text, ranges }) => {
+        const indent = text.length - text.trimStart().length;
+        return {
+          line,
+          col: ranges[0][0],
+          col_end: ranges[0][1],
+          preview: text.trimStart(),
+          ranges: ranges.map(([a, b]) => [a - indent, b - indent] as [number, number]),
+        };
+      });
+      this.appendFile({ path: g.path, relative: g.relative, matches });
+    }
+    this.summary.textContent = summary;
+  }
+
   /** Show or hide the Replace field. */
   setReplaceShown(shown: boolean, focus = true) {
     this.replaceShown = shown;

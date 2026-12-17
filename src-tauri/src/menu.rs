@@ -14,6 +14,12 @@ const JUMP_TO_DEFINITION: &str = "Ctrl+Cmd+J";
 #[cfg(not(target_os = "macos"))]
 const JUMP_TO_DEFINITION: &str = "F12";
 
+/// Xcode: ⌃⇧⌘F. Elsewhere that would be Ctrl+Shift+F (Find in Workspace), so VS Code's Shift+F12.
+#[cfg(target_os = "macos")]
+const FIND_REFERENCES: &str = "Ctrl+Shift+Cmd+F";
+#[cfg(not(target_os = "macos"))]
+const FIND_REFERENCES: &str = "Shift+F12";
+
 /// Menu ids starting with this open the path that follows.
 const RECENT_PREFIX: &str = "recent:";
 
@@ -26,15 +32,81 @@ pub struct RecentFile {
     label: String,
 }
 
+/// Shortcuts by menu item id (for the command palette: muda doesn't read them back).
+static SHORTCUTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
 fn item<R: Runtime>(
     app: &AppHandle<R>,
     id: &str,
     text: &str,
     accelerator: &str,
 ) -> tauri::Result<MenuItem<R>> {
+    SHORTCUTS
+        .lock()
+        .unwrap()
+        .insert(id.to_string(), accelerator.to_string());
     MenuItemBuilder::with_id(id, text)
         .accelerator(accelerator)
         .build(app)
+}
+
+/// A menu command, for the command palette.
+#[derive(serde::Serialize, Debug)]
+pub struct MenuCommand {
+    id: String,
+    title: String,
+    /// Where it lives, e.g. ["Source Control"].
+    path: Vec<String>,
+    /// As written in the menu ("CmdOrCtrl+Shift+F"), if it has one.
+    shortcut: Option<String>,
+    enabled: bool,
+}
+
+fn collect<R: Runtime>(
+    items: Vec<tauri::menu::MenuItemKind<R>>,
+    path: &mut Vec<String>,
+    out: &mut Vec<MenuCommand>,
+) {
+    use tauri::menu::MenuItemKind;
+    for item in items {
+        match item {
+            MenuItemKind::Submenu(sub) => {
+                let title = sub.text().unwrap_or_default();
+                if title == "Open Recent" {
+                    continue; // file names, not commands
+                }
+                path.push(title);
+                collect(sub.items().unwrap_or_default(), path, out);
+                path.pop();
+            }
+            MenuItemKind::MenuItem(m) => {
+                let id = m.id().0.clone();
+                out.push(MenuCommand {
+                    title: m
+                        .text()
+                        .unwrap_or_default()
+                        .trim_end_matches('…')
+                        .to_string(),
+                    path: path.clone(),
+                    shortcut: SHORTCUTS.lock().unwrap().get(&id).cloned(),
+                    enabled: m.is_enabled().unwrap_or(true),
+                    id,
+                });
+            }
+            _ => {} // separators, system items (Copy, Paste, Quit…)
+        }
+    }
+}
+
+/// Every command in the app menu (the command palette lists these).
+#[tauri::command]
+pub fn menu_commands<R: Runtime>(app: AppHandle<R>) -> Vec<MenuCommand> {
+    let mut out = Vec::new();
+    if let Some(menu) = app.menu() {
+        collect(menu.items().unwrap_or_default(), &mut Vec::new(), &mut out);
+    }
+    out
 }
 
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -172,6 +244,25 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .item(&item(
             app,
+            "find-references",
+            "Find References",
+            FIND_REFERENCES,
+        )?)
+        .item(&item(
+            app,
+            "edit-all-in-scope",
+            "Edit All in Scope",
+            "Ctrl+CmdOrCtrl+E",
+        )?)
+        .item(&MenuItemBuilder::with_id("rename-symbol", "Rename Symbol…").build(app)?)
+        .item(&item(
+            app,
+            "document-items",
+            "Show Document Items",
+            "Ctrl+6",
+        )?)
+        .item(&item(
+            app,
             "next-issue",
             "Jump to Next Issue",
             "CmdOrCtrl+'",
@@ -191,6 +282,13 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?);
 
     let view = SubmenuBuilder::new(app, "View")
+        .item(&item(
+            app,
+            "command-palette",
+            "Command Palette…",
+            "CmdOrCtrl+Shift+P",
+        )?)
+        .separator()
         .item(&item(
             app,
             "toggle-sidebar",
@@ -377,6 +475,10 @@ const EDITOR_ONLY: &[&str] = &[
     "fold-all",
     "unfold-all",
     "jump-to-definition",
+    "find-references",
+    "edit-all-in-scope",
+    "rename-symbol",
+    "document-items",
     "next-issue",
     "previous-issue",
     "save",

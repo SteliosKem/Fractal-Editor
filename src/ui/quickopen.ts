@@ -5,8 +5,29 @@ export interface QuickOpenItem {
   path: string;
   /** Shown text: workspace-relative path (or full path outside it). */
   relative: string;
-  /** Matched character (code point) indices into `relative`. */
+  /** Matched character (code point) indices into `relative` (or into the symbol's name). */
   indices: number[];
+  /** A symbol in the file (Open Quickly finds those too), with where it is. */
+  symbol?: { name: string; kind: string; detail: string; container: string | null; line: number; col: number };
+}
+
+/** One letter per kind, as in Xcode's symbol icons. */
+export const KIND_LETTER: Record<string, string> = {
+  function: "ƒ",
+  method: "M",
+  class: "C",
+  field: "P",
+  variable: "V",
+  constant: "K",
+  parameter: "p",
+};
+
+export function kindBadge(kind: string): HTMLElement {
+  const badge = document.createElement("span");
+  badge.className = `sym-badge kind-${kind}`;
+  badge.textContent = KIND_LETTER[kind] ?? "?";
+  badge.title = kind;
+  return badge;
 }
 
 const LIMIT = 50;
@@ -26,8 +47,10 @@ export class QuickOpen {
 
   constructor(
     root: HTMLElement,
-    private open: (path: string) => void,
+    private open: (path: string, line?: number, col?: number) => void,
     private suggestions: () => QuickOpenItem[],
+    /** Symbols matching a query (workspace-wide), best first. */
+    private symbols: (query: string) => Promise<QuickOpenItem[]> = async () => [],
   ) {
     this.overlay = root;
     this.input = root.querySelector("#quick-open-input")!;
@@ -69,9 +92,22 @@ export class QuickOpen {
   private async update() {
     const seq = ++this.seq;
     const query = this.input.value.trim();
-    const items = query
-      ? await invoke<QuickOpenItem[]>("quick_open", { query, limit: LIMIT }).catch(() => [])
-      : this.suggestions();
+    let items: QuickOpenItem[];
+    if (query) {
+      const [found, matched] = await Promise.all([
+        invoke<QuickOpenItem[] | null>("quick_open", { query, limit: LIMIT }).catch(() => null),
+        this.symbols(query).catch(() => null),
+      ]);
+      const files = found ?? [];
+      const symbols = matched ?? [];
+      // A name typed as such ("main", "Point") wants the symbol; "main.frc" or "src/" the file.
+      const fileish = /[./\\]/.test(query);
+      const strong = symbols.filter((s) => s.symbol!.name.toLowerCase().startsWith(query.toLowerCase()));
+      const rest = symbols.filter((s) => !strong.includes(s));
+      items = fileish ? [...files, ...strong, ...rest] : [...strong, ...files, ...rest];
+    } else {
+      items = this.suggestions();
+    }
     if (seq !== this.seq) return; // a newer keystroke already answered
     this.items = items;
     this.selected = 0;
@@ -101,7 +137,7 @@ export class QuickOpen {
   private choose(i: number) {
     const item = this.items[i];
     this.hide(false);
-    this.open(item.path);
+    this.open(item.path, item.symbol?.line, item.symbol?.col);
   }
 
   private indexAt(target: EventTarget | null) {
@@ -118,6 +154,7 @@ export class QuickOpen {
   private render() {
     this.list.replaceChildren(
       ...this.items.map((item, i) => {
+        if (item.symbol) return this.symbolRow(item, i);
         const chars = Array.from(item.relative);
         const slash = chars.lastIndexOf("/");
         const matched = new Set(item.indices);
@@ -134,6 +171,24 @@ export class QuickOpen {
       }),
     );
     this.list.hidden = this.items.length === 0;
+  }
+
+  private symbolRow(item: QuickOpenItem, i: number) {
+    const s = item.symbol!;
+    const row = document.createElement("div");
+    row.className = "qo-item qo-symbol" + (i === this.selected ? " selected" : "");
+    row.dataset.index = String(i);
+    row.title = s.detail;
+    const text = document.createElement("div");
+    text.className = "qo-text";
+    const chars = Array.from(s.name);
+    text.append(highlight(chars, 0, chars.length, new Set(item.indices), "qo-name"));
+    const where = document.createElement("span");
+    where.className = "qo-dir";
+    where.textContent = `${s.container ? `${s.container} · ` : ""}${item.relative}:${s.line}`;
+    text.append(where);
+    row.append(kindBadge(s.kind), text);
+    return row;
   }
 }
 

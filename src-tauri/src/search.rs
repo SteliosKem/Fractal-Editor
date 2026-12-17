@@ -57,6 +57,26 @@ pub fn fuzzy_match(files: &[String], query: &str, limit: usize) -> Vec<(String, 
         .collect()
 }
 
+/// Workspace files with this extension (not ignored), absolute; for the
+/// symbol index. At most `limit`.
+#[tauri::command]
+pub fn workspace_files(
+    extension: String,
+    limit: usize,
+    workspace: State<'_, Workspace>,
+) -> Vec<PathBuf> {
+    let Some((root, files)) = workspace.files() else {
+        return Vec::new();
+    };
+    let suffix = format!(".{}", extension.to_lowercase());
+    files
+        .iter()
+        .filter(|f| f.to_lowercase().ends_with(&suffix))
+        .take(limit)
+        .map(|f| root.join(f))
+        .collect()
+}
+
 #[tauri::command]
 pub async fn quick_open(
     query: String,

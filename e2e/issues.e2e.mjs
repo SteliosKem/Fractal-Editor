@@ -775,6 +775,122 @@ try {
     }
   });
 
+  await check("Fractal navigation: symbols in Open Quickly, references, edit in scope, rename, document items", async () => {
+    const SRC = [
+      "<define>",
+      "fn add(a: i32, b: i32): i32 {",
+      "    return a + b;",
+      "}",
+      "class Point {",
+      "    public let x: i32;",
+      "    public fn length(): i32 {",
+      "        return x;",
+      "    }",
+      "}",
+      "fn main(): i32 {",
+      "    let total = add(1, 2);",
+      "    return add(total, 3);",
+      "}",
+      "<!define>",
+      "",
+    ].join("\n");
+    const UTIL = "<define>\nfn helper(): i32 {\n    return 0;\n}\n<!define>\n";
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 760 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript((files) => {
+      window.__e2eFiles = files;
+    }, { "/p/util.frc": UTIL, "/p/main.frc": SRC });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector(".tab.active");
+      const content = () => fresh.locator(".cm-content").textContent();
+
+      // Open Quickly finds symbols in any .frc file.
+      await fresh.evaluate(() => window.__test.emit("menu", "open-quickly"));
+      assert.equal(await fresh.locator("#quick-open .qo-icon svg").count(), 1, "Open Quickly has its search icon");
+      await fresh.fill("#quick-open-input", "help");
+      await fresh.waitForSelector(".qo-symbol");
+      assert.match(await fresh.locator(".qo-symbol").first().textContent(), /ƒhelperutil\.frc:2/);
+      await fresh.fill("#quick-open-input", "add");
+      await fresh.waitForFunction(() => /^ƒadd/.test(document.querySelector(".qo-item")?.textContent ?? ""));
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/symbols-quick-open.png` });
+      await fresh.press("#quick-open-input", "Enter");
+      await fresh.waitForFunction(() => /main\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      // The jump bar shows the function the cursor is in.
+      await fresh.waitForSelector("#jumpbar .crumb.symbol");
+      assert.equal(await fresh.locator("#jumpbar .crumb.symbol").textContent(), "ƒadd");
+
+      // Find References: the definition and both calls.
+      await fresh.evaluate(() => window.__test.emit("menu", "find-references"));
+      await fresh.waitForSelector("#find-navigator:not([hidden]) .find-match");
+      assert.equal(await fresh.locator("#find-summary").textContent(), "3 references to add");
+      assert.equal(await fresh.locator(".find-match").count(), 3);
+
+      // Edit All in Scope: every occurrence selected; typing renames them all.
+      await fresh.click(".cm-content");
+      await fresh.evaluate(() => window.__test.emit("menu", "open-quickly"));
+      await fresh.fill("#quick-open-input", "add");
+      await fresh.waitForFunction(() => /^ƒadd/.test(document.querySelector(".qo-item")?.textContent ?? ""));
+      await fresh.press("#quick-open-input", "Enter");
+      await fresh.waitForTimeout(150);
+      await fresh.evaluate(() => window.__test.emit("menu", "edit-all-in-scope"));
+      await fresh.keyboard.type("sum");
+      let text = await content();
+      assert.equal((text.match(/\bsum\(/g) ?? []).length, 3, text);
+      assert.doesNotMatch(text, /\badd\(/);
+
+      // Rename Symbol: a clash is refused; a free name renames all three.
+      await fresh.evaluate(() => window.__test.emit("menu", "rename-symbol"));
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      assert.equal(await fresh.inputValue("#prompt-input"), "sum");
+      await fresh.fill("#prompt-input", "main");
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForFunction(() => window.__test.dialogs.some((d) => /“main” is already used here/.test(d)));
+      assert.equal(((await content()).match(/\bsum\(/g) ?? []).length, 3, "nothing changed");
+      await fresh.evaluate(() => window.__test.emit("menu", "rename-symbol"));
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      await fresh.fill("#prompt-input", "plus");
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForFunction(() => (document.querySelector(".cm-content").textContent.match(/\bplus\(/g) ?? []).length === 3);
+
+      // Document Items: filter, jump; the jump bar follows (class › method).
+      await fresh.evaluate(() => window.__test.emit("menu", "document-items"));
+      await fresh.waitForSelector("#doc-items:not([hidden]) .doc-item");
+      assert.deepEqual(await fresh.locator(".doc-item-name").allTextContents(), ["plus", "Point", "x", "length", "main"]);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/document-items.png` });
+      await fresh.keyboard.type("len");
+      await fresh.keyboard.press("Enter");
+      await fresh.waitForSelector("#doc-items", { state: "hidden" });
+      await fresh.waitForFunction(() => document.querySelectorAll("#jumpbar .crumb.symbol").length === 2);
+      assert.deepEqual(await fresh.locator("#jumpbar .crumb.symbol").allTextContents(), ["CPoint", "Mlength"]);
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  await check("the command palette finds a command by name and runs it", async () => {
+    await page.evaluate(() => window.__test.emit("menu", "command-palette"));
+    await page.waitForSelector("#command-palette:not([hidden]) .cp-item");
+    await page.fill("#command-input", "toggle nav");
+    const first = page.locator(".cp-item").first();
+    assert.equal(await first.locator(".cp-title").textContent(), "Toggle Navigator");
+    assert.equal(await first.locator(".cp-path").textContent(), "View");
+    assert.equal(await first.locator(".cp-keys").textContent(), "⌘0");
+    await shot("palette");
+    const hidden = () => page.evaluate(() => document.getElementById("app").classList.contains("sidebar-hidden"));
+    const before = await hidden();
+    await page.press("#command-input", "Enter");
+    await page.waitForSelector("#command-palette", { state: "hidden" });
+    assert.equal(await hidden(), !before, "it ran");
+    // Next time, the command just used comes first.
+    await page.evaluate(() => window.__test.emit("menu", "command-palette"));
+    await page.waitForSelector("#command-palette:not([hidden]) .cp-item");
+    assert.equal(await page.locator(".cp-item .cp-title").first().textContent(), "Toggle Navigator");
+    await page.press("#command-input", "Enter"); // and back
+    await page.waitForSelector("#command-palette", { state: "hidden" });
+    assert.equal(await hidden(), before);
+  });
+
   await check("no page errors", () => assert.deepEqual(pageErrors, []));
 } finally {
   await browser.close();

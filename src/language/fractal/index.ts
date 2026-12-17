@@ -22,7 +22,7 @@ import { parser } from "./fractal.grammar";
 import { fractalIntelligence } from "./intelligence";
 import { signature, visibleSymbols, type SymbolKind } from "./symbols";
 
-export { jumpToDefinition, syntaxDiagnostics } from "./intelligence";
+export { editAllInScope, jumpToDefinition, syntaxDiagnostics } from "./intelligence";
 
 /** Fractal (.frc): https://github.com/SteliosKem/Fractal */
 export const fractalLanguage = LRLanguage.define({
