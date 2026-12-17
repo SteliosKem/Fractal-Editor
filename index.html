@@ -30,6 +30,11 @@
             <button id="git-push" class="git-icon-button" title="Push"></button>
             <button id="git-refresh" class="git-icon-button" title="Refresh"></button>
           </div>
+          <div class="git-modes" role="tablist">
+            <button class="git-mode active" data-mode="changes">Changes</button>
+            <button class="git-mode" data-mode="history">History</button>
+          </div>
+          <div id="git-changes-view">
           <div id="git-commit-box">
             <textarea id="git-message" rows="2" placeholder="Commit message (⌘⏎ to commit)" spellcheck="true"></textarea>
             <div class="git-commit-row">
@@ -39,6 +44,11 @@
           </div>
           <div id="git-changes"></div>
           <div id="git-empty" hidden></div>
+          </div>
+          <div id="git-history" hidden>
+            <div id="git-history-filter" hidden></div>
+            <div id="git-history-list"></div>
+          </div>
         </section>
         <section id="find-navigator" class="nav-pane" data-pane="find" hidden>
           <div class="find-field">
@@ -224,6 +234,18 @@
         <div class="np-buttons">
           <button type="button" id="np-cancel">Cancel</button>
           <button type="submit" id="np-create" class="primary">Create</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="prompt" hidden>
+      <form class="np-card" role="dialog" autocomplete="off">
+        <h2 id="prompt-title"></h2>
+        <input id="prompt-input" class="prompt-input" type="text" spellcheck="false" />
+        <label id="prompt-check-row" class="prompt-check"><input id="prompt-check" type="checkbox" /> <span id="prompt-check-label"></span></label>
+        <div class="np-buttons">
+          <button type="button" id="prompt-cancel">Cancel</button>
+          <button type="submit" id="prompt-ok" class="primary"></button>
         </div>
       </form>
     </div>

@@ -456,6 +456,237 @@ pub async fn git_create_branch(
     .map_err(|e| e.to_string())?
 }
 
+// ---------- Stash ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Stash {
+    /// 0 for the newest (stash@{0}).
+    pub index: u32,
+    pub message: String,
+    pub date: i64,
+}
+
+pub fn parse_stashes(out: &str) -> Vec<Stash> {
+    out.lines()
+        .filter_map(|line| {
+            let mut f = line.split('\0');
+            let reflog = f.next()?; // stash@{3}
+            let index = reflog
+                .strip_prefix("stash@{")?
+                .strip_suffix('}')?
+                .parse()
+                .ok()?;
+            let message = f.next().unwrap_or("").to_string();
+            let date = f.next().and_then(|d| d.parse().ok()).unwrap_or(0);
+            Some(Stash {
+                index,
+                message,
+                date,
+            })
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn git_stashes(root: PathBuf) -> Result<Vec<Stash>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        git_ok(&root, &["stash", "list", "--format=%gd%x00%gs%x00%ct"])
+            .map(|out| parse_stashes(&out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Stash the working tree (and new files, with `untracked`).
+#[tauri::command]
+pub async fn git_stash_push(root: PathBuf, message: String, untracked: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["stash", "push", "--quiet"];
+        if untracked {
+            args.push("--include-untracked");
+        }
+        let message = message.trim().to_string();
+        if !message.is_empty() {
+            args.extend(["--message", &message]);
+        }
+        git_ok(&root, &args).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// apply / pop / drop one stash.
+#[tauri::command]
+pub async fn git_stash_action(root: PathBuf, action: String, index: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = format!("stash@{{{index}}}");
+        match action.as_str() {
+            "apply" | "pop" | "drop" => {
+                git_ok(&root, &["stash", &action, "--quiet", &name]).map(|_| ())
+            }
+            other => Err(format!("Unknown stash action {other}")),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------- History ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Commit {
+    pub hash: String,
+    pub short: String,
+    pub subject: String,
+    pub body: String,
+    pub author: String,
+    pub email: String,
+    pub date: i64,
+    /// Branches / tags pointing here ("HEAD -> main", "origin/main", "tag: v1").
+    pub refs: Vec<String>,
+    pub parents: Vec<String>,
+}
+
+const RECORD: char = '\u{1e}';
+const FIELD: char = '\u{1f}';
+
+pub fn parse_log(out: &str) -> Vec<Commit> {
+    out.split(RECORD)
+        .filter_map(|record| {
+            let record = record.trim_start_matches('\n');
+            if record.is_empty() {
+                return None;
+            }
+            let f: Vec<&str> = record.split(FIELD).collect();
+            if f.len() < 9 {
+                return None;
+            }
+            Some(Commit {
+                hash: f[0].into(),
+                short: f[1].into(),
+                subject: f[2].into(),
+                body: f[3].trim().into(),
+                author: f[4].into(),
+                email: f[5].into(),
+                date: f[6].parse().unwrap_or(0),
+                refs: f[7]
+                    .split(", ")
+                    .filter(|r| !r.is_empty())
+                    .map(String::from)
+                    .collect(),
+                // The last field also carries the newline that ends the record.
+                parents: f[8].split_whitespace().map(String::from).collect(),
+            })
+        })
+        .collect()
+}
+
+/// A page of history (newest first), for the repository or one file
+/// (following renames).
+#[tauri::command]
+pub async fn git_log(
+    root: PathBuf,
+    skip: u32,
+    limit: u32,
+    path: Option<PathBuf>,
+) -> Result<Vec<Commit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !has_head(&root) {
+            return Ok(Vec::new());
+        }
+        let format = "--format=%x1e%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%P";
+        let skip = format!("--skip={skip}");
+        let limit = format!("--max-count={limit}");
+        let mut args = vec!["log", format, &skip, &limit];
+        let path_str;
+        if let Some(path) = &path {
+            path_str = path.to_string_lossy().into_owned();
+            args.extend(["--follow", "--", &path_str]);
+        }
+        git_ok(&root, &args).map(|out| parse_log(&out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct CommitFile {
+    /// Absolute path (the new one for a rename).
+    pub path: PathBuf,
+    pub orig: Option<PathBuf>,
+    /// A added, M modified, D deleted, R renamed, C copied, T type change.
+    pub status: char,
+}
+
+pub fn parse_name_status(root: &Path, out: &str) -> Vec<CommitFile> {
+    let mut fields = out.split('\0').filter(|f| !f.is_empty());
+    let mut files = Vec::new();
+    while let Some(code) = fields.next() {
+        let status = code.chars().next().unwrap_or('M');
+        if status == 'R' || status == 'C' {
+            let (Some(from), Some(to)) = (fields.next(), fields.next()) else {
+                break;
+            };
+            files.push(CommitFile {
+                path: root.join(to),
+                orig: Some(root.join(from)),
+                status,
+            });
+        } else if let Some(path) = fields.next() {
+            files.push(CommitFile {
+                path: root.join(path),
+                orig: None,
+                status,
+            });
+        }
+    }
+    files
+}
+
+/// The files a commit changed (compared with its first parent).
+#[tauri::command]
+pub async fn git_commit_files(root: PathBuf, hash: String) -> Result<Vec<CommitFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = git_ok(
+            &root,
+            &[
+                "show",
+                "--format=",
+                "--name-status",
+                "-z",
+                "-M",
+                "--first-parent",
+                "--no-color",
+                &hash,
+            ],
+        )?;
+        Ok(parse_name_status(&root, &out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A file's text at a revision (None if it didn't exist there or isn't text).
+#[tauri::command]
+pub async fn git_file_at(root: PathBuf, rev: String, path: PathBuf) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let rel = path
+            .strip_prefix(&root)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let out = git(&root, &["show", &format!("{rev}:{rel}")]).ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let (text, _) = text::decode(&out.stdout).ok()?;
+        Some(text::normalize_line_endings(&text).0)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +888,110 @@ mod tests {
                     .unwrap_err()
                     .contains("no branch")
             );
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parses_stashes_logs_and_name_status() {
+        let stashes = parse_stashes(
+            "stash@{0}\x00On main: wip\x00300\nstash@{1}\x00WIP on main: abc First\x00200\n",
+        );
+        assert_eq!(stashes.len(), 2);
+        assert_eq!(
+            (
+                stashes[1].index,
+                stashes[1].message.as_str(),
+                stashes[1].date
+            ),
+            (1, "WIP on main: abc First", 200)
+        );
+
+        let log = "\u{1e}h1\u{1f}a1\u{1f}Second\u{1f}\u{1f}Ann\u{1f}ann@x\u{1f}200\u{1f}HEAD -> main, origin/main\u{1f}h0\n\
+                   \u{1e}h0\u{1f}a0\u{1f}First\u{1f}Body line\n\u{1f}Bob\u{1f}bob@x\u{1f}100\u{1f}\u{1f}\n";
+        let commits = parse_log(log);
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].refs, ["HEAD -> main", "origin/main"]);
+        assert_eq!(commits[0].parents, ["h0"]);
+        assert_eq!(commits[1].body, "Body line");
+        assert!(commits[1].parents.is_empty() && commits[1].refs.is_empty());
+
+        let files = parse_name_status(
+            Path::new("/r"),
+            "M\x00a.frc\x00R100\x00old.frc\x00new.frc\x00D\x00gone.frc\x00",
+        );
+        assert_eq!(files.len(), 3);
+        assert_eq!(
+            (files[1].status, files[1].orig.clone()),
+            ('R', Some(PathBuf::from("/r/old.frc")))
+        );
+        assert_eq!(files[2].path, PathBuf::from("/r/gone.frc"));
+    }
+
+    #[test]
+    fn stash_and_history_in_a_real_repo() {
+        let dir = repo("stash");
+        std::fs::write(dir.join("a.frc"), "one\n").unwrap();
+        git_ok(&dir, &["add", "."]).unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
+        std::fs::write(dir.join("a.frc"), "two\n").unwrap();
+        git_ok(&dir, &["commit", "--quiet", "-am", "Second"]).unwrap();
+        tauri::async_runtime::block_on(async {
+            // History: newest first, paged, per file, with changed files and old text.
+            let log = git_log(dir.clone(), 0, 10, None).await.unwrap();
+            assert_eq!(
+                log.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(),
+                ["Second", "First"]
+            );
+            assert_eq!(git_log(dir.clone(), 1, 10, None).await.unwrap().len(), 1);
+            assert_eq!(
+                git_log(dir.clone(), 0, 10, Some(dir.join("a.frc")))
+                    .await
+                    .unwrap()
+                    .len(),
+                2
+            );
+            let files = git_commit_files(dir.clone(), log[0].hash.clone())
+                .await
+                .unwrap();
+            assert_eq!((files.len(), files[0].status), (1, 'M'));
+            let parent = format!("{}^", log[0].hash);
+            assert_eq!(
+                git_file_at(dir.clone(), parent, dir.join("a.frc"))
+                    .await
+                    .as_deref(),
+                Some("one\n")
+            );
+
+            // Stash: push (with a new file), list, pop.
+            std::fs::write(dir.join("a.frc"), "three\n").unwrap();
+            std::fs::write(dir.join("new.frc"), "new\n").unwrap();
+            git_stash_push(dir.clone(), "wip".into(), true)
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(dir.join("a.frc")).unwrap(), "two\n");
+            assert!(!dir.join("new.frc").exists());
+            let stashes = git_stashes(dir.clone()).await.unwrap();
+            assert_eq!(stashes.len(), 1);
+            assert!(
+                stashes[0].message.ends_with("wip"),
+                "{}",
+                stashes[0].message
+            );
+            git_stash_action(dir.clone(), "pop".into(), 0)
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.join("a.frc")).unwrap(),
+                "three\n"
+            );
+            assert!(dir.join("new.frc").exists());
+            assert!(git_stashes(dir.clone()).await.unwrap().is_empty());
+            assert!(
+                git_stash_action(dir.clone(), "pop".into(), 0)
+                    .await
+                    .is_err()
+            ); // nothing left
         });
         std::fs::remove_dir_all(&dir).unwrap();
     }

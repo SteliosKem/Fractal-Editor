@@ -506,6 +506,57 @@ try {
     }
   });
 
+  await check("Git: history, a past commit side by side, file history, stash", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 760 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eTree = true;
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector('.tree-row[data-path="/p/main.frc"].git-modified', { timeout: 5000 });
+      await fresh.evaluate(() => window.__test.emit("menu", "git-history"));
+      await fresh.waitForSelector("#git-history:not([hidden]) .git-commit");
+      assert.equal(await fresh.locator(".git-commit").count(), 3);
+      assert.deepEqual(await fresh.locator(".git-commit").first().locator(".git-ref").allTextContents(), ["main", "origin/main"]);
+      assert.match(await fresh.locator(".git-commit").nth(1).textContent(), /v0\.1Add a variable/);
+      await fresh.locator(".git-commit-head").first().click();
+      await fresh.waitForSelector(".git-commit.open .git-commit-files .git-file");
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-history.png` });
+      await fresh.locator(".git-commit-files .git-file").first().click();
+      await fresh.waitForSelector("#compare:not([hidden]) .cm-merge-b");
+      assert.match(await fresh.locator(".compare-title").textContent(), /main\.frc — before c3c3c3c↔main\.frc — c3c3c3c/);
+      assert.match(await fresh.locator("#compare .cm-merge-a .cm-content").textContent(), /return 1;/);
+      assert.match(await fresh.locator("#compare .cm-merge-b .cm-content").textContent(), /return 0;/);
+      await fresh.click(".compare-done");
+      await fresh.waitForSelector("#compare", { state: "hidden" });
+
+      await fresh.evaluate(() => window.__test.emit("menu", "git-file-history"));
+      await fresh.waitForSelector("#git-history-filter:not([hidden])");
+      assert.match(await fresh.locator("#git-history-filter").textContent(), /History of main\.frc/);
+      await fresh.waitForFunction(() => window.__test.commands.includes("git log /p/main.frc"));
+
+      // Stash: from the Changes group, with a message; then pop it.
+      await fresh.click('.git-mode[data-mode="changes"]');
+      await fresh.locator(".git-group-head", { hasText: "Changes" }).last().hover();
+      await fresh.click('.git-group-head button[title="Stash Changes…"]');
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      assert.equal(await fresh.locator("#prompt-check").isChecked(), true, "new files are included by default");
+      await fresh.fill("#prompt-input", "wip");
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForSelector("#git-stashes .git-stash");
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git stash push wip +untracked"));
+      assert.equal(await fresh.locator("#git-stashes .git-stash .name").textContent(), "wip");
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/git-stash.png` });
+      await fresh.locator("#git-stashes .git-stash").hover();
+      await fresh.click('#git-stashes .git-text-button:text("Pop")');
+      await fresh.waitForSelector("#git-stashes .git-stash", { state: "detached" });
+      assert.ok((await fresh.evaluate(() => window.__test.commands)).includes("git stash pop 0"));
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("assembly and other languages are highlighted", async () => {
     const asm = readFileSync("src/language/__tests__/fixtures/hello.asm", "utf8");
     const rust = 'fn main() {\n    // say hi\n    let name = "Fractal";\n    println!("Hello, {name}!");\n}\n';

@@ -73,6 +73,7 @@ import { SourceControlView } from "./ui/scm";
 import { setGitBase } from "./editor/gitgutter";
 import { CompareView } from "./editor/compare";
 import { BranchPicker } from "./ui/branches";
+import type { Commit, CommitFile } from "./ui/history";
 import {
   acceptAll,
   endReview,
@@ -880,6 +881,9 @@ const menuActions: Record<string, () => unknown> = {
   "git-pull": () => scm.sync("pull"),
   "git-push": () => scm.sync("push"),
   "git-fetch": () => scm.sync("fetch"),
+  "git-stash": () => scm.stash(),
+  "git-history": () => showHistory(false),
+  "git-file-history": () => showHistory(true),
   "find-in-workspace": () => focusPane("find"),
   "open-quickly": () => quickOpen.show(),
   "next-tab": () => editor.cycle(1),
@@ -940,6 +944,7 @@ const scm = new SourceControlView(git, {
   workspace: gitDir,
   open: (path) => void guard(() => openPath(path)),
   compare: (path) => void guard(() => compareWithHead(path)),
+  compareCommit: (commit, file) => void guard(() => compareCommit(commit, file)),
   confirm: async (text, title, yes) => {
     const choice = await message(text, { title, kind: "warning", buttons: { ok: yes, cancel: "Cancel" } });
     return choice === yes || choice === "Ok";
@@ -1066,10 +1071,44 @@ async function compareWithHead(path = editor.active?.path) {
 }
 window.addEventListener("git-compare", () => void guard(() => compareWithHead()));
 
+/** A file before and after a past commit, side by side (both read-only). */
+async function compareCommit(commit: Commit, file: CommitFile) {
+  const root = git.status?.root;
+  if (!root) return;
+  const at = async (rev: string, path: string) =>
+    (await invoke<string | null>("git_file_at", { root, rev, path }).catch(() => null)) ?? "";
+  const parent = commit.parents[0];
+  const before = file.status === "A" || !parent ? "" : await at(parent, file.orig ?? file.path);
+  const after = file.status === "D" ? "" : await at(commit.hash, file.path);
+  const name = baseName(file.path);
+  compare.openTexts(
+    file.path,
+    before,
+    after,
+    {
+      left: file.status === "A" ? `${name} — new in ${commit.short}` : `${name} — before ${commit.short}`,
+      right: file.status === "D" ? `${name} — deleted in ${commit.short}` : `${name} — ${commit.short}`,
+    },
+    editor.active,
+  );
+}
+
+/** Source Control › Show History (all) / Show File History (the open file). */
+async function showHistory(file: boolean) {
+  await git.refresh();
+  if (!git.status) {
+    await message("Open a folder that's a Git repository to see its history.", { title: "History", kind: "info" });
+    return;
+  }
+  focusPane("git");
+  scm.setMode("history");
+  await scm.history.show(file ? (editor.active?.path ?? null) : null);
+}
+
 /** Follow the editor: close when another tab shows, pick up outside changes. */
 let lastGitDir: string | null = null;
 function syncGitWithEditor() {
-  if (compare.active && compare.active !== editor.active) compare.close(false);
+  if (compare.isOpen && compare.shownOver !== editor.active) compare.close(false);
   else compare.syncFromBuffer();
   // Without a folder, Git follows the open file's repository.
   const dir = gitDir();

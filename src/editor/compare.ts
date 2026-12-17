@@ -58,9 +58,53 @@ export class CompareView {
     return this.merge ? this.buffer : null;
   }
 
+  get isOpen(): boolean {
+    return !!this.merge;
+  }
+
+  /** The tab the comparison was opened over (it closes when another one shows). */
+  shownOver: Buffer | null = null;
+
+  /**
+   * Compare two fixed texts, both read-only (e.g. a file before and after a
+   * past commit). `path` picks the language.
+   */
+  openTexts(path: string, left: string, right: string, labels: { left: string; right: string }, over: Buffer | null) {
+    this.close(false);
+    this.buffer = null;
+    this.shownOver = over;
+    const readOnly = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
+    const shared = (): Extension[] => [
+      baseExtensions(),
+      configExtensions(this.deps.settings(), false),
+      this.language.of(languageFor(path)),
+      keymap.of([{ key: "Escape", run: () => (this.close(), true) }]),
+      readOnly,
+    ];
+    this.merge = new MergeView({
+      a: { doc: left, extensions: shared() },
+      b: { doc: right, extensions: [shared(), EditorView.updateListener.of(() => this.updateCount())] },
+      parent: this.body,
+      highlightChanges: true,
+      gutter: true,
+    });
+    this.titleFor(labels);
+    this.el.hidden = false;
+    this.updateCount();
+    void loadLanguage(path).then((ext) => {
+      if (!ext || !this.merge) return;
+      for (const view of [this.merge.a, this.merge.b]) view.dispatch({ effects: this.language.reconfigure(ext) });
+    });
+    requestAnimationFrame(() => {
+      if (this.merge) goToNextChunk(this.merge.b);
+      this.merge?.b.focus();
+    });
+  }
+
   open(buffer: Buffer, base: string, labels: { left: string; right: string }) {
     this.close(false);
     this.buffer = buffer;
+    this.shownOver = buffer;
     const settings = this.deps.settings();
     const shared = (): Extension[] => [
       baseExtensions(),

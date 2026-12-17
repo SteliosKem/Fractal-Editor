@@ -293,8 +293,16 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   git's own refusal (e.g. changes that would be overwritten) is shown.
 - Source Control menu: Commit… (⌥⌘C), Pull, Push, Fetch, Switch Branch…,
   New Branch…, Compare with Last Commit.
-- Next: stash, blame, merge-conflict helpers, history, deleting / renaming
-  branches.
+- Stash: Source Control › Stash Changes… (or the Changes group's button)
+  asks for an optional message and whether to include new files; a
+  Stashes group lists them with Apply / Pop / Drop (Drop asks).
+- History: Source Control has Changes | History. Commits newest first
+  (100 at a time, more on scroll) with branch / tag badges, author and
+  date; click one for its files, click a file for that commit's change
+  side by side (both sides read-only). Show File History filters to the
+  open file, following renames.
+- Next: blame, merge-conflict helpers, deleting / renaming branches, tags,
+  checking out a past commit.
 
 ## Step 9 — Ship 🚧
 - ✅ App icon: the Fractal project's logo (an ice-blue Koch snowflake on a

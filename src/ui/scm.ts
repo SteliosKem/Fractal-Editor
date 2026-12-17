@@ -2,6 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { decorationOf, isStaged, isUnstaged, type GitFile, type GitState } from "../git";
 import { fileIcon } from "./fileicons";
 import { icon, icons } from "./icons";
+import { HistoryView, type Commit, type CommitFile } from "./history";
+import { prompt } from "./prompt";
+import { ago } from "./agent-panel";
+
+interface Stash {
+  index: number;
+  message: string;
+  date: number;
+}
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -10,6 +19,8 @@ export interface ScmActions {
   open(path: string): void;
   /** Show the file side by side with its last commit. */
   compare(path: string): void;
+  /** Show a file before and after a past commit. */
+  compareCommit(commit: Commit, file: CommitFile): void;
   /** Ask a yes / no question; resolves true for yes. */
   confirm(message: string, title: string, yes: string): Promise<boolean>;
   error(message: string): void;
@@ -30,11 +41,18 @@ export class SourceControlView {
   private readonly message = $<HTMLTextAreaElement>("git-message");
   private readonly commitButton = $<HTMLButtonElement>("git-commit");
   private busy = false;
+  private mode: "changes" | "history" = "changes";
+  private stashes: Stash[] = [];
+  readonly history: HistoryView;
 
   constructor(
     private readonly git: GitState,
     private readonly actions: ScmActions,
   ) {
+    this.history = new HistoryView({ root: () => this.git.status?.root ?? null, compare: actions.compareCommit });
+    for (const button of document.querySelectorAll<HTMLButtonElement>(".git-mode")) {
+      button.addEventListener("click", () => this.setMode(button.dataset.mode as "changes" | "history"));
+    }
     $("git-pull").append(icon("arrowDown"));
     $("git-push").append(icon("arrowUp"));
     $("git-refresh").append(icon("refresh"));
@@ -53,7 +71,22 @@ export class SourceControlView {
   }
 
   focus() {
-    this.message.focus();
+    if (this.mode === "changes") this.message.focus();
+  }
+
+  /** Changes (the commit box and changed files) or History (commits). */
+  setMode(mode: "changes" | "history") {
+    this.mode = mode;
+    for (const b of document.querySelectorAll<HTMLElement>(".git-mode")) b.classList.toggle("active", b.dataset.mode === mode);
+    $("git-changes-view").hidden = mode !== "changes";
+    $("git-history").hidden = mode !== "history";
+    if (mode === "history") void this.history.refresh(this.git.status?.commit ?? null);
+  }
+
+  /** History filtered to one file. */
+  showFileHistory(path: string) {
+    this.setMode("history");
+    void this.history.show(path);
   }
 
   render() {
@@ -61,6 +94,10 @@ export class SourceControlView {
     const workspace = this.actions.workspace();
     this.list.replaceChildren();
     $("git-commit-box").hidden = !status;
+    (document.querySelector(".git-modes") as HTMLElement).hidden = !status;
+    $("git-history").hidden = !status || this.mode !== "history";
+    $("git-changes-view").hidden = !!status && this.mode !== "changes";
+    if (status && this.mode === "history") void this.history.refresh(status.commit);
     for (const id of ["git-pull", "git-push", "git-refresh"]) $(id).hidden = !status;
 
     if (!status) {
@@ -98,13 +135,114 @@ export class SourceControlView {
 
     const staged = status.files.filter(isStaged);
     const unstaged = status.files.filter(isUnstaged);
-    this.empty.hidden = staged.length + unstaged.length > 0;
-    if (!this.empty.hidden) {
-      this.empty.textContent = status.commit ? "No changes since the last commit." : "No files yet — add some, then commit.";
+    // (#git-empty is for "not a repository"; a clean tree gets a note at the top of the list.)
+    this.empty.hidden = true;
+    if (staged.length + unstaged.length === 0) {
+      const note = document.createElement("div");
+      note.className = "git-note";
+      note.textContent = status.commit ? "No changes since the last commit." : "No files yet — add some, then commit.";
+      this.list.append(note);
     }
     if (staged.length) this.list.append(this.group("Staged Changes", staged, true, status.root));
     if (unstaged.length) this.list.append(this.group("Changes", unstaged, false, status.root));
+    const stashes = document.createElement("div");
+    stashes.id = "git-stashes";
+    this.list.append(stashes);
+    this.renderStashes();
+    void this.loadStashes(status.root);
     this.updateCommitButton();
+  }
+
+  // ---------- Stash ----------
+
+  private async loadStashes(root: string) {
+    const list = await invoke<Stash[]>("git_stashes", { root }).catch(() => []);
+    if (JSON.stringify(list) === JSON.stringify(this.stashes)) return;
+    this.stashes = list;
+    this.renderStashes();
+  }
+
+  private renderStashes() {
+    const box = document.getElementById("git-stashes");
+    const root = this.git.status?.root;
+    if (!box || !root) return;
+    box.replaceChildren();
+    if (!this.stashes.length) return;
+    box.className = "git-group";
+    const head = document.createElement("div");
+    head.className = "git-group-head";
+    const name = document.createElement("span");
+    name.textContent = "Stashes";
+    const count = document.createElement("span");
+    count.className = "git-count";
+    count.textContent = String(this.stashes.length);
+    head.append(name, count);
+    box.append(head);
+    for (const stash of this.stashes) {
+      const row = document.createElement("div");
+      row.className = "git-file git-stash";
+      row.title = `stash@{${stash.index}} — ${new Date(stash.date * 1000).toLocaleString()}`;
+      const label = document.createElement("span");
+      label.className = "name";
+      // "On main: message" / "WIP on main: abc subject": keep the readable part.
+      label.textContent = stash.message.replace(/^(WIP )?[Oo]n [^:]+: /, "") || `stash@{${stash.index}}`;
+      const when = document.createElement("span");
+      when.className = "dir";
+      when.textContent = ago(stash.date * 1000);
+      const buttons = document.createElement("span");
+      buttons.className = "git-row-buttons";
+      const text = (t: string, title: string, run: () => unknown) => {
+        const b = document.createElement("button");
+        b.className = "git-text-button";
+        b.textContent = t;
+        b.title = title;
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void run();
+        });
+        return b;
+      };
+      buttons.append(
+        text("Apply", "Apply the changes and keep the stash", () =>
+          this.run(() => invoke("git_stash_action", { root, action: "apply", index: stash.index })),
+        ),
+        text("Pop", "Apply the changes and delete the stash", () =>
+          this.run(() => invoke("git_stash_action", { root, action: "pop", index: stash.index })),
+        ),
+        text("Drop", "Delete the stash", () => this.dropStash(stash)),
+      );
+      row.append(icon("stash"), label, when, buttons);
+      box.append(row);
+    }
+  }
+
+  /** Put the working tree's changes aside (Source Control › Stash Changes…). */
+  async stash() {
+    const status = this.git.status;
+    if (!status) return this.actions.error("This folder isn't a Git repository.");
+    if (!status.files.length) return this.actions.error("There are no changes to stash.");
+    if (!(await this.actions.saveAll())) return;
+    const answer = await prompt({
+      title: "Stash Changes",
+      placeholder: "Message (optional)",
+      confirm: "Stash",
+      checkbox: { label: "Include new (untracked) files", checked: true },
+    });
+    if (!answer) return;
+    await this.run(() =>
+      invoke("git_stash_push", { root: status.root, message: answer.value, untracked: answer.checked }),
+    );
+  }
+
+  private async dropStash(stash: Stash) {
+    const root = this.git.status?.root;
+    if (!root) return;
+    const ok = await this.actions.confirm(
+      `Delete the stash “${stash.message}”?\n\nIts changes will be lost.`,
+      "Drop Stash",
+      "Drop",
+    );
+    if (ok) await this.run(() => invoke("git_stash_action", { root, action: "drop", index: stash.index }));
   }
 
   private updateCommitButton() {
@@ -129,6 +267,7 @@ export class SourceControlView {
       head.append(this.button("minus", "Unstage All", () => this.run(() => invoke("git_unstage", { root, paths }))));
     } else {
       head.append(
+        this.button("stash", "Stash Changes…", () => this.stash()),
         this.button("discard", "Discard All Changes…", () => this.discard(files)),
         this.button("plus", "Stage All", () => this.run(() => invoke("git_stage", { root, paths }))),
       );

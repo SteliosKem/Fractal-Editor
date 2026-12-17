@@ -246,10 +246,13 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&MenuItemBuilder::with_id("git-pull", "Pull").build(app)?)
         .item(&MenuItemBuilder::with_id("git-push", "Push").build(app)?)
         .item(&MenuItemBuilder::with_id("git-fetch", "Fetch").build(app)?)
+        .item(&MenuItemBuilder::with_id("git-stash", "Stash Changes…").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("switch-branch", "Switch Branch…").build(app)?)
         .item(&MenuItemBuilder::with_id("new-branch", "New Branch…").build(app)?)
         .separator()
+        .item(&MenuItemBuilder::with_id("git-history", "Show History").build(app)?)
+        .item(&MenuItemBuilder::with_id("git-file-history", "Show File History").build(app)?)
         .item(&item(
             app,
             "compare",

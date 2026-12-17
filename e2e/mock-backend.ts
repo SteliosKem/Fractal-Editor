@@ -107,6 +107,7 @@ function replaceLines(text: string, query: string, replacement: string, caseSens
 /** main.frc as last committed: line 4 differs from SOURCE. */
 const HEAD_SOURCE = SOURCE.replace("return undefinedName;", "return 0;");
 const gitBranches = ["main", "feature/login"];
+const gitStashes: { message: string; date: number }[] = [];
 const gitRepo = {
   root: "/p",
   branch: "main",
@@ -290,6 +291,30 @@ mockIPC(
         gitBranches.push(String(a.name));
         gitRepo.branch = String(a.name);
         return null;
+      case "git_stashes":
+        return gitStashes.map((s, index) => ({ ...s, index }));
+      case "git_stash_push":
+        hooks.commands.push(`git stash push ${a.message}${a.untracked ? " +untracked" : ""}`);
+        gitStashes.unshift({ message: `On ${gitRepo.branch}: ${a.message}`, date: Math.floor(Date.now() / 1000) });
+        gitRepo.files = [];
+        return null;
+      case "git_stash_action":
+        hooks.commands.push(`git stash ${a.action} ${a.index}`);
+        if (a.action !== "apply") gitStashes.splice(Number(a.index), 1);
+        return null;
+      case "git_log": {
+        const all = [
+          { hash: "c3".padEnd(40, "0"), short: "c3c3c3c", subject: "Return the answer", body: "", author: "Ann", email: "ann@x", date: 1_700_000_300, refs: ["HEAD -> main", "origin/main"], parents: ["c2".padEnd(40, "0")] },
+          { hash: "c2".padEnd(40, "0"), short: "c2c2c2c", subject: "Add a variable", body: "", author: "Bob", email: "bob@x", date: 1_700_000_200, refs: ["tag: v0.1"], parents: ["c1".padEnd(40, "0")] },
+          { hash: "c1".padEnd(40, "0"), short: "c1c1c1c", subject: "First", body: "", author: "Ann", email: "ann@x", date: 1_700_000_100, refs: [], parents: [] },
+        ];
+        hooks.commands.push(`git log ${a.path ?? "all"}`);
+        return Number(a.skip) > 0 ? [] : all;
+      }
+      case "git_commit_files":
+        return [{ path: "/p/main.frc", orig: null, status: "M" }];
+      case "git_file_at":
+        return String(a.rev).startsWith("c3") ? HEAD_SOURCE : SOURCE.replace("return undefinedName;", "return 1;");
       case "git_commit":
         hooks.commands.push(`git commit ${a.message}`);
         gitRepo.files = gitRepo.files.filter((f) => f.index === "." || f.index === "?");

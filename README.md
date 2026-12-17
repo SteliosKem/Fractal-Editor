@@ -68,6 +68,8 @@ src/                 frontend (TypeScript, Vite)
   editor/gitgutter.ts  change bars vs HEAD, with peek and revert
   editor/compare.ts  side-by-side comparison with the last commit
   ui/branches.ts     the branch picker (switch / create)
+  ui/history.ts      commit history (and per-file history)
+  ui/prompt.ts       a one-line question sheet
 src-tauri/           backend (Rust)
   src/commands/      #[tauri::command] handlers
   src/menu.rs        native menu, forwarded to the frontend
