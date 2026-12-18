@@ -264,6 +264,20 @@ const bannerTooltip = hoverTooltip((view, pos, side) => {
         }
         list.append(item);
       }
+      const fix = found.flatMap((d) => d.actions ?? []).find((a) => a.name === "Fix with Claude");
+      if (fix) {
+        const button = document.createElement("button");
+        button.className = "cm-issue-fix";
+        button.textContent = found.length > 1 ? "Fix All with Claude" : "Fix with Claude";
+        button.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          fix.apply(view, line.from, line.to);
+        });
+        const footer = document.createElement("li");
+        footer.className = "cm-issue-actions";
+        footer.append(button);
+        list.append(footer);
+      }
       return { dom: list };
     },
   };

@@ -43,6 +43,8 @@ export class DevConsole {
   private issues: ConsoleIssue[] = [];
   private status: ConsoleStatus | null = null;
   private signature = "";
+  /** Ask Claude to fix an issue (set once the agent panel exists; adds a ✦ button per row). */
+  fix: ((issue: ConsoleIssue) => void) | null = null;
 
   constructor(
     private el: HTMLElement,
@@ -67,7 +69,10 @@ export class DevConsole {
     }
     el.addEventListener("click", (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>(".console-issue");
-      if (row) this.reveal(this.issues[Number(row.dataset.index)]);
+      if (!row) return;
+      const issue = this.issues[Number(row.dataset.index)];
+      if ((e.target as HTMLElement).closest(".issue-fix")) this.fix?.(issue);
+      else this.reveal(issue);
     });
     el.addEventListener("keydown", (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>(".console-issue");
@@ -142,6 +147,14 @@ export class DevConsole {
       message.textContent = issue.message;
       // Real spaces between the parts, so copying a line gives "file:line:col: error: message".
       row.append(icon(issue.severity, `issue-icon ${issue.severity}`), where, " ", kind, " ", message);
+      if (this.fix) {
+        const fix = document.createElement("button");
+        fix.className = "issue-fix";
+        fix.title = "Fix with Claude";
+        fix.tabIndex = -1;
+        fix.append(icon("sparkle"));
+        row.append(fix);
+      }
       this.el.append(row);
     }
   }

@@ -11,6 +11,8 @@ export interface IssueNavigatorDeps {
   /** Why there may be nothing to show (no folder, checking off…), or null. */
   note(): string | null;
   open(path: string, line: number, col: number): void;
+  /** Ask Claude to fix the issues on this line (absent: no button). */
+  fix?(path: string, line: number): void;
 }
 
 /**
@@ -103,6 +105,17 @@ export class IssueNavigator {
           where.className = "issue-where";
           where.textContent = `${issue.line}:${issue.col + 1}`;
           row.append(icon(issue.severity, `issue-icon ${issue.severity}`), message, where);
+          if (this.deps.fix) {
+            const fix = document.createElement("button");
+            fix.className = "issue-fix";
+            fix.title = "Fix with Claude";
+            fix.append(icon("sparkle"));
+            fix.addEventListener("click", (e) => {
+              e.stopPropagation();
+              this.deps.fix!(file.path, issue.line);
+            });
+            row.append(fix);
+          }
           row.addEventListener("click", () => {
             this.list.querySelector(".issue-row.selected")?.classList.remove("selected");
             row.classList.add("selected");

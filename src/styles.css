@@ -2074,3 +2074,25 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .issue-row.selected .issue-where { color: rgba(255, 255, 255, 0.8); }
 .nav-badge.issues { background: var(--syn-invalid); }
 .nav-badge.issues.warnings-only { background: #d19a00; }
+
+/* "Fix with Claude" on issue rows (Issue navigator, Console): shown on hover */
+.issue-fix {
+  flex: none;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+.issue-fix svg { width: 12px; height: 12px; }
+.issue-fix:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.issue-row:hover .issue-fix, .issue-row.selected .issue-fix { display: inline-flex; }
+.issue-row.selected .issue-fix { color: #fff; }
+.console-issue .issue-fix { vertical-align: -3px; margin-left: 8px; }
+.console-issue:hover .issue-fix, .console-issue:focus .issue-fix { display: inline-flex; }

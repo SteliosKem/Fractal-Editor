@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import { withFixAction } from "./agent/fix";
 import type { Text } from "@codemirror/state";
 import type { Buffer } from "./editor/buffer";
 import type { BufferEvent, TabbedEditor } from "./editor/tabbed";
@@ -124,7 +125,7 @@ export class FractalChecker {
       if (this.settings().fractalDiagnostics === "off") return;
       const diagnostics = result.compiler ? toDiagnostics(result.diagnostics, doc) : syntaxDiagnostics(buffer.state);
       if (result.failure) return; // keep the previous issues rather than clearing them
-      buffer.dispatch(setDiagnostics(buffer.state, diagnostics));
+      buffer.dispatch(setDiagnostics(buffer.state, withFixAction(diagnostics)));
     } catch (err) {
       this.status = { ...this.status, failure: String(err) };
       this.onStatus();

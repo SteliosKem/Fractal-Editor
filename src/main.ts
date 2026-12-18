@@ -79,6 +79,7 @@ import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
 import { fileIcon } from "./ui/fileicons";
 import { AgentPanel, type EditorContext } from "./ui/agent-panel";
+import { fixPrompt, setFixHandler, type FixIssue } from "./agent/fix";
 import { NewProjectSheet, WelcomeScreen } from "./ui/welcome";
 import { openFindReplace } from "./editor/findbar";
 import { GitState } from "./git";
@@ -458,6 +459,49 @@ const agent = new AgentPanel({
   },
 });
 agentContextChanged = () => agent.updateContext();
+
+/** A path as Claude should see it: relative to the open folder when inside it. */
+function workspaceRelative(path: string): string {
+  const root = tree.rootPath;
+  return root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+}
+
+/**
+ * "Fix with Claude": send the issues on `line` of a file to the agent, with
+ * an excerpt of the file when it's open (unsaved text included).
+ */
+function askClaudeToFix(path: string | null, line: number, buffer = path ? editor.find(path) : undefined) {
+  let issues: FixIssue[] = [];
+  if (buffer) {
+    const l = buffer.state.doc.line(Math.min(Math.max(line, 1), buffer.state.doc.lines));
+    forEachDiagnostic(buffer.state, (d, from) => {
+      if (from >= l.from && from <= l.to) issues.push({ severity: d.severity, message: d.message });
+    });
+  }
+  if (!issues.length && path) {
+    issues = (projectIssues.all().find((f) => f.path === path)?.issues ?? [])
+      .filter((i) => i.line === line)
+      .map((i) => ({ severity: i.severity, message: i.message }));
+  }
+  if (!issues.length) return;
+  const rank = { error: 0, warning: 1, info: 2, hint: 3 };
+  issues.sort((a, b) => rank[a.severity] - rank[b.severity]);
+  const { text, context } = fixPrompt({
+    file: path ? workspaceRelative(path) : "the open, unsaved file",
+    line,
+    issues,
+    text: buffer?.state.doc.toString(),
+  });
+  void agent.ask(text, context);
+}
+
+devConsole.fix = (issue) => askClaudeToFix(issue.buffer.path, issue.line, issue.buffer);
+
+setFixHandler((view, pos) => {
+  const buffer = view === split.view ? split.buffer : editor.active;
+  if (!buffer) return;
+  askClaudeToFix(buffer.path, view.state.doc.lineAt(pos).number, buffer);
+});
 $("toggle-agent").innerHTML = icons.sparkle;
 
 // ---------- Welcome screen and New Project ----------
@@ -1733,6 +1777,7 @@ const issueNavigator = new IssueNavigator({
         ? "Checking is off (Settings › Fractal)."
         : null,
   open: (path, line, col) => void guard(() => openMatch({ path, line, col, colEnd: col })),
+  fix: (path, line) => askClaudeToFix(path, line),
 });
 
 /** The total on the Issue navigator's tab. */

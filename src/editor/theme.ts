@@ -132,6 +132,22 @@ export const baseTheme = EditorView.theme({
   ".cm-diagnostic": { fontFamily: "var(--font-ui)", fontSize: "12px", padding: "3px 10px" },
   ".cm-diagnostic-error": { borderLeft: "3px solid var(--syn-invalid)" },
   ".cm-diagnostic-warning": { borderLeft: "3px solid #e0a800" },
+  // "Fix with Claude": CodeMirror's action button in the underline tooltip,
+  // and the footer of the banner tooltip.
+  ".cm-diagnosticAction, .cm-issue-fix": {
+    font: "500 11.5px var(--font-ui)",
+    color: "var(--accent)",
+    background: "transparent",
+    border: "1px solid color-mix(in srgb, var(--accent) 45%, transparent)",
+    borderRadius: "5px",
+    padding: "1px 8px",
+    marginLeft: "0",
+    marginTop: "5px",
+    cursor: "pointer",
+  },
+  ".cm-diagnosticAction:hover, .cm-issue-fix:hover": { background: "color-mix(in srgb, var(--accent) 12%, transparent)" },
+  ".cm-diagnostic .cm-diagnosticAction": { display: "block" },
+  ".cm-issue-actions": { padding: "0 10px 2px" },
   ".cm-panel.cm-panel-lint ul": { fontFamily: "var(--font-ui)", fontSize: "12px" },
   ".cm-panel.cm-panel-lint ul [aria-selected]": { backgroundColor: "var(--fill-strong)" },
 });

@@ -1,3 +1,5 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { foldable, getIndentation, indentUnit, language, syntaxTree } from "@codemirror/language";
@@ -116,9 +118,27 @@ fn arrays(xs: [i32]): [i32] {
 `,
 };
 
+/**
+ * The compiler's own test programs, when its repository is checked out next
+ * to this one (or FRACTAL_PROGRAMS points at a folder of .frc files), so the
+ * grammar keeps up with the language. Skipped otherwise.
+ */
+const compilerPrograms = process.env.FRACTAL_PROGRAMS ?? resolve(process.cwd(), "../Fractal-1/Tests/programs");
+const compilerFiles = existsSync(compilerPrograms) ? readdirSync(compilerPrograms).filter((f) => f.endsWith(".frc")).sort() : [];
+
 describe("Fractal grammar", () => {
   it.each(Object.entries(programs))("parses %s without errors", (_, code) => {
     expect(errors(parse(code), code)).toEqual([]);
+  });
+
+  it.skipIf(!compilerFiles.length)("parses every program in the compiler's tests", () => {
+    const failures = compilerFiles
+      .map((file) => {
+        const code = readFileSync(join(compilerPrograms, file), "utf8");
+        return { file, errors: errors(parse(code), code) };
+      })
+      .filter((f) => f.errors.length);
+    expect(failures).toEqual([]);
   });
 
   it("groups definitions in <define> blocks and decorators with their definition", () => {

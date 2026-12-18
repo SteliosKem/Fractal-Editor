@@ -287,6 +287,28 @@ try {
     assert.equal(await page.locator("#agent-history-list .row").count(), 0);
   });
 
+  await check("Fix with Claude on an issue banner sends the issue and an excerpt", async () => {
+    await page.waitForSelector(".cm-issue-banner");
+    const before = (await page.evaluate(() => window.__test.agentSent)).length;
+    const tips = await hover(".cm-issue-banner");
+    assert.ok(tips.some((t) => t.includes("Fix with Claude")), "the banner tooltip offers Fix with Claude");
+    await shot("fix-with-claude");
+    await page.click(".cm-issue-fix");
+    await page.waitForFunction((n) => window.__test.agentSent.length > n, before);
+    const sent = (await page.evaluate(() => window.__test.agentSent)).slice(before).find((m) => m.type === "user");
+    const [text, context] = sent.message.content.split("\n\n<editor-context>");
+    assert.match(text, /^Fix the error on line \d+ of (\/p\/)?main\.frc: /);
+    assert.ok(text.endsWith(MESSAGE), text);
+    assert.match(context, /compile the file to confirm/);
+    assert.match(context, /\d+ > .*undefinedName/);
+    assert.match(await page.locator(".agent-user").last().textContent(), /^Fix the error on line/);
+    // End the fake turn: deny its edit.
+    await page.waitForSelector(".agent-approval");
+    await page.click('.agent-approval button:has-text("Deny")');
+    await page.waitForSelector("#agent-status", { state: "hidden", timeout: 5000 });
+    await page.click("#agent-new");
+  });
+
   await check("the editor's find bar: count, next, options, replace", async () => {
     await page.click(".cm-content");
     await page.evaluate(() => window.__test.emit("menu", "find"));
@@ -972,6 +994,16 @@ try {
       await fresh.waitForFunction(() => /util\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
       await fresh.waitForFunction(() => /Line: 4/.test(document.querySelector("#status-pos")?.textContent ?? ""));
       await fresh.click(".tab >> text=main.frc");
+
+      // Fix with Claude on a problem in a file that isn't open: the message names it.
+      const mathRow = fresh.locator(".issue-file", { hasText: "math.frc" }).locator(".issue-row");
+      await mathRow.hover();
+      await mathRow.locator(".issue-fix").click();
+      await fresh.waitForSelector("#agent-panel:not([hidden])");
+      await fresh.waitForFunction(() => window.__test.agentSent.some((m) => m.type === "user"));
+      const asked = (await fresh.evaluate(() => window.__test.agentSent)).find((m) => m.type === "user").message.content;
+      assert.match(asked, /^Fix the warning on line \d+ of math\.frc: Unused value\n\n<editor-context>/);
+      assert.ok(!asked.includes("```"), "no excerpt for a closed file");
 
       // Fix main.frc's error in the editor: its badge goes, totals follow.
       await fresh.locator(".cm-content").click();

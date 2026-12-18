@@ -122,7 +122,8 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - Completion: keywords, primitive types, snippets (`define`, `fn`, `external`,
   `let`, `const`, `if`, `ifelse`, `while`, `loop`, `class`) and names defined
   in the file — not inside strings or comments.
-- Tests: grammar on real programs (from the compiler repo), tree shapes,
+- Tests: grammar on real programs (from the compiler repo, and every program
+  in its `Tests/programs` when checked out next to this repo), tree shapes,
   highlighting, indentation, folding, completion.
 - Note vs the README: class members are `public let x: i32;` (the parser wants
   a definition after `public` / `private`).
@@ -217,6 +218,18 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   was compiled with the December 2026 compiler. To ship it with the editor
   instead: bundle it as a plugin folder (`.claude-plugin/plugin.json` +
   `skills/fractal/`) and pass `--plugin-dir` when starting the agent.
+- Its tests (also private): `~/.claude/skill-tests/fractal/`.
+  `check-samples.mjs` checks about 35 claims (what compiles, what doesn't)
+  and every program in the skill against the compiler; `run-evals.mjs` runs
+  Claude Code on 7 tasks (with the editor's agent instructions) and grades
+  the program it writes, optionally against a no-skill baseline.
+- Fix with Claude: on an issue banner's tooltip, CodeMirror's underline
+  tooltip (a lint action), and a ✦ button on hover in the Issue navigator
+  and Console. Sends "Fix the error on line N of <file>: <message>" (several
+  issues on a line go together) with an excerpt of ±6 lines, the line
+  marked, from the open buffer (unsaved text included); for a closed file,
+  just the location. Opens the panel; while Claude is busy the message
+  waits in the input.
 - If Claude Code exits, the next message resumes the same conversation.
 - Conversations are saved (app data `conversations/`, newest 200) per
   folder and come back at launch and when switching folders; the 🕘 list
@@ -232,7 +245,6 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   as Edited until saved).
 - Next: answer
   Claude's multiple-choice questions (AskUserQuestion) in the panel;
-  "Ask Claude about this error" from the console and issue banners;
   @-mention files; images; slash commands.
 
 ## Welcome screen and New Project ✅

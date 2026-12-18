@@ -75,6 +75,8 @@ export class AgentPanel {
   /** The folder the conversation belongs to (set when it starts). */
   private conversationWorkspace: string | null = null;
   private saveTimer: number | undefined;
+  /** Context for a message put in the input by ask() while Claude was busy. */
+  private pending: { text: string; context: string } | null = null;
   private savedVersion = -1;
   private readonly historyList = $("agent-history-list");
 
@@ -350,19 +352,44 @@ export class AgentPanel {
     if (this.visible) void this.check();
   }
 
+  /**
+   * Send `text` with `context` (e.g. "Fix with Claude"), opening the panel.
+   * While Claude is busy, the message waits in the input for the user to send.
+   */
+  async ask(text: string, context: string) {
+    this.toggle(true);
+    if (this.session.busy) {
+      this.pending = { text, context };
+      this.input.value = text;
+      this.autosize();
+      this.input.focus();
+      return;
+    }
+    await this.send(text, context);
+  }
+
   private async submit() {
     const text = this.input.value.trim();
     if (!text || this.session.busy) return;
+    const pending = this.pending?.text === text ? this.pending.context : null;
+    const context = pending ?? (this.includeContext ? this.deps.context()?.text ?? "" : "");
+    if (await this.send(text, context)) {
+      this.pending = null;
+      this.input.value = "";
+      this.autosize();
+    }
+  }
+
+  /** Whether it was sent (not when Claude Code can't be started). */
+  private async send(text: string, context: string): Promise<boolean> {
     if (this.problem) {
       this.checked = false;
       await this.check();
-      if (this.problem) return;
+      if (this.problem) return false;
     }
-    this.input.value = "";
-    this.autosize();
-    const context = this.includeContext ? this.deps.context() : null;
     await this.deps.beforeSend().catch(() => {});
-    await this.session.send(text, context?.text ?? "");
+    await this.session.send(text, context);
+    return true;
   }
 
   private autosize() {
