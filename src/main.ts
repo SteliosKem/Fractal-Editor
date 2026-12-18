@@ -79,6 +79,7 @@ import { TabBar } from "./ui/tabs";
 import { icon, icons } from "./ui/icons";
 import { fileIcon } from "./ui/fileicons";
 import { AgentPanel, type EditorContext } from "./ui/agent-panel";
+import { CompilerExplorer, type ExploreResult } from "./ui/explorer";
 import { fixPrompt, setFixHandler, type FixIssue } from "./agent/fix";
 import { NewProjectSheet, WelcomeScreen } from "./ui/welcome";
 import { openFindReplace } from "./editor/findbar";
@@ -152,6 +153,8 @@ async function guard(action: () => unknown) {
 let gitReady = false;
 /** Set once the agent panel exists (refresh runs before that). */
 let agentContextChanged = () => {};
+/** Set once the Compiler Explorer exists (refresh can run before that). */
+let explorerSync = () => {};
 const editor = new TabbedEditor($("editor"), {
   changed: refresh,
   pathChanged: (buffer) => buffer.path && addRecent(buffer.path),
@@ -245,6 +248,7 @@ function toggleSplit() {
   if (split.isOpen) return closeSplit();
   const buffer = editor.active;
   if (!buffer) return;
+  explorer.toggle(false);
   $("split-pane").hidden = false;
   $("split-resizer").hidden = false;
   split.show(buffer);
@@ -254,7 +258,7 @@ function toggleSplit() {
 function closeSplit() {
   split.close();
   $("split-pane").hidden = true;
-  $("split-resizer").hidden = true;
+  $("split-resizer").hidden = !explorer.isOpen;
   lastPane = "main";
   editor.view.focus();
 }
@@ -315,6 +319,25 @@ $("split-close").addEventListener("click", () => closeSplit());
     resizer.addEventListener("pointerup", up);
   });
 }
+
+// ---------- Compiler Explorer (View › Compiler Explorer, ⌥⌘E) ----------
+
+const explorer = new CompilerExplorer({
+  active: () => editor.active,
+  explore: (text, path, regalloc, boundsChecks) => invoke<ExploreResult>("fractal_explore", { text, path, regalloc, boundsChecks }),
+  reveal: (buffer, pos) => {
+    if (editor.active !== buffer) return;
+    editor.select(pos, pos);
+    editor.view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+    editor.view.focus();
+  },
+  visibilityChanged: (open) => {
+    if (open && split.isOpen) closeSplit();
+    $("split-resizer").hidden = !open && !split.isOpen;
+    if (!open) editor.view.focus();
+  },
+});
+explorerSync = () => explorer.sync();
 
 // ---------- Fractal symbols: workspace index, outline, references, rename ----------
 
@@ -624,6 +647,7 @@ let sessionReady = false;
 
 function refresh() {
   agentContextChanged();
+  explorerSync();
   if (gitReady) {
     syncProjectIssues();
     renderSplitBar();
@@ -1173,6 +1197,7 @@ const menuActions: Record<string, () => unknown> = {
   "edit-all-in-scope": () => runEditor(editAllInScope),
   "re-indent": () => runEditor(indentSelection),
   "toggle-split": () => toggleSplit(),
+  "toggle-explorer": () => explorer.toggle(),
   "format-document": () =>
     runEditor((view) => {
       const change = formatChange(view.state);

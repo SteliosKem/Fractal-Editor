@@ -1,21 +1,24 @@
 //! Fractal compiler integration: find the compiler, check a buffer with it,
-//! and turn its error output into editor diagnostics.
+//! turn its errors into editor diagnostics, and show what it generates
+//! (the Compiler Explorer).
 //!
 //! The compiler (https://github.com/SteliosKem/Fractal) has no check-only
 //! mode, so we compile a temporary copy of the buffer with `-f <file> -o
 //! <temp dir>`: nothing is written into the project. Errors stop the
 //! pipeline before code generation, so failing checks are quick.
 //!
-//! Its errors look like this (with ANSI colors, on stdout):
+//! Current compilers take `--json` and print one JSON document on stdout
+//! (version, success, and diagnostics with byte ranges, stage and notes).
+//! Older ones ignore the flag and print text instead, which is still read:
 //!
 //! ```text
 //! Error: Expected ';'
-//! main.frc 3:12:  let x = 5
-//!                          ^
+//! main.frc:3:13:  let x = 5
+//!                           ^
 //! ```
 //!
-//! where `3` is the 1-based line and `12` the 0-based byte column; the
-//! `^~~~` underline gives the length.
+//! (`file:line:column`, 1-based; older still: `file line:col`, 0-based
+//! column). The `^~~~` underline gives the length.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -26,7 +29,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::settings::SettingsStore;
@@ -50,6 +53,19 @@ pub struct Diagnostic {
     /// UTF-16 column and length within the line (what the editor uses).
     col: usize,
     len: usize,
+    /// The compiler pass that reported it (lexer, parser, analyzer, codegen).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
+    /// Related places in the same file, e.g. where a name was first defined.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<Note>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Note {
+    message: String,
+    line: usize,
+    col: usize,
 }
 
 #[derive(Serialize)]
@@ -193,7 +209,7 @@ fn reports_errors(compiler: &Path) -> bool {
     }
     let ok = run_compiler(compiler, PROBE_SOURCE, "probe.frc", PROBE_TIMEOUT)
         .map(|out| {
-            parse_output(&out, PROBE_SOURCE)
+            diagnostics_from(&out, PROBE_SOURCE, "probe.frc")
                 .iter()
                 .any(|d| d.severity == Severity::Error)
         })
@@ -278,22 +294,185 @@ pub fn parse_output(output: &str, source: &str) -> Vec<Diagnostic> {
             line: line_no,
             col: utf16_len(&text[..start]),
             len: utf16_len(&text[start..end]),
+            stage: None,
+            notes: Vec::new(),
         });
     }
     out
+}
+
+// ---------- Reading its JSON ----------
+
+#[derive(Deserialize)]
+struct JsonDocument {
+    version: u32,
+    #[serde(default)]
+    success: bool,
+    #[serde(default)]
+    diagnostics: Vec<JsonDiagnostic>,
+}
+
+#[derive(Deserialize)]
+struct JsonDiagnostic {
+    severity: String,
+    message: String,
+    #[serde(default)]
+    stage: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    range: Option<JsonRange>,
+    #[serde(default)]
+    notes: Vec<JsonNote>,
+}
+
+#[derive(Deserialize)]
+struct JsonNote {
+    message: String,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    range: Option<JsonRange>,
+}
+
+#[derive(Deserialize)]
+struct JsonRange {
+    start: JsonPosition,
+    end: JsonPosition,
+}
+
+#[derive(Deserialize)]
+struct JsonPosition {
+    /// 0-based byte offset into the file.
+    offset: usize,
+}
+
+/// Line, UTF-16 column and length of a byte range (clipped to its first line).
+fn locate(source: &str, range: &JsonRange) -> (usize, usize, usize) {
+    let start = source.floor_char_boundary(range.start.offset.min(source.len()));
+    let line_start = source[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = source[start..]
+        .find('\n')
+        .map_or(source.len(), |i| start + i);
+    let line_end = if source[..line_end].ends_with('\r') {
+        line_end - 1
+    } else {
+        line_end
+    }
+    .max(start);
+    let end = source.ceil_char_boundary(range.end.offset.clamp(start, line_end));
+    let line = source[..start].matches('\n').count() + 1;
+    (
+        line,
+        utf16_len(&source[line_start..start]),
+        utf16_len(&source[start..end]),
+    )
+}
+
+/// Whether a diagnostic's `file` is the one we compiled (`file_name`).
+fn is_our_file(file: Option<&str>, file_name: &str) -> bool {
+    file.and_then(|f| Path::new(f).file_name())
+        .is_some_and(|n| n == file_name)
+}
+
+/// The compiler's JSON document (stdout with `--json`), or `None` if stdout
+/// isn't one (an older compiler printing text). Only diagnostics located in
+/// `file_name` are kept: build-system ones (no file) are about the toolchain.
+fn parse_json(stdout: &str, source: &str, file_name: &str) -> Option<(bool, Vec<Diagnostic>)> {
+    let doc: JsonDocument = serde_json::from_str(stdout.trim()).ok()?;
+    if doc.version != 1 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for d in doc.diagnostics {
+        let severity = match d.severity.as_str() {
+            "error" => Severity::Error,
+            "warning" => Severity::Warning,
+            _ => continue,
+        };
+        let Some(range) = d
+            .range
+            .as_ref()
+            .filter(|_| is_our_file(d.file.as_deref(), file_name))
+        else {
+            continue;
+        };
+        let (line, col, len) = locate(source, range);
+        let notes = d
+            .notes
+            .iter()
+            .filter(|n| is_our_file(n.file.as_deref(), file_name))
+            .filter_map(|n| {
+                let (line, col, _) = locate(source, n.range.as_ref()?);
+                Some(Note {
+                    message: n.message.clone(),
+                    line,
+                    col,
+                })
+            })
+            .collect();
+        out.push(Diagnostic {
+            severity,
+            message: d.message,
+            line,
+            col,
+            len,
+            stage: d.stage,
+            notes,
+        });
+    }
+    Some((doc.success, out))
+}
+
+/// Diagnostics from a compile of `source` as `file_name`: JSON if the
+/// compiler printed it, otherwise its text output.
+pub fn diagnostics_from(output: &CompileOutput, source: &str, file_name: &str) -> Vec<Diagnostic> {
+    match parse_json(&output.stdout, source, file_name) {
+        Some((_, diagnostics)) => diagnostics,
+        None => parse_output(&format!("{}{}", output.stdout, output.stderr), source),
+    }
 }
 
 // ---------- Running it ----------
 
 static CHECK_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Compile `source` (as `file_name`) in a fresh temp folder; returns stdout + stderr.
+/// What a compile printed.
+#[derive(Debug, Default)]
+pub struct CompileOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Compile `source` (as `file_name`) in a fresh temp folder, asking for JSON
+/// diagnostics.
 pub fn run_compiler(
     compiler: &Path,
     source: &str,
     file_name: &str,
     timeout: Duration,
-) -> Result<String, String> {
+) -> Result<CompileOutput, String> {
+    compile_in_temp(
+        compiler,
+        source,
+        file_name,
+        &["--json"],
+        timeout,
+        |output, _| output,
+    )
+}
+
+/// Compile `source` (as `file_name`) in a fresh temp folder with `-f <file>
+/// -o <out> <args>`; `after` sees the output and the out folder before the
+/// temp folder is removed.
+fn compile_in_temp<T>(
+    compiler: &Path,
+    source: &str,
+    file_name: &str,
+    args: &[&str],
+    timeout: Duration,
+    after: impl FnOnce(CompileOutput, &Path) -> T,
+) -> Result<T, String> {
     let id = CHECK_ID.fetch_add(1, Ordering::Relaxed);
     let dir =
         std::env::temp_dir().join(format!("fractal-editor-check-{}-{id}", std::process::id()));
@@ -308,6 +487,7 @@ pub fn run_compiler(
             .arg(&file)
             .arg("-o")
             .arg(&out_dir)
+            .args(args)
             .current_dir(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -318,15 +498,17 @@ pub fn run_compiler(
         // Read both pipes on their own threads so a chatty compiler can't block.
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
+        // Bytes, then lossy text: messages can quote a stray byte of a UTF-8
+        // character, which would fail a strict read.
         let out = std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = stdout.read_to_string(&mut s);
-            s
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
         });
         let err = std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = stderr.read_to_string(&mut s);
-            s
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
         });
 
         let deadline = Instant::now() + timeout;
@@ -344,7 +526,11 @@ pub fn run_compiler(
             }
             std::thread::sleep(Duration::from_millis(15));
         }
-        Ok(out.join().unwrap_or_default() + &err.join().unwrap_or_default())
+        let output = CompileOutput {
+            stdout: out.join().unwrap_or_default(),
+            stderr: err.join().unwrap_or_default(),
+        };
+        Ok(after(output, &out_dir))
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -390,7 +576,7 @@ pub async fn check_fractal(
         let file_name = check_file_name(path.as_deref());
         match run_compiler(&compiler, &text, &file_name, CHECK_TIMEOUT) {
             Ok(output) => CheckResult {
-                diagnostics: parse_output(&output, &text),
+                diagnostics: diagnostics_from(&output, &text, &file_name),
                 compiler: Some(compiler),
                 failure: None,
                 problem: None,
@@ -400,6 +586,119 @@ pub async fn check_fractal(
                 diagnostics: Vec::new(),
                 failure: Some(failure),
                 problem: None,
+            },
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Default)]
+pub struct ExploreResult {
+    /// The compiler that ran, or `None` (see `problem`).
+    compiler: Option<PathBuf>,
+    problem: Option<String>,
+    /// Why nothing came back (e.g. it timed out).
+    failure: Option<String>,
+    /// Whether it compiled.
+    success: bool,
+    /// The generated NASM assembly.
+    asm: Option<String>,
+    /// The three-address IR and the register assignment (from `-v`), when the
+    /// compiler prints them.
+    ir: Option<String>,
+    registers: Option<String>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// The `-- IR --` and `-- Registers --` sections of a `-v` dump.
+fn verbose_sections(dump: &str) -> (Option<String>, Option<String>) {
+    let clean = ANSI.replace_all(dump, "");
+    let section = |title: &str, ends: &[&str]| -> Option<String> {
+        let start = clean.find(title)? + title.len();
+        let rest = &clean[start..];
+        let end = ends
+            .iter()
+            .filter_map(|e| rest.find(e))
+            .min()
+            .unwrap_or(rest.len());
+        Some(rest[..end].trim_matches('\n').trim_end().to_string()).filter(|s| !s.is_empty())
+    };
+    (
+        section("-- IR --\n", &["\n-- Registers --", "\nFunction "]),
+        section("-- Registers --\n", &["\n\n"]),
+    )
+}
+
+/// Compile a buffer and return what the compiler generates: assembly, IR and
+/// register assignment (View › Compiler Explorer).
+#[tauri::command]
+pub async fn fractal_explore(
+    text: String,
+    path: Option<PathBuf>,
+    regalloc: bool,
+    bounds_checks: bool,
+    settings: State<'_, SettingsStore>,
+) -> Result<ExploreResult, String> {
+    let setting = settings.current().fractal_compiler;
+    tauri::async_runtime::spawn_blocking(move || {
+        let compiler = match usable_compiler(&setting, &search_dirs()) {
+            Ok(compiler) => compiler,
+            Err(problem) => {
+                return ExploreResult {
+                    problem: Some(problem),
+                    ..Default::default()
+                };
+            }
+        };
+        let file_name = check_file_name(path.as_deref());
+        let mut args = vec!["--json", "-v"];
+        if !regalloc {
+            args.push("--no-regalloc");
+        }
+        if !bounds_checks {
+            args.push("--no-bounds-checks");
+        }
+        let stem = file_name.trim_end_matches(".frc").to_string();
+        let result = compile_in_temp(
+            &compiler,
+            &text,
+            &file_name,
+            &args,
+            CHECK_TIMEOUT,
+            |output, out_dir| {
+                let asm = std::fs::read(out_dir.join(format!("{stem}.asm")))
+                    .ok()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned());
+                (output, asm)
+            },
+        );
+        match result {
+            Ok((output, asm)) => {
+                let (success, diagnostics) = match parse_json(&output.stdout, &text, &file_name) {
+                    Some(parsed) => parsed,
+                    None => (
+                        asm.is_some(),
+                        parse_output(&format!("{}{}", output.stdout, output.stderr), &text),
+                    ),
+                };
+                // With --json the -v dump is on stderr; older compilers print it on stdout.
+                let (ir, registers) =
+                    verbose_sections(&format!("{}\n{}", output.stderr, output.stdout));
+                ExploreResult {
+                    compiler: Some(compiler),
+                    success,
+                    asm: asm.filter(|_| success),
+                    ir,
+                    registers,
+                    diagnostics,
+                    ..Default::default()
+                }
+            }
+            Err(failure) => ExploreResult {
+                compiler: Some(compiler),
+                failure: Some(failure),
+                ..Default::default()
             },
         }
     })
@@ -475,14 +774,18 @@ mod tests {
                     message: "Expected ';'".into(),
                     line: 3,
                     col: 12,
-                    len: 5
+                    len: 5,
+                    stage: None,
+                    notes: Vec::new(),
                 },
                 Diagnostic {
                     severity: Severity::Warning,
                     message: "Unused expression".into(),
                     line: 4,
                     col: 4,
-                    len: 1
+                    len: 1,
+                    stage: None,
+                    notes: Vec::new(),
                 },
             ]
         );
@@ -531,6 +834,85 @@ mod tests {
         assert_eq!(d[1].message, "Undefined name 'undefinedName'");
     }
 
+    /// Captured from the compiler (Fractal-1 with --json, December 2026).
+    const JSON_NOTE: &str = r#"{"version": 1, "success": false, "errorCount": 1, "warningCount": 0, "output": null, "diagnostics": [{"severity": "error", "stage": "analyzer", "message": "Variable 'x' is already defined in local scope", "file": "/tmp/x/main.frc", "range": {"start": {"line": 4, "column": 9, "offset": 49}, "end": {"line": 4, "column": 10, "offset": 50}}, "sourceLine": "    let x = 2;", "notes": [{"message": "'x' was first defined here", "file": "/tmp/x/main.frc", "range": {"start": {"line": 3, "column": 9, "offset": 34}, "end": {"line": 3, "column": 10, "offset": 35}}, "sourceLine": "    let x = 1;"}]}]}"#;
+    const JSON_SOURCE: &str = "<define>\nfn main(): i32 {\n    let x = 1;\n    let x = 2;\n    x;\n    return undefinedName;\n}\n<!define>\n";
+
+    #[test]
+    fn reads_json_diagnostics_with_stage_and_notes() {
+        let (success, d) = parse_json(JSON_NOTE, JSON_SOURCE, "main.frc").unwrap();
+        assert!(!success);
+        assert_eq!(
+            d,
+            vec![Diagnostic {
+                severity: Severity::Error,
+                message: "Variable 'x' is already defined in local scope".into(),
+                line: 4,
+                col: 8,
+                len: 1,
+                stage: Some("analyzer".into()),
+                notes: vec![Note {
+                    message: "'x' was first defined here".into(),
+                    line: 3,
+                    col: 8
+                }],
+            }]
+        );
+        // Through diagnostics_from, JSON wins over the text on stderr.
+        let output = CompileOutput {
+            stdout: JSON_NOTE.into(),
+            stderr: "Error: something else\n".into(),
+        };
+        assert_eq!(diagnostics_from(&output, JSON_SOURCE, "main.frc").len(), 1);
+        // Text output (an older compiler) still works.
+        let old = CompileOutput {
+            stdout: String::new(),
+            stderr: CURRENT.into(),
+        };
+        assert_eq!(diagnostics_from(&old, "x\n", "x y.frc").len(), 4);
+    }
+
+    #[test]
+    fn json_ranges_become_utf16_and_stay_on_their_line() {
+        let source = "let é = 1;\nlet b = 2;\n";
+        // Starting in the middle of 'é' (a byte-wise lexer error): floor to the character.
+        let range = |s: usize, e: usize| JsonRange {
+            start: JsonPosition { offset: s },
+            end: JsonPosition { offset: e },
+        };
+        assert_eq!(locate(source, &range(5, 6)), (1, 4, 1));
+        // A range running into the next line is clipped to the first.
+        assert_eq!(locate(source, &range(9, 20)), (1, 8, 2));
+        // Empty range at the end of the file.
+        assert_eq!(locate(source, &range(23, 23)), (3, 0, 0));
+        // Second line.
+        assert_eq!(locate(source, &range(16, 17)), (2, 4, 1));
+    }
+
+    #[test]
+    fn json_keeps_only_this_files_located_diagnostics() {
+        let doc = r#"{"version":1,"success":false,"diagnostics":[
+            {"severity":"error","stage":"build","message":"nasm failed","file":null,"range":null},
+            {"severity":"error","stage":"build","message":"bad config","file":"/p/build_config.json","range":{"start":{"offset":0},"end":{"offset":1}}},
+            {"severity":"warning","stage":"analyzer","message":"Unused expression","file":"/t/main.frc","range":{"start":{"offset":0},"end":{"offset":1}}}
+        ]}"#;
+        let (_, d) = parse_json(doc, "x;\n", "main.frc").unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].severity, Severity::Warning);
+        // Not JSON, or another version: None (read as text instead).
+        assert!(parse_json("Error: x", "", "main.frc").is_none());
+        assert!(parse_json(r#"{"version":2,"diagnostics":[]}"#, "", "main.frc").is_none());
+    }
+
+    #[test]
+    fn finds_the_ir_and_registers_in_a_verbose_dump() {
+        let dump = "Analysis Completed\n\n-- IR --\nfn add(t0.a:i32):\n    return t0.a\n\n-- Registers --\nfn add: t0.a=rdi\n\nFunction add stack alloc 0:\n    Ret\n";
+        let (ir, registers) = verbose_sections(dump);
+        assert_eq!(ir.as_deref(), Some("fn add(t0.a:i32):\n    return t0.a"));
+        assert_eq!(registers.as_deref(), Some("fn add: t0.a=rdi"));
+        assert_eq!(verbose_sections("nothing here"), (None, None));
+    }
+
     #[test]
     fn parses_real_compiler_output() {
         let source = "<define>\nfn main(): i32 {\n    let x: i32 = 5;\n    x;\n    return undefinedName;\n}\n<!define>\n";
@@ -542,7 +924,9 @@ mod tests {
                     message: "Unused expression".into(),
                     line: 4,
                     col: 4,
-                    len: 1
+                    len: 1,
+                    stage: None,
+                    notes: Vec::new(),
                 },
                 Diagnostic {
                     severity: Severity::Error,
@@ -550,6 +934,8 @@ mod tests {
                     line: 5,
                     col: 11,
                     len: 13,
+                    stage: None,
+                    notes: Vec::new(),
                 },
             ]
         );
@@ -615,9 +1001,10 @@ mod tests {
             r#"echo "$1 $4"; cat "$2"; echo; pwd; echo "err" 1>&2"#,
         );
         let out = run_compiler(&compiler, "let x = 1;", "main.frc", CHECK_TIMEOUT).unwrap();
+        assert!(out.stderr.contains("err"));
+        let out = out.stdout;
         assert!(out.starts_with("-f "), "{out}");
         assert!(out.contains("let x = 1;"));
-        assert!(out.contains("err"));
         // It ran in its own temp folder, which is removed afterwards.
         let dir = out
             .lines()

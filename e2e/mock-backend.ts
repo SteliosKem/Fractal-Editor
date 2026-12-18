@@ -21,6 +21,8 @@ interface TestHooks {
   /** Commands run in the Output pane, and files saved. */
   commands: string[][];
   saved: string[];
+  /** Compiler Explorer requests: [regalloc, boundsChecks]. */
+  explores: [boolean, boolean][];
 }
 const hooks: TestHooks = {
   terminalWrites: [],
@@ -32,6 +34,7 @@ const hooks: TestHooks = {
   programHangs: false,
   commands: [],
   saved: [],
+  explores: [],
 };
 (window as unknown as { __test: TestHooks }).__test = hooks;
 
@@ -210,6 +213,23 @@ mockIPC(
           ...[...text.matchAll(/\/\/ warn/g)].map(() => ({ severity: "warning", message: "Unused value", line: 1, col: 0, len: 1 })),
         ];
         return { compiler: "/fake/Fractal", diagnostics, failure: null, problem: null };
+      }
+      case "fractal_explore": {
+        // Fake codegen: a block per `fn name` (a "; spill" line without register allocation).
+        const text = String(a.text ?? "");
+        hooks.explores.push([Boolean(a.regalloc), Boolean(a.boundsChecks)]);
+        if (text.includes("undefinedName")) {
+          return {
+            compiler: "/fake/Fractal", problem: null, failure: null, success: false, asm: null, ir: null, registers: null,
+            diagnostics: [{ severity: "error", message: "Undefined name 'undefinedName'", line: 4, col: 11, len: 13 }],
+          };
+        }
+        const names = [...text.matchAll(/fn (\w+)\(/g)].map((m) => m[1]);
+        const spill = a.regalloc ? "" : "    mov [rbp - 4], edi ; spill\n";
+        const asm = "section .text\n" + names.map((n) => `global _${n}\n_${n}:\n    push rbp\n${spill}    ret\n`).join("") + "section .data\n";
+        const ir = names.map((n) => `fn ${n}():\n    return 0`).join("\n\n");
+        const registers = names.map((n) => `fn ${n}: t0=rbx`).join("\n");
+        return { compiler: "/fake/Fractal", problem: null, failure: null, success: true, asm, ir, registers, diagnostics: [] };
       }
       case "list_dir":
         return a.path === "/p" ? SAMPLE_TREE : [];

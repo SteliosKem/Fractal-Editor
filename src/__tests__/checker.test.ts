@@ -68,6 +68,32 @@ describe("FractalChecker", () => {
     expect(checker.status.compiler).toBe("/usr/local/bin/Fractal");
   });
 
+  it("shows the stage as the source, and notes that jump to their line", async () => {
+    respond = () => ({
+      compiler: "/usr/local/bin/Fractal",
+      diagnostics: [
+        {
+          severity: "error",
+          message: "Variable 'y' is already defined",
+          line: 3,
+          col: 11,
+          len: 1,
+          stage: "analyzer",
+          notes: [{ message: "'y' was first defined here", line: 2, col: 3 }],
+        },
+      ],
+      failure: null,
+    });
+    const buffer = editor.open("/p/main.frc", file(program));
+    await vi.runAllTimersAsync();
+    const found: { source?: string; el?: HTMLElement }[] = [];
+    forEachDiagnostic(buffer.state, (d) => found.push({ source: d.source, el: d.renderMessage?.(editor.view) as HTMLElement }));
+    expect(found[0].source).toBe("Fractal analyzer");
+    expect(found[0].el?.textContent).toBe("Variable 'y' is already definedNote: 'y' was first defined here, line 2");
+    found[0].el!.querySelector("a")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(editor.view.state.selection.main.head).toBe(buffer.state.doc.line(2).from + 3);
+  });
+
   it("ignores other files", async () => {
     editor.open("/p/notes.txt", file("hello"));
     await vi.runAllTimersAsync();

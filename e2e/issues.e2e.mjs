@@ -1016,6 +1016,73 @@ try {
     }
   });
 
+  await check("Compiler Explorer: assembly and IR of the open file, following the cursor", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1300, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector(".cm-content");
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-explorer"));
+      await fresh.waitForSelector("#explorer-pane:not([hidden])");
+      // The file has an error and never compiled: say why, nothing to show.
+      await fresh.waitForFunction(() => /Line 4: Undefined name/.test(document.querySelector("#explorer-note")?.textContent ?? ""));
+      assert.equal(await fresh.locator("#explorer-status").textContent(), "1 error");
+      assert.equal(await fresh.locator("#explorer-body").isHidden(), true);
+
+      // A program that compiles: its assembly, function by function.
+      await fresh.locator(".cm-content").first().click();
+      await fresh.keyboard.press("Meta+a");
+      await fresh.keyboard.type("<define>\nfn add(a: i32): i32 {\n    return a;\n}\nfn main(): i32 {\n    return add(1);\n}\n<!define>\n");
+      await fresh.waitForFunction(() => /_main:/.test(document.querySelector("#explorer-body")?.textContent ?? ""));
+      assert.equal(await fresh.locator("#explorer-note").isHidden(), true);
+      assert.equal(await fresh.locator("#explorer-status").textContent(), "");
+      const current = () => fresh.locator("#explorer-body .cm-explorer-current").allTextContents();
+      // The cursor in main: main's block is highlighted.
+      await fresh.locator("#editor .cm-line", { hasText: "return add(1);" }).click();
+      await fresh.waitForFunction(() => /_main:/.test([...document.querySelectorAll("#explorer-body .cm-explorer-current")].map((e) => e.textContent).join("\n")));
+      assert.ok(!(await current()).some((t) => t.includes("_add")));
+      // Into add: add's block.
+      await fresh.locator("#editor .cm-line", { hasText: "return a;" }).click();
+      await fresh.waitForFunction(() => /_add:/.test([...document.querySelectorAll("#explorer-body .cm-explorer-current")].map((e) => e.textContent).join("\n")));
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/explorer-asm.png` });
+
+      // Clicking main's assembly puts the cursor on main's definition.
+      await fresh.locator("#explorer-body .cm-line", { hasText: "_main:" }).click();
+      await fresh.waitForFunction(() => /Line: 5/.test(document.querySelector("#status-pos")?.textContent ?? ""));
+
+      // IR, with each function's registers.
+      await fresh.click('#explorer-views button[data-view="ir"]');
+      await fresh.waitForFunction(() => /fn add\(\):/.test(document.querySelector("#explorer-body")?.textContent ?? ""));
+      assert.match(await fresh.locator("#explorer-body").textContent(), /; registers: t0=rbx/);
+      await fresh.click('#explorer-views button[data-view="asm"]');
+
+      // Register allocation off: compiled again with --no-regalloc.
+      await fresh.click("#explorer-regalloc");
+      await fresh.waitForFunction(() => /; spill/.test(document.querySelector("#explorer-body")?.textContent ?? ""));
+      assert.deepEqual((await fresh.evaluate(() => window.__test.explores)).at(-1), [false, true]);
+
+      // An error: the last version that compiled stays, dimmed, with the reason.
+      await fresh.locator("#editor .cm-line", { hasText: "return a;" }).click();
+      await fresh.keyboard.press("End");
+      await fresh.keyboard.type(" undefinedName;");
+      await fresh.waitForFunction(() => /showing the last version that compiled/.test(document.querySelector("#explorer-note")?.textContent ?? ""));
+      assert.equal(await fresh.locator("#explorer-pane.stale").count(), 1);
+      assert.match(await fresh.locator("#explorer-body").textContent(), /_main:/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/explorer-stale.png` });
+
+      // ⌥⌘E again closes it; the split editor replaces it.
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-explorer"));
+      await fresh.waitForSelector("#explorer-pane", { state: "hidden" });
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-explorer"));
+      await fresh.waitForSelector("#explorer-pane:not([hidden])");
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-split"));
+      await fresh.waitForSelector("#split-pane:not([hidden])");
+      assert.equal(await fresh.locator("#explorer-pane").isHidden(), true);
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("the command palette finds a command by name and runs it", async () => {
     await page.evaluate(() => window.__test.emit("menu", "command-palette"));
     await page.waitForSelector("#command-palette:not([hidden]) .cp-item");

@@ -130,6 +130,7 @@ src-tauri/           backend (Rust)
 | Edit All in Scope | Ctrl+Cmd+E |
 | Show Document Items | Ctrl+6 |
 | Split Editor | Ctrl+Cmd+T |
+| Compiler Explorer (assembly / IR of the open file) | Alt+Cmd+E |
 | Re-Indent / Format Document | Ctrl+I / Shift+Alt+F |
 | Next / Previous Issue | Cmd/Ctrl+' / Cmd/Ctrl+Shift+' |
 | Run / Build / Stop | Cmd/Ctrl+R / Cmd/Ctrl+B / Cmd/Ctrl+. |

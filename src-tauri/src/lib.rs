@@ -85,6 +85,7 @@ pub fn run() {
             settings::update_settings,
             settings::open_settings_window,
             fractal::check_fractal,
+            fractal::fractal_explore,
             fractal::find_fractal_compiler,
             fractal::fractal_build_dir,
             terminal::terminal_spawn,

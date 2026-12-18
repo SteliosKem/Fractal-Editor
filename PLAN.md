@@ -134,8 +134,14 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   get the shell PATH), compiles a temporary copy of the buffer with
   `-f <tmp> -o <tmp>/out` (nothing written to the project; 15 s timeout), and
   parses its `Error:` / `Warning:` output (line, byte column, `^~~~` length →
-  UTF-16 ranges). Both location formats: `file:line:col` (1-based, current
-  compilers, on stderr) and the older `file line:col` (0-based). Checked on open, on save and — by default — 0.9 s after
+  UTF-16 ranges). With `--json` (current compilers) it reads the JSON
+  document instead: byte ranges (clipped to their first line, floored to a
+  character), the stage (shown as "Fractal analyzer" etc.) and notes
+  ("'x' was first defined here, line 3", clickable, in both tooltips);
+  build-system diagnostics without a location in the file are left to Run.
+  Output is read as bytes, then lossy UTF-8 (messages can quote a stray
+  byte). Older compilers ignore `--json`: both text formats still work —
+  `file:line:col` (1-based) and `file line:col` (0-based). Checked on open, on save and — by default — 0.9 s after
   typing stops; stale results are dropped; background tabs are checked too.
 - Shown as underlines, gutter markers, Xcode-style banners at the end of the
   line, error / warning counts in the toolbar (click: issues list), ⌘' / ⇧⌘'
@@ -153,6 +159,25 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   text; type-aware member completion; Find References / rename symbol; a
   language server so other editors can share this.
 
+
+## Compiler Explorer ✅
+- View › Compiler Explorer (⌥⌘E): a pane in the split's place (they
+  replace each other; same divider and width) showing what the open .frc
+  file compiles to — Assembly (the .asm the compiler writes) or IR (the
+  `-v` dump's IR, with each function's register assignment as a comment
+  under its header). Rebuilt 0.7 s after typing stops, in a temp folder
+  (`fractal_explore`: `--json -v`, plus `--no-regalloc` /
+  `--no-bounds-checks` from the Registers / Bounds Checks toggles,
+  remembered).
+- The function the cursor is in is highlighted in the output and scrolled
+  to; clicking a function's output puts the cursor on its definition.
+  Matching is per function (labels in the assembly, `fn name(` in the IR):
+  the compiler doesn't emit source lines yet.
+- When the file doesn't compile: the first error in a bar, and the last
+  version that compiled stays, dimmed.
+- Next: line-level matching once the compiler can annotate its output
+  with source lines (e.g. `; line 12` comments or NASM `%line`); a diff
+  between two option sets; showing the optimized vs unoptimized IR.
 ## Bottom panel: Console and Terminal ✅
 - Resizable bottom area (Xcode's debug area) with Console and Terminal tabs;
   ⇧⌘Y / ⌃` or the status-bar button; open state, tab and height remembered.

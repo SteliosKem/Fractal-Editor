@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { withFixAction } from "./agent/fix";
 import type { Text } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import type { Buffer } from "./editor/buffer";
 import type { BufferEvent, TabbedEditor } from "./editor/tabbed";
 import { syntaxDiagnostics } from "./language/fractal";
@@ -18,6 +19,10 @@ interface CompilerDiagnostic {
   line: number;
   col: number;
   len: number;
+  /** The pass that reported it: lexer, parser, analyzer, codegen (JSON output only). */
+  stage?: string;
+  /** Related places in the file, e.g. where a name was first defined. */
+  notes?: { message: string; line: number; col: number }[];
 }
 
 interface CheckResult {
@@ -40,7 +45,39 @@ export interface CheckerStatus {
 
 export const isFractalFile = (path: string | null) => path !== null && /\.frc$/i.test(path);
 
-function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnostic[] {
+/** Position of a 1-based line and a column in `doc` (clamped). */
+function positionOf(doc: Text, line: number, col: number) {
+  const l = doc.line(Math.min(Math.max(line, 1), doc.lines));
+  return Math.min(l.from + col, l.to);
+}
+
+/** The message, and each note as "Note: … line N" (the line number jumps there). */
+function renderWithNotes(d: CompilerDiagnostic) {
+  return (view: EditorView) => {
+    const el = document.createElement("span");
+    el.className = "cm-diagnostic-with-notes";
+    el.append(d.message);
+    for (const note of d.notes ?? []) {
+      const row = document.createElement("span");
+      row.className = "cm-diagnostic-note";
+      const link = document.createElement("a");
+      link.className = "cm-diagnostic-note-link";
+      link.textContent = `line ${note.line}`;
+      link.title = "Go there";
+      link.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const at = positionOf(view.state.doc, note.line, note.col);
+        view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+        view.focus();
+      });
+      row.append(`Note: ${note.message}, `, link);
+      el.append(row);
+    }
+    return el;
+  };
+}
+
+export function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnostic[] {
   return found.map((d) => {
     const line = doc.line(Math.min(Math.max(d.line, 1), doc.lines));
     const from = Math.min(line.from + d.col, line.to);
@@ -49,7 +86,8 @@ function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnostic[] {
       to: Math.min(from + d.len, line.to),
       severity: d.severity,
       message: d.message,
-      source: "Fractal",
+      source: d.stage ? `Fractal ${d.stage}` : "Fractal",
+      ...(d.notes?.length ? { renderMessage: renderWithNotes(d) } : {}),
     };
   });
 }

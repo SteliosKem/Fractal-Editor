@@ -148,6 +148,8 @@ export const baseTheme = EditorView.theme({
   ".cm-diagnosticAction:hover, .cm-issue-fix:hover": { background: "color-mix(in srgb, var(--accent) 12%, transparent)" },
   ".cm-diagnostic .cm-diagnosticAction": { display: "block" },
   ".cm-issue-actions": { padding: "0 10px 2px" },
+  ".cm-diagnostic-note": { display: "block", marginTop: "3px", color: "var(--label-2)" },
+  ".cm-diagnostic-note-link": { color: "var(--accent)", cursor: "pointer", textDecoration: "underline" },
   ".cm-panel.cm-panel-lint ul": { fontFamily: "var(--font-ui)", fontSize: "12px" },
   ".cm-panel.cm-panel-lint ul [aria-selected]": { backgroundColor: "var(--fill-strong)" },
 });

@@ -2096,3 +2096,57 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .issue-row.selected .issue-fix { color: #fff; }
 .console-issue .issue-fix { vertical-align: -3px; margin-left: 8px; }
 .console-issue:hover .issue-fix, .console-issue:focus .issue-fix { display: inline-flex; }
+
+/* ---------- Compiler Explorer (shares the split's place and width) ---------- */
+#explorer-pane {
+  flex: none;
+  width: var(--split-width, 50%);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--separator);
+  background: var(--editor-bg);
+}
+#explorer-pane[hidden] { display: none; }
+#explorer-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border-bottom: 1px solid var(--separator);
+  font-size: 12px;
+  color: var(--label-2);
+}
+#explorer-bar .tool-button { width: 22px; height: 22px; padding: 4px; }
+#explorer-bar .tool-button svg { width: 12px; height: 12px; }
+#explorer-views { display: flex; background: var(--fill); border-radius: 6px; padding: 1px; }
+#explorer-views button, .explorer-toggle {
+  border: 0;
+  background: none;
+  color: var(--label-2);
+  font: 11.5px var(--font-ui);
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+#explorer-views button.on { background: var(--editor-bg); color: var(--label); box-shadow: 0 0 0 0.5px var(--separator); }
+.explorer-toggle { border: 1px solid var(--separator); padding: 1px 7px; }
+.explorer-toggle.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.explorer-toggle:not(.on) { text-decoration: line-through; }
+#explorer-status { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#explorer-status.error { color: var(--syn-invalid); }
+#explorer-note {
+  flex: none;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--label-2);
+  border-bottom: 1px solid var(--separator);
+  overflow-wrap: anywhere;
+}
+#explorer-body { flex: 1; min-height: 0; position: relative; user-select: text; -webkit-user-select: text; }
+#explorer-body[hidden] { display: none; }
+#explorer-body .cm-editor { height: 100%; }
+#explorer-pane.stale #explorer-body { opacity: 0.55; }
+.cm-explorer-current { background: color-mix(in srgb, var(--accent) 11%, transparent); }

@@ -254,7 +254,8 @@ const bannerTooltip = hoverTooltip((view, pos, side) => {
         item.className = `cm-diagnostic cm-diagnostic-${d.severity}`;
         const text = document.createElement("span");
         text.className = "cm-diagnosticText";
-        text.textContent = d.message;
+        if (d.renderMessage) text.append(d.renderMessage(view));
+        else text.textContent = d.message;
         item.append(text);
         if (d.source) {
           const source = document.createElement("div");

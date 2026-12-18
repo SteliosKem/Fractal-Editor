@@ -342,6 +342,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Split Editor",
             "Ctrl+CmdOrCtrl+T",
         )?)
+        .item(&item(
+            app,
+            "toggle-explorer",
+            "Compiler Explorer",
+            "Alt+CmdOrCtrl+E",
+        )?)
         .separator()
         .item(&MenuItemBuilder::with_id("toggle-word-wrap", "Wrap Lines").build(app)?)
         .item(&item(

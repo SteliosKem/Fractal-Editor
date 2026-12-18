@@ -1,0 +1,297 @@
+import { EditorState, RangeSetBuilder, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import { Decoration, EditorView, keymap, lineNumbers, drawSelection, type DecorationSet } from "@codemirror/view";
+import { defaultKeymap } from "@codemirror/commands";
+import { searchKeymap } from "@codemirror/search";
+import { syntaxHighlighting } from "@codemirror/language";
+import type { Buffer } from "../editor/buffer";
+import { baseTheme, xcodeHighlight } from "../editor/theme";
+import { findBar } from "../editor/findbar";
+import { nasm } from "../language/nasm";
+import { asmFunctions, functionAt, functionDefinition, irFunctions, irLanguage, irWithRegisters, type Block } from "../explorer/map";
+import { icons } from "./icons";
+
+/** What `fractal_explore` returns. */
+export interface ExploreResult {
+  compiler: string | null;
+  problem: string | null;
+  failure: string | null;
+  success: boolean;
+  asm: string | null;
+  ir: string | null;
+  registers: string | null;
+  diagnostics: { severity: "error" | "warning"; message: string; line: number }[];
+}
+
+export interface ExplorerDeps {
+  /** The main editor's file. */
+  active(): Buffer | null;
+  explore(text: string, path: string | null, regalloc: boolean, boundsChecks: boolean): Promise<ExploreResult>;
+  /** Put the main editor's cursor at `pos` in `buffer` (clicking a function in the output). */
+  reveal(buffer: Buffer, pos: number): void;
+  /** The pane opened or closed. */
+  visibilityChanged(open: boolean): void;
+}
+
+type View = "asm" | "ir";
+
+/** Pause after typing before compiling again. */
+const DELAY_MS = 700;
+const VIEW_KEY = "explorerView";
+const REGALLOC_KEY = "explorerRegalloc";
+const BOUNDS_KEY = "explorerBounds";
+
+const $ = (id: string) => document.getElementById(id)!;
+
+// ---------- Highlighting the current function ----------
+
+const setCurrent = StateEffect.define<Block | null>();
+
+const currentLines = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setCurrent)) value = blockDecorations(tr.state.doc, e.value);
+    return tr.docChanged ? Decoration.none : value;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const currentLine = Decoration.line({ class: "cm-explorer-current" });
+
+function blockDecorations(doc: Text, block: Block | null): DecorationSet {
+  if (!block) return Decoration.none;
+  const builder = new RangeSetBuilder<Decoration>();
+  for (let n = Math.max(1, block.from); n <= Math.min(block.to, doc.lines); n++) {
+    const line = doc.line(n);
+    builder.add(line.from, line.from, currentLine);
+  }
+  return builder.finish();
+}
+
+/**
+ * The Compiler Explorer (View › Compiler Explorer, ⌥⌘E): the assembly or the
+ * IR the compiler makes from the open Fractal file, rebuilt as you type. The
+ * function the cursor is in is highlighted in the output; clicking a function
+ * in the output puts the cursor on its definition.
+ */
+export class CompilerExplorer {
+  private readonly pane = $("explorer-pane");
+  private readonly note = $("explorer-note");
+  private readonly status = $("explorer-status");
+  /** The read-only output view, made the first time there's output to show. */
+  private outputView: EditorView | null = null;
+  private view: View = localStorage.getItem(VIEW_KEY) === "ir" ? "ir" : "asm";
+  private regalloc = localStorage.getItem(REGALLOC_KEY) !== "off";
+  private bounds = localStorage.getItem(BOUNDS_KEY) !== "off";
+  /** The last result that compiled, for the buffer it came from. */
+  private last: { buffer: Buffer; result: ExploreResult } | null = null;
+  /** The doc the shown (or pending) result is for. */
+  private requested: { buffer: Buffer; doc: Text } | null = null;
+  /** The latest result, compiled or not. */
+  private latest: ExploreResult | null = null;
+  private compiling = false;
+  private timer: number | undefined;
+  private generation = 0;
+  private blocks = new Map<string, Block>();
+  private currentName: string | null = null;
+
+  constructor(private readonly deps: ExplorerDeps) {
+    for (const button of document.querySelectorAll<HTMLButtonElement>("#explorer-views button")) {
+      button.addEventListener("click", () => {
+        this.view = button.dataset.view as View;
+        localStorage.setItem(VIEW_KEY, this.view);
+        this.render();
+      });
+    }
+    const toggle = (id: string, key: string, get: () => boolean, set: (on: boolean) => void) => {
+      const button = $(id);
+      button.classList.toggle("on", get());
+      button.addEventListener("click", () => {
+        set(!get());
+        localStorage.setItem(key, get() ? "on" : "off");
+        button.classList.toggle("on", get());
+        this.compileSoon(0);
+      });
+    };
+    toggle("explorer-regalloc", REGALLOC_KEY, () => this.regalloc, (on) => (this.regalloc = on));
+    toggle("explorer-bounds", BOUNDS_KEY, () => this.bounds, (on) => (this.bounds = on));
+    $("explorer-close").innerHTML = icons.close;
+    $("explorer-close").addEventListener("click", () => this.toggle(false));
+  }
+
+  private get output(): EditorView {
+    if (!this.outputView) {
+      this.outputView = new EditorView({ parent: $("explorer-body"), state: this.outputState("", []) });
+      this.outputView.dom.addEventListener("mousedown", (e) => this.clickedOutput(e));
+    }
+    return this.outputView;
+  }
+
+  get isOpen() {
+    return !this.pane.hidden;
+  }
+
+  toggle(open = !this.isOpen) {
+    if (open === this.isOpen) return;
+    this.pane.hidden = !open;
+    this.deps.visibilityChanged(open);
+    if (open) {
+      this.requested = null;
+      this.sync();
+    } else {
+      clearTimeout(this.timer);
+      this.generation++;
+    }
+  }
+
+  /** The main editor changed (text, selection or file): recompile or re-highlight. */
+  sync() {
+    if (!this.isOpen) return;
+    const buffer = this.deps.active();
+    if (!buffer || !isFractal(buffer.path)) {
+      this.requested = null;
+      this.render();
+      return;
+    }
+    const r = this.requested;
+    if (!r || r.buffer !== buffer) {
+      if (r && r.buffer !== buffer) this.latest = null;
+      this.compileSoon(0);
+    }
+    else if (r.doc !== buffer.state.doc) this.compileSoon(DELAY_MS);
+    this.highlightCurrent();
+  }
+
+  private compileSoon(delay: number) {
+    clearTimeout(this.timer);
+    const buffer = this.deps.active();
+    if (!buffer || !isFractal(buffer.path)) return this.render();
+    this.requested = { buffer, doc: buffer.state.doc };
+    this.compiling = true;
+    this.renderStatus();
+    this.timer = window.setTimeout(() => void this.compile(buffer), delay);
+  }
+
+  private async compile(buffer: Buffer) {
+    const generation = ++this.generation;
+    const doc = buffer.state.doc;
+    let result: ExploreResult;
+    try {
+      result = await this.deps.explore(doc.toString(), buffer.path, this.regalloc, this.bounds);
+    } catch (e) {
+      result = { compiler: null, problem: null, failure: String(e), success: false, asm: null, ir: null, registers: null, diagnostics: [] };
+    }
+    if (generation !== this.generation || !this.isOpen) return; // a newer compile started, or closed
+    if (result.success) this.last = { buffer, result };
+    this.latest = result;
+    this.compiling = false;
+    this.render();
+  }
+
+  private renderStatus() {
+    const errors = this.latest && !this.latest.success ? this.latest.diagnostics.filter((d) => d.severity === "error").length : 0;
+    this.status.className = this.compiling || !errors ? "" : "error";
+    this.status.textContent = this.compiling ? "Compiling…" : errors ? (errors === 1 ? "1 error" : `${errors} errors`) : "";
+  }
+
+  // ---------- Rendering ----------
+
+  private render() {
+    for (const button of document.querySelectorAll<HTMLButtonElement>("#explorer-views button")) {
+      button.classList.toggle("on", button.dataset.view === this.view);
+    }
+    const buffer = this.deps.active();
+    if (!buffer || !isFractal(buffer.path)) {
+      this.compiling = false;
+      this.latest = null;
+      this.renderStatus();
+      return this.show(null, "Open a Fractal file (.frc) to see what it compiles to.");
+    }
+    this.renderStatus();
+    const latest = this.latest;
+    if (!latest) return this.show(null, null);
+    if (latest.problem) return this.show(null, latest.problem);
+    if (latest.failure) return this.show(null, latest.failure);
+
+    const last = this.last?.buffer === buffer ? this.last.result : null;
+    let note: string | null = null;
+    if (!latest.success) {
+      const errors = latest.diagnostics.filter((d) => d.severity === "error");
+      const first = errors[0];
+      const what = first ? `Line ${first.line}: ${first.message}${errors.length > 1 ? ` (+${errors.length - 1} more)` : ""}` : "It doesn't compile.";
+      note = last ? `${what} — showing the last version that compiled.` : what;
+    }
+    const shown = latest.success ? latest : last;
+    this.pane.classList.toggle("stale", !latest.success && !!last);
+    if (!shown) return this.show(null, note);
+    if (this.view === "asm") this.show(shown.asm ?? "", note, "asm");
+    else if (shown.ir) this.show(irWithRegisters(shown.ir, shown.registers), note, "ir");
+    else this.show(null, "This compiler doesn't print its IR (it needs a version with -v IR output).");
+  }
+
+  private shownKey = "";
+
+  private show(text: string | null, note: string | null, kind?: View) {
+    this.note.hidden = !note;
+    this.note.textContent = note ?? "";
+    $("explorer-body").hidden = text === null;
+    if (text === null) return;
+    const key = `${kind}\n${text}`;
+    if (key !== this.shownKey) {
+      this.shownKey = key;
+      const scroll = this.output.scrollDOM.scrollTop;
+      this.output.setState(this.outputState(text, kind === "ir" ? [irLanguage] : [nasm()]));
+      this.output.scrollDOM.scrollTop = scroll;
+      this.blocks = kind === "ir" ? irFunctions(text) : asmFunctions(text);
+      this.currentName = null;
+    }
+    this.highlightCurrent();
+  }
+
+  private outputState(text: string, language: Extension[]) {
+    return EditorState.create({
+      doc: text,
+      extensions: [
+        lineNumbers(),
+        drawSelection(),
+        EditorState.readOnly.of(true),
+        keymap.of([...defaultKeymap, ...searchKeymap]),
+        findBar(),
+        baseTheme,
+        syntaxHighlighting(xcodeHighlight),
+        currentLines,
+        language,
+      ],
+    });
+  }
+
+  /** Highlight (and bring into view) the output of the function the cursor is in. */
+  private highlightCurrent() {
+    const buffer = this.deps.active();
+    if (!buffer || $("explorer-body").hidden || !this.outputView) return;
+    const name = functionAt(buffer.state, buffer.state.selection.main.head);
+    if (name === this.currentName) return;
+    this.currentName = name;
+    const block = name ? (this.blocks.get(name) ?? null) : null;
+    const effects: StateEffect<unknown>[] = [setCurrent.of(block)];
+    if (block && block.from <= this.output.state.doc.lines) {
+      effects.push(EditorView.scrollIntoView(this.output.state.doc.line(block.from).from, { y: "start", yMargin: 24 }));
+    }
+    this.output.dispatch({ effects });
+  }
+
+  /** Clicking in a function's output puts the editor's cursor on its definition. */
+  private clickedOutput(e: MouseEvent) {
+    const pos = this.output.posAtCoords({ x: e.clientX, y: e.clientY });
+    const buffer = this.deps.active();
+    if (pos === null || !buffer) return;
+    const line = this.output.state.doc.lineAt(pos).number;
+    for (const [name, block] of this.blocks) {
+      if (line < block.from || line > block.to) continue;
+      const at = functionDefinition(buffer.state, name);
+      if (at !== null) this.deps.reveal(buffer, at);
+      return;
+    }
+  }
+}
+
+const isFractal = (path: string | null) => path !== null && /\.frc$/i.test(path);

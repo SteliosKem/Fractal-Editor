@@ -129,6 +129,21 @@
             </header>
             <div id="split-body"></div>
           </section>
+          <section id="explorer-pane" hidden>
+            <header id="explorer-bar">
+              <div id="explorer-views" class="segmented" role="tablist">
+                <button data-view="asm" title="The NASM assembly the compiler writes">Assembly</button>
+                <button data-view="ir" title="The three-address IR, with each function's registers">IR</button>
+              </div>
+              <button id="explorer-regalloc" class="explorer-toggle" title="Register allocation (off: --no-regalloc, every value in memory)">Registers</button>
+              <button id="explorer-bounds" class="explorer-toggle" title="Runtime array bounds checks (off: --no-bounds-checks)">Bounds Checks</button>
+              <span class="split-spacer"></span>
+              <span id="explorer-status"></span>
+              <button id="explorer-close" class="tool-button" title="Close Compiler Explorer (⌥⌘E)"></button>
+            </header>
+            <div id="explorer-note" hidden></div>
+            <div id="explorer-body"></div>
+          </section>
         </div>
         <section id="bottom-panel" hidden>
           <div id="panel-resizer"></div>
