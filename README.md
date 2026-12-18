@@ -65,6 +65,8 @@ src/                 frontend (TypeScript, Vite)
   ui/welcome.ts      welcome screen and the New Project sheet
   git.ts             Git status for the tree, gutter and navigator
   ui/scm.ts          the Source Control navigator
+  project-issues.ts  errors / warnings per file for the navigator
+  ui/issues.ts       the Issue navigator
   editor/gitgutter.ts  change bars vs HEAD, with peek and revert
   editor/compare.ts  side-by-side comparison with the last commit
   ui/branches.ts     the branch picker (switch / create)
@@ -135,7 +137,7 @@ src-tauri/           backend (Rust)
 | Show Terminal | Ctrl+` |
 | Toggle Navigator | Cmd/Ctrl+0 |
 | Show Agent (Claude Code) | Cmd/Ctrl+Alt+0 |
-| Project / Source Control / Find Navigator | Cmd/Ctrl+1 / 2 / 3 |
+| Project / Source Control / Find / Issue Navigator | Cmd/Ctrl+1 / 2 / 3 / 5 |
 | Compare with Last Commit | Cmd/Ctrl+Alt+Shift+Enter |
 | Show Authors (blame) | Ctrl+Shift+Cmd+A |
 

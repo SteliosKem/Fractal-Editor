@@ -71,8 +71,8 @@ type { PrimitiveType | TypeName | PointerType | ArrayType }
 // (T) is a pointer to T
 PointerType { "(" type ")" }
 
-// [T] is an array of T
-ArrayType { "[" type "]" }
+// [T, N] is an array of N T's; [T] takes its size from the initializer
+ArrayType { "[" type ("," Number)? "]" }
 
 PrimitiveType {
   kw<"i8"> | kw<"i16"> | kw<"i32"> | kw<"i64"> |
@@ -129,6 +129,7 @@ expression {
   ParenthesizedExpression |
   ArrayExpression |
   CallExpression |
+  IndexExpression |
   MemberExpression |
   UnaryExpression |
   BinaryExpression |
@@ -146,6 +147,9 @@ ParenthesizedExpression { "(" expression ")" }
 ArrayExpression { "[" commaSep<expression> "]" }
 
 CallExpression { expression !call ArgList }
+
+// a[i] on arrays and pointers
+IndexExpression { expression !call "[" expression "]" }
 
 ArgList { "(" commaSep<expression> ")" }
 

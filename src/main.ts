@@ -18,6 +18,8 @@ import { EditorView } from "@codemirror/view";
 import { indentSelection } from "@codemirror/commands";
 import { formatChange } from "./editor/format";
 import { SplitPane } from "./editor/split";
+import { ProjectIssues } from "./project-issues";
+import { IssueNavigator } from "./ui/issues";
 import { baseExtensions, configExtensions } from "./editor/setup";
 import { languageFor } from "./language";
 import type { Command } from "@codemirror/view";
@@ -197,6 +199,7 @@ const tree: FileTree = new FileTree($("navigator"), {
   contextMenu: (entry) => void guard(() => showTreeMenu(entry)),
   error: (text) => void message(text, { title: "Fractal Editor", kind: "error" }),
   decorate: (path, isDir) => git.decoration(path, isDir),
+  issues: (path, isDir) => (gitReady ? projectIssues.count(path, isDir) : null),
 });
 const find = new FindNavigator(
   $("find-navigator"),
@@ -539,7 +542,7 @@ function agentSystemPrompt(): string {
       : "The Fractal compiler was not found; if you need it, ask the user where it is.",
     "Compile and run one file with `<compiler> -f <file.frc> -o <output folder>` (the program is <output folder>/<file name without .frc>).",
     "A folder with a build_config.json is a project: build it with `<compiler> build` run from that folder.",
-    "The compiler prints errors as `Error: message` followed by `file line:col`.",
+    "The compiler prints errors to stderr as `Error: message` followed by `file:line:column` (1-based).",
     "The user sees your file edits in the editor as you make them. Keep changes focused on what they ask.",
   ].join(" ");
 }
@@ -578,6 +581,7 @@ let sessionReady = false;
 function refresh() {
   agentContextChanged();
   if (gitReady) {
+    syncProjectIssues();
     renderSplitBar();
     gitBasesForNewTabs();
     syncGitWithEditor();
@@ -640,7 +644,10 @@ let lastIssues = "";
 function renderIssues(buffer: Buffer | null) {
   let errors = 0;
   let warnings = 0;
-  if (buffer) {
+  const project = gitReady && !!tree.rootPath;
+  if (project) {
+    ({ errors, warnings } = projectIssues.totals()); // the whole project, like Xcode
+  } else if (buffer) {
     forEachDiagnostic(buffer.state, (d) => {
       if (d.severity === "error") errors++;
       else if (d.severity === "warning") warnings++;
@@ -663,6 +670,7 @@ function renderIssues(buffer: Buffer | null) {
   lastIssues = key;
 
   ui.activityIssues.hidden = errors + warnings === 0;
+  ui.activityIssues.title = project ? "Issues in the project — show the Issue navigator (⌘5)" : "Issues in this file — show the Issue navigator (⌘5)";
   ui.activityIssues.replaceChildren();
   for (const [count, kind] of [[errors, "error"], [warnings, "warning"]] as const) {
     if (!count) continue;
@@ -760,6 +768,7 @@ function applySettings(next: Settings) {
     agent.recheck();
   }
   if (recheck) {
+    if (gitReady) projectIssues.scanSoon(0);
     checker.status = { compiler: undefined, failure: null, problem: null, checkedAt: null };
     checker.recheckAll();
   }
@@ -823,6 +832,7 @@ async function openWorkspace(path: string | null) {
   await setWorkspace(path);
   await tree.setRoot(path);
   if (changed) void git.refresh();
+  if (changed) projectIssues.scanSoon(0);
   if (changed) await agent.workspaceChanged();
   find.clear();
   if (path) localStorage.setItem("workspace", path);
@@ -1014,9 +1024,9 @@ async function onDiskChange({ path, kind }: DiskChange) {
 ui.toggleSidebar.innerHTML = icons.sidebar;
 document.querySelector("#quick-open .qo-icon")!.innerHTML = icons.search;
 
-type Pane = "project" | "git" | "find";
+type Pane = "project" | "git" | "find" | "issues";
 const navTabs = [...document.querySelectorAll<HTMLButtonElement>(".nav-tab")];
-const NAV_ICONS = { project: "folderOutline", git: "branch", find: "search" } as const;
+const NAV_ICONS = { project: "folderOutline", git: "branch", find: "search", issues: "warning" } as const;
 for (const tab of navTabs) tab.prepend(icon(NAV_ICONS[tab.dataset.pane as Pane]));
 
 function showPane(pane: Pane) {
@@ -1032,6 +1042,7 @@ function focusPane(pane: Pane) {
   showPane(pane);
   if (pane === "project") tree.focus();
   else if (pane === "git") scm.focus();
+  else if (pane === "issues") issueNavigator.focus();
   else {
     // Pre-fill with the editor's selection if it's a short single line.
     const state = editor.active?.state;
@@ -1138,6 +1149,7 @@ const menuActions: Record<string, () => unknown> = {
   "show-project-navigator": () => focusPane("project"),
   "show-find-navigator": () => focusPane("find"),
   "show-source-control": () => focusPane("git"),
+  "show-issue-navigator": () => focusPane("issues"),
   compare: () => compareWithHead(),
   "switch-branch": () => pickBranch(),
   "new-branch": () => pickBranch(true),
@@ -1695,9 +1707,57 @@ function syncGitWithEditor() {
   }
 }
 
+// ---------- Errors and warnings per file, in the navigator ----------
+
+const projectIssues = new ProjectIssues({
+  root: () => tree.rootPath,
+  buffers: () => editor.buffers,
+  settings: () => settings,
+  read: async (path) => (await readFile(path).catch(() => null))?.text ?? null,
+  changed: () => {
+    tree.redecorate();
+    issueNavigator.render();
+    renderProjectIssueCount();
+    lastIssues = ""; // the toolbar count includes the whole project
+    refresh();
+  },
+});
+
+const issueNavigator = new IssueNavigator({
+  issues: () => projectIssues.all(),
+  root: () => tree.rootPath,
+  note: () =>
+    !tree.rootPath && !editor.buffers.some((b) => isFractalFile(b.path))
+      ? "Open a folder or a Fractal file to see its issues."
+      : settings.fractalDiagnostics === "off"
+        ? "Checking is off (Settings › Fractal)."
+        : null,
+  open: (path, line, col) => void guard(() => openMatch({ path, line, col, colEnd: col })),
+});
+
+/** The total on the Issue navigator's tab. */
+function renderProjectIssueCount() {
+  const { errors, warnings } = projectIssues.totals();
+  const badge = document.querySelector<HTMLElement>(".nav-badge.issues")!;
+  badge.hidden = errors + warnings === 0;
+  badge.textContent = String(errors || warnings);
+  badge.classList.toggle("warnings-only", !errors);
+}
+/** Which files are open: when it changes, closed files need a background check. */
+let openSet = "";
+function syncProjectIssues() {
+  projectIssues.update();
+  const now = editor.buffers.map((b) => b.path).join("\n");
+  if (now !== openSet) {
+    openSet = now;
+    projectIssues.scanSoon();
+  }
+}
+
 gitReady = true;
 void listen("repo-changed", () => {
   git.refreshSoon(300);
+  projectIssues.scanSoon(); // files changed on disk
   if (blameOn) {
     blamedDoc = null; // a commit changes the authors
     syncBlame();
@@ -1732,7 +1792,7 @@ document.addEventListener(
 
 ui.statusLineEnding.addEventListener("click", () => editor.active?.toggleLineEnding());
 ui.statusChecker.addEventListener("click", () => void invoke("open_settings_window"));
-ui.activityIssues.addEventListener("click", () => panel.toggle("console"));
+ui.activityIssues.addEventListener("click", () => focusPane("issues"));
 ui.runButton.append(icon("play"));
 ui.stopButton.append(icon("stop"));
 ui.runButton.addEventListener("click", () => void guard(() => runner.build(true)));

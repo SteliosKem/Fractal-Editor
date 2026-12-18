@@ -34,7 +34,7 @@ use crate::settings::SettingsStore;
 /// A check that takes longer than this is stopped.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Error,
@@ -226,7 +226,10 @@ pub fn usable_compiler(setting: &str, dirs: &[PathBuf]) -> Result<PathBuf, Strin
 // ---------- Parsing its output ----------
 
 static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
-static LOCATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*) (\d+):(\d+):  ").unwrap());
+/// `file:line:col:  ` (1-based column, current compilers) or the older
+/// `file line:col:  ` (0-based column).
+static LOCATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*?)([: ])(\d+):(\d+):  ").unwrap());
 
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -250,8 +253,13 @@ pub fn parse_output(output: &str, source: &str) -> Vec<Diagnostic> {
         let Some(location) = lines.get(i + 1).and_then(|l| LOCATION.captures(l)) else {
             continue; // an error without a position (e.g. a missing file)
         };
-        let line_no: usize = location[2].parse().unwrap_or(1).max(1);
-        let byte_col: usize = location[3].parse().unwrap_or(0);
+        let line_no: usize = location[3].parse().unwrap_or(1).max(1);
+        let byte_col: usize = location[4].parse().unwrap_or(0);
+        let byte_col = if &location[2] == ":" {
+            byte_col.saturating_sub(1)
+        } else {
+            byte_col
+        };
         let underline = lines.get(i + 2).map(|l| l.trim_start()).unwrap_or("");
         let byte_len = underline
             .chars()
@@ -487,6 +495,41 @@ mod tests {
         \x1b[91m\x1b[4mError\x1b[24m: \x1b[0m\x1b[97mUndefined name 'undefinedName'\x1b[0m\n\
         semantic.frc 5:11:  return \x1b[91mundefinedName\x1b[0m;\n\
         \x20                          \x1b[91m^~~~~~~~~~~~~\x1b[0m\n";
+
+    /// Captured from the compiler (Fractal-1, December 2026): `file:line:col`
+    /// with a 1-based column, no colours when stderr isn't a terminal.
+    const CURRENT: &str = "Warning: Statements outside <define> are checked but not compiled; put executable code inside fn main()\n\
+        x y.frc:10:5:  let top: i32 = 1;\n\
+        \x20                  ^~~\n\
+        Error: Undefined name 'undefinedName'\n\
+        x y.frc:4:18:  let x: i32 = undefinedName;\n\
+        \x20                           ^~~~~~~~~~~~~\n\
+        Error: Expected ';', found '}'\n\
+        x y.frc:7:13:  return 0\n\
+        \x20                      ^\n\
+        Error: Expected '}' to close the block opened on line 2, found end of file\n\
+        x y.frc:11:1:  (end of file)\n\
+        3 errors and 1 warning generated.\n";
+
+    #[test]
+    fn parses_current_compiler_output() {
+        let source = "<define>\nfn main(): i32 {\n    let a: [i32, 3] = [1, 2, 3];\n    let x: i32 = undefinedName;\n\n\n    return 0\n}\n<!define>\nlet top: i32 = 1;\n";
+        let d = parse_output(CURRENT, source);
+        let at: Vec<_> = d
+            .iter()
+            .map(|d| (d.severity, d.line, d.col, d.len))
+            .collect();
+        assert_eq!(
+            at,
+            vec![
+                (Severity::Warning, 10, 4, 3),
+                (Severity::Error, 4, 17, 13),
+                (Severity::Error, 7, 12, 0),
+                (Severity::Error, 11, 0, 0),
+            ]
+        );
+        assert_eq!(d[1].message, "Undefined name 'undefinedName'");
+    }
 
     #[test]
     fn parses_real_compiler_output() {

@@ -22,6 +22,8 @@ interface TreeCallbacks {
   error(message: string): void;
   /** Git status for a row: colours the name and adds a letter (M, A, U…). */
   decorate?(path: string, isDir: boolean): { kind: string; letter: string } | null;
+  /** Errors / warnings in a file (or under a folder), for a count badge. */
+  issues?(path: string, isDir: boolean): { errors: number; warnings: number } | null;
 }
 
 /** The inline name field, for a new item or a rename. */
@@ -666,6 +668,20 @@ export class FileTree {
     }
 
     row.append(chevron, fileIcon(entry.name, entry.is_dir, open), name);
+    const issues = this.callbacks.issues?.(entry.path, entry.is_dir);
+    if (issues) {
+      const badge = document.createElement("span");
+      const errors = issues.errors > 0;
+      badge.className = `issue-badge ${errors ? "errors" : "warnings"}`;
+      badge.textContent = String(errors ? issues.errors : issues.warnings);
+      const parts = [
+        issues.errors && `${issues.errors} ${issues.errors === 1 ? "error" : "errors"}`,
+        issues.warnings && `${issues.warnings} ${issues.warnings === 1 ? "warning" : "warnings"}`,
+      ].filter(Boolean);
+      badge.title = parts.join(", ") + (entry.is_dir ? " in this folder" : "");
+      if (errors) row.classList.add("has-errors");
+      row.append(badge);
+    }
     const git = !ignored && this.callbacks.decorate?.(entry.path, entry.is_dir);
     if (git) {
       row.classList.add(`git-${git.kind}`);

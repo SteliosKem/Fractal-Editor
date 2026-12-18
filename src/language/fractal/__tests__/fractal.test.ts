@@ -134,6 +134,8 @@ describe("Fractal grammar", () => {
       "VariableDefinition(let,VariableDefinitionName,:,PointerType((,PointerType((,PrimitiveType(i32),)),)),UnaryExpression(AddressOp(&),VariableName),;)",
     );
     expect(shape("let xs: [Point];")).toContain("ArrayType([,TypeName,])");
+    expect(shape("let a: [i32, 5];")).toContain("ArrayType([,PrimitiveType(i32),,,Number,])");
+    expect(shape("let m: [[i32, 3], 2];")).toContain("ArrayType([,ArrayType([,PrimitiveType(i32),,,Number,]),,,Number,])");
   });
 
   it("follows the compiler's operator precedence", () => {
@@ -147,6 +149,9 @@ describe("Fractal grammar", () => {
       "Program(ExpressionStatement(AssignmentExpression(VariableName,AssignOp,AssignmentExpression(VariableName,AssignOp,Number)),;))",
     );
     expect(shape("a or b and c;")).toContain("BinaryExpression(VariableName,or,BinaryExpression(VariableName,and,VariableName))");
+    expect(shape("a[i + 1] = m[1][2];")).toContain("AssignmentExpression(IndexExpression(VariableName,[,BinaryExpression(VariableName,ArithOp,Number),]),AssignOp,IndexExpression(IndexExpression(VariableName,[,Number,]),[,Number,]))");
+    expect(shape("let p: (i32) = &a[2];")).toContain("UnaryExpression(AddressOp(&),IndexExpression(VariableName,[,Number,]))");
+    expect(shape("let b = [10, 20];")).toContain("ArrayExpression([,Number,,,Number,])");
     expect(shape("f(x).y;")).toContain("MemberExpression(CallExpression(VariableName,ArgList((,VariableName,))),.,PropertyName)");
   });
 

@@ -16,6 +16,7 @@
             <button class="nav-tab" data-pane="project" title="Project Navigator (⌘1)"></button>
             <button class="nav-tab" data-pane="git" title="Source Control (⌘2)"><span class="nav-badge" hidden></span></button>
             <button class="nav-tab" data-pane="find" title="Find Navigator (⌘3)"></button>
+            <button class="nav-tab" data-pane="issues" title="Issue Navigator (⌘5)"><span class="nav-badge issues" hidden></span></button>
           </div>
         </div>
         <nav id="navigator" class="nav-pane" data-pane="project" tabindex="0" aria-label="Files"></nav>
@@ -53,6 +54,14 @@
             <div id="git-history-filter" hidden></div>
             <div id="git-history-list"></div>
           </div>
+        </section>
+        <section id="issue-navigator" class="nav-pane" data-pane="issues" hidden>
+          <div class="issue-bar">
+            <button class="find-toggle issue-filter on" data-kind="error" title="Show errors">Errors</button>
+            <button class="find-toggle issue-filter on" data-kind="warning" title="Show warnings">Warnings</button>
+            <span id="issue-summary"></span>
+          </div>
+          <div id="issue-list" tabindex="0"></div>
         </section>
         <section id="find-navigator" class="nav-pane" data-pane="find" hidden>
           <div class="find-field">

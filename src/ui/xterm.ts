@@ -34,11 +34,11 @@ void listen<{ id: number; code: number | null }>("terminal-exit", (e) => {
 export interface OutputLocation {
   file: string;
   line: number;
-  /** 0-based column, as the compiler prints it. */
+  /** 0-based column. */
   col: number;
 }
 
-/** `main.frc 4:12:` (the Fractal compiler) or `main.frc:4:12` (common style). */
+/** `main.frc:4:12` (current compilers, 1-based column) or `main.frc 4:12:` (older ones, 0-based). */
 const LOCATION = /([\w./\\~-]+\.frc)(?: (\d+):(\d+):|:(\d+):(\d+))/g;
 
 /**
@@ -111,7 +111,7 @@ export class XtermPane {
           const location = {
             file: m[1],
             line: Number(m[2] ?? m[4]),
-            col: Number(m[3] ?? m[5]),
+            col: m[3] !== undefined ? Number(m[3]) : Math.max(0, Number(m[5]) - 1),
           };
           const start = m.index + 1;
           links.push({

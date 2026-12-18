@@ -202,13 +202,15 @@ mockIPC(
         return SOURCE.length; // also: "the build produced the program"
       case "read_file":
         return { text: files[String(a.path)] ?? SOURCE, encoding: "utf8", line_ending: "lf" };
-      case "check_fractal":
-        return {
-          compiler: "/fake/Fractal",
-          diagnostics: [{ severity: "error", message: "Undefined name 'undefinedName'", line: 4, col: 11, len: 13 }],
-          failure: null,
-          problem: null,
-        };
+      case "check_fractal": {
+        // The fake compiler: an error per `undefinedName`, a warning per `// warn`.
+        const text = String(a.text ?? "");
+        const diagnostics = [
+          ...(text.includes("undefinedName") ? [{ severity: "error", message: "Undefined name 'undefinedName'", line: 4, col: 11, len: 13 }] : []),
+          ...[...text.matchAll(/\/\/ warn/g)].map(() => ({ severity: "warning", message: "Unused value", line: 1, col: 0, len: 1 })),
+        ];
+        return { compiler: "/fake/Fractal", diagnostics, failure: null, problem: null };
+      }
       case "list_dir":
         return a.path === "/p" ? SAMPLE_TREE : [];
       case "list_recovered":
@@ -352,6 +354,12 @@ mockIPC(
         gitRepo.branch = String(a.name);
         return null;
       case "workspace_files":
+        if ((window as { __e2eTree?: boolean }).__e2eTree) {
+          // The sample project: main.frc (open), math.frc and src/util.frc (closed).
+          files["/p/math.frc"] ??= "<define>\nfn m(): i32 { return 1; } // warn\n<!define>\n";
+          files["/p/src/util.frc"] ??= SOURCE;
+          return ["/p/main.frc", "/p/math.frc", "/p/src/util.frc"];
+        }
         return Object.keys(files).filter((f) => f.endsWith(".frc"));
       case "menu_commands":
         return [

@@ -109,7 +109,8 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - Lezer grammar (`fractal.grammar`, compiled on import by the Vite plugin)
   following the compiler's lexer/parser: `<define> … <!define>` blocks,
   `fn` / `let` / `const` / `class` (with `public` / `private` members),
-  `@external` / `@internal` decorators, pointer `(T)` and array `[T]` types,
+  `@external` / `@internal` decorators, pointer `(T)` and array `[T, N]` /
+  `[T]` types, indexing `a[i]` and array literals,
   `if … =>` / `while … =>` / `loop`, `@` deref and `&` address-of, the
   compiler's operator precedence. Slightly ahead of the compiler where it's
   still growing (`true` / `false` / `null` / `this`, `%`, `^`, compound
@@ -132,7 +133,8 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   get the shell PATH), compiles a temporary copy of the buffer with
   `-f <tmp> -o <tmp>/out` (nothing written to the project; 15 s timeout), and
   parses its `Error:` / `Warning:` output (line, byte column, `^~~~` length →
-  UTF-16 ranges). Checked on open, on save and — by default — 0.9 s after
+  UTF-16 ranges). Both location formats: `file:line:col` (1-based, current
+  compilers, on stderr) and the older `file line:col` (0-based). Checked on open, on save and — by default — 0.9 s after
   typing stops; stale results are dropped; background tabs are checked too.
 - Shown as underlines, gutter markers, Xcode-style banners at the end of the
   line, error / warning counts in the toolbar (click: issues list), ⌘' / ⇧⌘'
@@ -206,6 +208,15 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   screen; Claude's edits show up through the file watcher.
 - The system prompt tells Claude about Fractal: the compiler's path and
   how to build and run files and projects.
+- Fractal skill (kept out of this public repo): `~/.claude/skills/fractal/`
+  (SKILL.md: syntax that differs from C/Rust, what isn't implemented yet and
+  what to write instead, build / run / error format; reference.md: types,
+  operators, rules and the compiler's error messages with fixes;
+  examples.md: three programs that compile and run). Claude Code loads it in
+  every session on this Mac, the agent panel included. Every sample in it
+  was compiled with the December 2026 compiler. To ship it with the editor
+  instead: bundle it as a plugin folder (`.claude-plugin/plugin.json` +
+  `skills/fractal/`) and pass `--plugin-dir` when starting the agent.
 - If Claude Code exits, the next message resumes the same conversation.
 - Conversations are saved (app data `conversations/`, newest 200) per
   folder and come back at launch and when switching folders; the 🕘 list
@@ -379,6 +390,20 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   ends with one newline. Optional format on save (Files pane).
 - Later: more than two panes / vertical splits, a real Fractal formatter
   (spacing inside lines), user snippets and key bindings.
+
+## Issues in the navigator ✅
+- Each .frc file with problems gets a count badge (red: errors, yellow:
+  warnings only; its name turns red with errors); folders and the project
+  show totals. Hover for "2 errors, 1 warning".
+- Open files use their live checks; the project's other .frc files are
+  checked in the background (up to 300; one at a time; only when their text
+  changed; again when files change on disk). Off when checking is off;
+  without a compiler, syntax errors are counted.
+- Issue navigator (⌘5, the ⚠ tab with the project's error count): every
+  error and warning in the project, grouped by file — closed files too —
+  with Errors / Warnings filters; click one to open the file there.
+- The toolbar's issue count covers the whole project when a folder is open
+  (the current file otherwise); clicking it shows the Issue navigator.
 
 ## Next (beyond Git)
 - Editing: user snippets and key bindings.

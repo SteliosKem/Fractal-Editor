@@ -69,8 +69,16 @@ try {
   });
   // ---------- Console ----------
   const issueLine = "main.frc:4:12: error: Undefined name 'undefinedName'";
-  await check("the toolbar's issue count opens the console with file:line:col lines", async () => {
+  await check("the toolbar's issue count opens the Issue navigator", async () => {
     await page.click("#activity-issues");
+    await page.waitForSelector("#issue-navigator:not([hidden]) .issue-row");
+    const row = page.locator(".issue-row").first();
+    assert.equal(await row.locator(".issue-message").textContent(), "Undefined name 'undefinedName'");
+    assert.equal(await row.locator(".issue-where").textContent(), "4:12");
+    assert.equal(await page.locator(".nav-badge.issues").textContent(), "1");
+  });
+  await check("the console lists issues as file:line:col lines", async () => {
+    await page.evaluate(() => window.__test.emit("menu", "toggle-console"));
     await page.waitForSelector("#bottom-panel:not([hidden])");
     assert.equal((await page.locator("#console .console-issue").first().textContent()).replace(/\s+/g, " ").trim(), issueLine);
     assert.equal(await page.locator("#console-badge").textContent(), "1");
@@ -921,6 +929,56 @@ try {
       await fresh.evaluate(() => window.__test.emit("menu", "format-document"));
       await fresh.keyboard.press("Meta+ArrowDown"); // the end of the file is off screen (lines render as they scroll in)
       await fresh.waitForFunction(() => document.querySelector("#editor .cm-content").textContent.includes("fn tidy(): i32 {    let x = 1;    return x;"));
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  await check("the navigator shows each file's errors and warnings, and folder totals", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eTree = true;
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      const badge = (path) => fresh.locator(`.tree-row[data-path="${path}"] .issue-badge`);
+      // main.frc is open: its live check has an error.
+      await fresh.waitForSelector('.tree-row[data-path="/p/main.frc"] .issue-badge.errors', { timeout: 8000 });
+      assert.equal(await badge("/p/main.frc").textContent(), "1");
+      assert.equal(await fresh.locator('.tree-row[data-path="/p/main.frc"].has-errors').count(), 1);
+      // math.frc isn't open: checked in the background — a warning only.
+      await fresh.waitForSelector('.tree-row[data-path="/p/math.frc"] .issue-badge.warnings');
+      assert.equal(await badge("/p/math.frc").textContent(), "1");
+      assert.match(await badge("/p/math.frc").getAttribute("title"), /^1 warning$/);
+      // src/util.frc (inside a closed folder): the folder shows the total.
+      await fresh.waitForSelector('.tree-row[data-path="/p/src"] .issue-badge.errors');
+      assert.match(await badge("/p/src").getAttribute("title"), /1 error in this folder/);
+      assert.match(await badge("/p").getAttribute("title"), /2 errors, 1 warning in this folder/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/issue-badges.png` });
+
+      // The Issue navigator lists them all, closed files included; the toolbar counts the project.
+      await fresh.waitForFunction(() => document.querySelector("#activity-issues")?.textContent.replace(/\s+/g, "") === "21");
+      await fresh.evaluate(() => window.__test.emit("menu", "show-issue-navigator"));
+      await fresh.waitForSelector("#issue-navigator:not([hidden]) .issue-file");
+      assert.deepEqual(await fresh.locator(".issue-file .find-file-header .name").allTextContents(), ["main.frc", "math.frc", "util.frc"]);
+      assert.equal(await fresh.locator("#issue-summary").textContent(), "2 errors, 1 warning");
+      await fresh.click('.issue-filter[data-kind="error"]'); // warnings only
+      assert.deepEqual(await fresh.locator(".issue-row .issue-message").allTextContents(), ["Unused value"]);
+      await fresh.click('.issue-filter[data-kind="error"]');
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/issue-navigator.png` });
+      // Clicking a problem in a closed file opens it there.
+      await fresh.locator(".issue-file", { hasText: "util.frc" }).locator(".issue-row").click();
+      await fresh.waitForFunction(() => /util\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      await fresh.waitForFunction(() => /Line: 4/.test(document.querySelector("#status-pos")?.textContent ?? ""));
+      await fresh.click(".tab >> text=main.frc");
+
+      // Fix main.frc's error in the editor: its badge goes, totals follow.
+      await fresh.locator(".cm-content").click();
+      await fresh.keyboard.press("Meta+a");
+      await fresh.keyboard.type("<define>\nfn main(): i32 {\n    return 0;\n}\n<!define>\n");
+      await fresh.waitForSelector('.tree-row[data-path="/p/main.frc"] .issue-badge', { state: "detached", timeout: 8000 });
+      await fresh.waitForFunction(() => /1 error, 1 warning in this folder/.test(document.querySelector('.tree-row[data-path="/p"] .issue-badge')?.title ?? ""));
     } finally {
       await fresh.close();
     }

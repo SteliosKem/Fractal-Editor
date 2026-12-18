@@ -321,6 +321,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Show Find Navigator",
             "CmdOrCtrl+3",
         )?)
+        .item(&item(
+            app,
+            "show-issue-navigator",
+            "Show Issue Navigator",
+            "CmdOrCtrl+5",
+        )?)
         .separator()
         .item(&item(
             app,
