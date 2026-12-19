@@ -99,10 +99,10 @@ fn main(): i32 {
   classesAndMore: `<define>
 const PI: f32 = 3.14;
 class Point {
-    public let x: i32;
-    public let y: i32;
-    private let id: i32;
-    public fn length(): f64 { return 0.0; }
+    public x: i32 = 0;
+    public y: i32;
+    private id: i32;
+    public length(): f64 { return 0.0; }
 }
 @internal
 fn helper(): i32 return 0;
@@ -304,7 +304,7 @@ describe("Fractal editing", () => {
   });
 
   it("completes class members after . and ->", async () => {
-    const doc = "<define>\nclass P {\n    public let x: i32;\n    public fn len(): i32 { return 0; }\n}\n<!define>\n";
+    const doc = "<define>\nclass P {\n    public x: i32;\n    public len(): i32 { return 0; }\n}\n<!define>\n";
     const dot = await complete(doc + "p.");
     expect(dot.sort()).toEqual(["len", "x"]);
     expect(await complete(doc + "ptr->l")).toEqual(expect.arrayContaining(["len", "x"]));

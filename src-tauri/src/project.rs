@@ -21,20 +21,20 @@ fn default_architecture() -> &'static str {
     }
 }
 
+/// The main file: its code outside `<define>` / `<external>` is the program
+/// (like `Fractal create`'s sample). Every other .frc file in src/ is part
+/// of the program too.
 const MAIN_TEMPLATE: &str = r#"// {name} — a Fractal program.
-// Definitions go between <define> and <!define>; the program starts at main.
+// The code outside <define> and <external> is the program: it runs from the
+// top, and `return n;` sets the exit code. Every other .frc file in src/ is
+// part of it too: its definitions are visible here without imports, and its
+// code is a function named after the file.
 
-<define>
+<external>
+fn puts(text: str): i32;
+<!external>
 
-@external
-fn printf(fmt: str): i32;
-
-fn main(): i32 {
-    printf("Hello, Fractal!\n");
-    return 0;
-}
-
-<!define>
+puts("Hello, Fractal!");
 "#;
 
 /// Project names become a file and a program name: keep them simple.
@@ -185,7 +185,7 @@ mod tests {
         assert!(
             std::fs::read_to_string(&made.main_file)
                 .unwrap()
-                .contains("fn main(): i32")
+                .contains("puts(\"Hello, Fractal!\");")
         );
         assert!(
             create(&dir, "Hello")

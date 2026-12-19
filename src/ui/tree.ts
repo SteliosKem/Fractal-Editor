@@ -24,6 +24,8 @@ interface TreeCallbacks {
   decorate?(path: string, isDir: boolean): { kind: string; letter: string } | null;
   /** Errors / warnings in a file (or under a folder), for a count badge. */
   issues?(path: string, isDir: boolean): { errors: number; warnings: number } | null;
+  /** The Fractal project's main file (its code is the program): marked in the list. */
+  mainFile?(path: string): boolean;
 }
 
 /** The inline name field, for a new item or a rename. */
@@ -668,6 +670,13 @@ export class FileTree {
     }
 
     row.append(chevron, fileIcon(entry.name, entry.is_dir, open), name);
+    if (!entry.is_dir && this.callbacks.mainFile?.(entry.path)) {
+      const main = document.createElement("span");
+      main.className = "main-badge";
+      main.textContent = "main";
+      main.title = "The main file: its code is the program (build_config.json's Name)";
+      row.append(main);
+    }
     const issues = this.callbacks.issues?.(entry.path, entry.is_dir);
     if (issues) {
       const badge = document.createElement("span");

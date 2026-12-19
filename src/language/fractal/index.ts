@@ -20,9 +20,10 @@ import { styleTags, tags as t } from "@lezer/highlight";
 import type { SyntaxNode } from "@lezer/common";
 import { parser } from "./fractal.grammar";
 import { fractalIntelligence } from "./intelligence";
-import { signature, visibleSymbols, type SymbolKind } from "./symbols";
+import { memberClassAt, membersOf, projectSymbols, signature, visibleSymbols, type SymbolKind } from "./symbols";
 
-export { editAllInScope, jumpToDefinition, syntaxDiagnostics } from "./intelligence";
+export { editAllInScope, jumpToDefinition, setOpenDefinition, syntaxDiagnostics } from "./intelligence";
+export { setProjectSymbols } from "./symbols";
 
 /** Fractal (.frc): https://github.com/SteliosKem/Fractal */
 export const fractalLanguage = LRLanguage.define({
@@ -30,17 +31,18 @@ export const fractalLanguage = LRLanguage.define({
   parser: parser.configure({
     props: [
       styleTags({
-        "fn let const class": t.definitionKeyword,
+        "fn let const class expects": t.definitionKeyword,
         "public private": t.modifier,
         "if else while loop break continue return": t.controlKeyword,
         "and or": t.operatorKeyword,
-        "DefineOpen DefineClose": t.processingInstruction,
+        "DefineOpen DefineClose ExternalOpen ExternalClose": t.processingInstruction,
         // "/..." styles the keyword inside these nodes too.
         "Decorator/...": t.annotation,
         "PrimitiveType/...": t.standard(t.typeName),
         TypeName: t.typeName,
         ClassName: t.definition(t.typeName),
-        FunctionName: t.definition(t.function(t.variableName)),
+        "FunctionName MethodName": t.definition(t.function(t.variableName)),
+        FieldName: t.definition(t.propertyName),
         "VariableDefinitionName ParamName": t.definition(t.variableName),
         "CallExpression/VariableName": t.function(t.variableName),
         VariableName: t.variableName,
@@ -68,7 +70,7 @@ export const fractalLanguage = LRLanguage.define({
         ":": t.punctuation,
       }),
       indentNodeProp.add({
-        "Block ClassBody": delimitedIndent({ closing: "}" }),
+        "Block ClassBody ObjectFields": delimitedIndent({ closing: "}" }),
         "ParamList ArgList ParenthesizedExpression": delimitedIndent({ closing: ")" }),
         ArrayExpression: delimitedIndent({ closing: "]" }),
         // A body on the next line (`if x =>⏎ stmt`) is indented; `{` and `else` aren't.
@@ -76,19 +78,19 @@ export const fractalLanguage = LRLanguage.define({
           except: /^\s*(\{|else\b)/,
         }),
         // Definitions sit at the left margin inside <define> … <!define>.
-        DefineBlock: (cx) => cx.baseIndent,
+        "DefineBlock ExternalBlock": (cx) => cx.baseIndent,
       }),
       foldNodeProp.add({
-        "Block ClassBody ParamList ArgList ArrayExpression": foldInside,
+        "Block ClassBody ParamList ArgList ArrayExpression ObjectFields": foldInside,
         BlockComment: (node) => ({ from: node.from + 2, to: node.to - 2 }),
-        DefineBlock: foldDefineBlock,
+        "DefineBlock ExternalBlock": foldDefineBlock,
       }),
     ],
   }),
   languageData: {
     commentTokens: { line: "//", block: { open: "/*", close: "*/" } },
     closeBrackets: { brackets: ["(", "[", "{", '"', "'"] },
-    indentOnInput: /^\s*(\}|\]|\)|else\b|<!define>)$/,
+    indentOnInput: /^\s*(\}|\]|\)|else\b|<!define>|<!external>)$/,
   },
 });
 
@@ -96,14 +98,15 @@ export const fractalLanguage = LRLanguage.define({
 function foldDefineBlock(node: SyntaxNode) {
   const open = node.firstChild;
   const close = node.lastChild;
-  if (open?.name !== "DefineOpen" || close?.name !== "DefineClose" || open.to >= close.from) return null;
+  if (!open || !close || !/^(Define|External)Open$/.test(open.name) || !/^(Define|External)Close$/.test(close.name)) return null;
+  if (open.to >= close.from) return null;
   return { from: open.to, to: close.from - 1 };
 }
 
 // ---------- Completion ----------
 
 const keywords: Completion[] = [
-  ..."fn let const class public private return if else while loop break continue and or".split(" ").map(
+  ..."fn let const class public private return if else while loop break continue and or expects".split(" ").map(
     (label) => ({ label, type: "keyword" }),
   ),
   ..."true false null this".split(" ").map((label) => ({ label, type: "constant" })),
@@ -114,9 +117,14 @@ const keywords: Completion[] = [
 export const snippets: Completion[] = [
   snippetCompletion("<define>\n${}\n<!define>", { label: "define", detail: "definitions block", type: "keyword" }),
   snippetCompletion("fn ${name}(${params}): ${i32} {\n\t${}\n}", { label: "fn", detail: "function", type: "keyword" }),
-  snippetCompletion("@external\nfn ${name}(${params}): ${i32};", {
+  snippetCompletion("<external>\nfn ${name}(${params}): ${i32};\n<!external>", {
     label: "external",
-    detail: "external function",
+    detail: "C declarations block",
+    type: "keyword",
+  }),
+  snippetCompletion("expects(${params}): ${i32};", {
+    label: "expects",
+    detail: "this file's parameters",
     type: "keyword",
   }),
   snippetCompletion("let ${name}: ${i32} = ${value};", { label: "let", detail: "variable", type: "keyword" }),
@@ -129,7 +137,7 @@ export const snippets: Completion[] = [
   }),
   snippetCompletion("while ${condition} => {\n\t${}\n}", { label: "while", detail: "loop", type: "keyword" }),
   snippetCompletion("loop {\n\t${}\n}", { label: "loop", detail: "infinite loop", type: "keyword" }),
-  snippetCompletion("class ${Name} {\n\tpublic let ${field}: ${i32};\n}", {
+  snippetCompletion("class ${Name} {\n\tpublic ${field}: ${i32};\n}", {
     label: "class",
     detail: "definition",
     type: "keyword",
@@ -161,29 +169,45 @@ function visibleNames(context: CompletionContext): Completion[] {
       boost: symbol.kind === "parameter" || symbol.kind === "variable" ? 2 : symbol.kind === "function" ? 1 : 0,
     });
   }
+  // Definitions in the project's other files (visible without imports).
+  for (const symbol of projectSymbols()) {
+    if (symbol.container !== null || symbol.fileLocal || seen.has(symbol.name)) continue;
+    seen.add(symbol.name);
+    options.push({ label: symbol.name, type: completionType[symbol.kind], detail: symbol.detail, boost: -1 });
+  }
   return options;
 }
 
-/** After `.` or `->`: members of the file's classes. */
+/**
+ * After `.` or `->`: the members of the object's class when the syntax tells
+ * which class it is (private ones only inside that class), otherwise every
+ * member of every class in this file and the project.
+ */
 function memberNames(context: CompletionContext, from: number): CompletionResult {
   const seen = new Map<string, Completion>();
-  syntaxTree(context.state).iterate({
-    enter: (node) => {
-      if (node.name !== "Member") return;
-      const def = node.node.getChild("FunctionDefinition") ?? node.node.getChild("VariableDefinition");
-      const name = def?.getChild(def.name === "FunctionDefinition" ? "FunctionName" : "VariableDefinitionName");
-      if (!def || !name) return;
-      const label = context.state.sliceDoc(name.from, name.to);
-      if (!seen.has(label)) {
-        const text = context.state.sliceDoc(node.from, node.to).replace(/\s+/g, " ");
-        seen.set(label, {
-          label,
-          type: def.name === "FunctionDefinition" ? "function" : "property",
-          detail: text.replace(/\s*(\{.*|;)$/, ""),
-        });
-      }
-    },
-  });
+  const add = (label: string, kind: "field" | "method", detail: string) => {
+    if (!seen.has(label)) seen.set(label, { label, type: kind === "method" ? "method" : "property", detail });
+  };
+  const target = memberClassAt(context.state, context.pos);
+  if (target) {
+    for (const m of membersOf(context.state, target.className)) {
+      if (m.private && target.insideClass !== target.className) continue;
+      add(m.name, m.kind, m.detail);
+    }
+  } else {
+    syntaxTree(context.state).iterate({
+      enter: (node) => {
+        if (node.name !== "FieldDefinition" && node.name !== "MethodDefinition") return;
+        const name = node.node.getChild(node.name === "FieldDefinition" ? "FieldName" : "MethodName");
+        if (!name) return;
+        const text = context.state.sliceDoc(node.node.parent!.from, node.to).replace(/\s+/g, " ");
+        add(context.state.sliceDoc(name.from, name.to), node.name === "FieldDefinition" ? "field" : "method", text.replace(/\s*(\{.*|;)$/, ""));
+      },
+    });
+    for (const s of projectSymbols()) {
+      if (s.container !== null && (s.kind === "field" || s.kind === "method")) add(s.name, s.kind, s.detail);
+    }
+  }
   return { from, options: [...seen.values()], validFor: /^[A-Za-z0-9_]*$/ };
 }
 

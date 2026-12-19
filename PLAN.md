@@ -445,6 +445,42 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - The toolbar's issue count covers the whole project when a folder is open
   (the current file otherwise); clicking it shows the Issue navigator.
 
+## Fractal projects, classes and objects ✅
+Follows the compiler's multi-file projects, classes, methods and object
+literals (December 2026).
+- **Project checks:** a file of a project (a folder with build_config.json)
+  is checked with the whole project: its sources are copied to a temp folder
+  with every open file's unsaved text and built there (`Fractal build --json
+  --check` when the compiler has `--check`: nothing assembled or linked). One
+  check updates every open file, the navigator and the Issue navigator; a
+  note in another file links there; problems outside the sources (no main
+  file…) show on build_config.json. Files outside a project are still
+  checked on their own (also with `--check`).
+- **Compiler Explorer in a project:** compiles the whole project, keeps only
+  the line markers for the current file (`; line N <file>`), finds methods
+  (`Class.method`) and the file's top-level code (`main`, or the function
+  named after the file); an error in another file is named in the note.
+- **Grammar:** `<external> … <!external>`, `expects(…): T;`, members
+  without `let` / `fn` (`public x: i32 = 0;`, `public f(): T { … }`) and
+  object literals (`Vec { x: 1 }`); highlighting, folding and indentation.
+- **Navigation from the syntax:** the type of an expression (declared types,
+  object literals, calls' return types, `this`, `@p`, `a[i]`, fields) picks
+  the class for `a.b` / `p->b` and object literal fields; bare member names
+  in methods; `expects` parameters. Completion after `.` / `->` lists that
+  class's members (private ones only inside it).
+- **Across files:** a project's other files' definitions (and each non-main
+  file's code as a function) are known to Jump to Definition (opens the
+  file), Quick Help (with the file) and completion.
+- **Class layouts** in Quick Help: size, alignment and each field's offset,
+  by the compiler's rules (64-bit scalars and pointers 8 bytes, other
+  scalars 4).
+- **Navigator:** the main file is marked MAIN; a new .frc file in a project
+  starts with an `expects` line. New Project writes the current style (top-
+  level code, `<external>`).
+- Next: types from the compiler (a symbols / types JSON output) instead of
+  the syntax, so hover shows every expression's type and rename works across
+  files; e2e for the Explorer in a project.
+
 ## Next (beyond Git)
 - Editing: user snippets and key bindings.
 - Files: image viewer, Markdown preview, preview tabs, auto-save, local

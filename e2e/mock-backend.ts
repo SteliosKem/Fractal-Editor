@@ -23,6 +23,9 @@ interface TestHooks {
   saved: string[];
   /** Compiler Explorer requests: [regalloc, boundsChecks]. */
   explores: [boolean, boolean][];
+  /** Single-file checks, and whole-project checks (their overlay paths). */
+  fileChecks: number;
+  projectChecks: string[][];
 }
 const hooks: TestHooks = {
   terminalWrites: [],
@@ -35,6 +38,17 @@ const hooks: TestHooks = {
   commands: [],
   saved: [],
   explores: [],
+  fileChecks: 0,
+  projectChecks: [],
+};
+
+/** With __e2eProject: /q is a Fractal project (main file app.frc, plus square.frc). */
+const isProject = () => !!(window as { __e2eProject?: boolean }).__e2eProject;
+const PROJECT = { root: "/q", sourceDir: "/q/src", mainFile: "/q/src/app.frc", name: "app" };
+const PROJECT_FILES: Record<string, string> = {
+  "/q/src/app.frc": "let v = Vec { x: 3 };\nreturn square(v.x);\n",
+  "/q/src/square.frc":
+    "expects(x: i32): i32;\n\n<define>\nclass Vec {\n    public x: i32 = 0;\n    public y: i64 = 0;\n}\n<!define>\n\nreturn undefinedName;\n",
 };
 (window as unknown as { __test: TestHooks }).__test = hooks;
 
@@ -194,6 +208,10 @@ mockIPC(
         if (opened) return [];
         opened = true;
         if ((window as { __e2eEmpty?: boolean }).__e2eEmpty) return []; // a launch with nothing to open
+        if (isProject()) {
+          Object.assign(files, PROJECT_FILES);
+          return [{ path: "/q", is_dir: true }, { path: "/q/src/app.frc", is_dir: false }];
+        }
         if ((window as { __e2eFiles?: object }).__e2eFiles)
           return Object.keys((window as unknown as { __e2eFiles: object }).__e2eFiles).map((path) => ({ path, is_dir: false }));
         // With __e2eTree set (screenshots), also open /p as the workspace.
@@ -205,8 +223,26 @@ mockIPC(
         return SOURCE.length; // also: "the build produced the program"
       case "read_file":
         return { text: files[String(a.path)] ?? SOURCE, encoding: "utf8", line_ending: "lf" };
+      case "fractal_project":
+        return isProject() && String(a.path).startsWith("/q") ? PROJECT : null;
+      case "check_fractal_project": {
+        // The whole project: an error in each file that has `undefinedName`.
+        const overlays = (a.overlays ?? []) as { path: string; text: string }[];
+        hooks.projectChecks.push(overlays.map((o) => o.path));
+        const textOf = (path: string) => overlays.find((o) => o.path === path)?.text ?? files[path] ?? "";
+        const result = Object.keys(PROJECT_FILES).map((path) => {
+          const lines = textOf(path).split("\n");
+          const line = lines.findIndex((l) => l.includes("undefinedName"));
+          return {
+            path,
+            diagnostics: line < 0 ? [] : [{ severity: "error", message: "Undefined name 'undefinedName'", line: line + 1, col: lines[line].indexOf("undefinedName"), len: 13 }],
+          };
+        });
+        return { compiler: "/fake/Fractal", problem: null, failure: null, files: result, general: [], success: result.every((f) => !f.diagnostics.length) };
+      }
       case "check_fractal": {
         // The fake compiler: an error per `undefinedName`, a warning per `// warn`.
+        hooks.fileChecks++;
         const text = String(a.text ?? "");
         const diagnostics = [
           ...(text.includes("undefinedName") ? [{ severity: "error", message: "Undefined name 'undefinedName'", line: 4, col: 11, len: 13 }] : []),
@@ -247,6 +283,8 @@ mockIPC(
         return { compiler: "/fake/Fractal", problem: null, failure: null, success: true, asm, ir, registers, diagnostics: [] };
       }
       case "list_dir":
+        if (a.path === "/q") return [{ name: "build_config.json", path: "/q/build_config.json", is_dir: false, ignored: false }, { name: "src", path: "/q/src", is_dir: true, ignored: false }];
+        if (a.path === "/q/src") return ["app.frc", "square.frc"].map((name) => ({ name, path: `/q/src/${name}`, is_dir: false, ignored: false }));
         return a.path === "/p" ? SAMPLE_TREE : [];
       case "list_recovered":
         return [];
@@ -389,6 +427,7 @@ mockIPC(
         gitRepo.branch = String(a.name);
         return null;
       case "workspace_files":
+        if (isProject()) return Object.keys(PROJECT_FILES);
         if ((window as { __e2eTree?: boolean }).__e2eTree) {
           // The sample project: main.frc (open), math.frc and src/util.frc (closed).
           files["/p/math.frc"] ??= "<define>\nfn m(): i32 { return 1; } // warn\n<!define>\n";

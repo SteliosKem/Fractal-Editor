@@ -102,3 +102,55 @@ describe("Compiler Explorer mapping", () => {
     expect(functionDefinition(state, "nope")).toBe(null);
   });
 });
+
+// A project's assembly (December 2026): markers name their file, methods are `Class.method`.
+const PROJECT_ASM = `section .text
+global _Vec.len
+_Vec.len:
+    ; line 2 app.frc
+    mov eax, [rdi]
+    ret
+global _main
+_main:
+    ; line 4 app.frc
+    mov dword [rbp-8], 3
+    ; line 5 app.frc
+    call _Vec.len
+    call _square
+    ret
+global _square
+_square:
+    ; line 1 lib/square.frc
+    ; line 2 lib/square.frc
+    imul edi, edi
+    ret
+`;
+
+describe("projects", () => {
+  it("finds methods as Class.method", () => {
+    expect([...asmFunctions(PROJECT_ASM).keys()]).toEqual(["Vec.len", "main", "square"]);
+    expect([...irFunctions("fn Vec.len(t0.this:i64):\n    return 1\n\nfn main():\n    return 0").keys()]).toEqual(["Vec.len", "main"]);
+  });
+
+  it("keeps only this file's line markers", () => {
+    const app = lineChunks(PROJECT_ASM, "app.frc");
+    expect([...app.keys()]).toEqual([2, 4, 5]);
+    expect(app.get(5)).toEqual([{ from: 11, to: 14 }]);
+    const square = lineChunks(PROJECT_ASM, "lib/square.frc");
+    expect([...square.keys()]).toEqual([1, 2]);
+    expect(square.get(2)).toEqual([{ from: 18, to: 20 }]);
+    // Old markers without a file still count.
+    expect([...lineChunks("_f:\n    ; line 3\n    ret\n", "app.frc").keys()]).toEqual([3]);
+  });
+
+  it("names methods and a file's top-level code like the compiler", () => {
+    const doc = "<define>\nclass Vec {\n    public len(): i32 { return 1; }\n}\n<!define>\nlet v: Vec;\nreturn v.len();\n";
+    const state = EditorState.create({ doc, extensions: [fractal()] });
+    ensureSyntaxTree(state, doc.length, 5000);
+    expect(functionAt(state, doc.indexOf("return 1"), "main")).toBe("Vec.len");
+    expect(functionAt(state, doc.indexOf("v.len()"), "main")).toBe("main");
+    expect(functionAt(state, doc.indexOf("v.len()"), "square")).toBe("square");
+    expect(functionDefinition(state, "Vec.len")).toBe(doc.indexOf("len()"));
+    expect(functionDefinition(state, "main", "main")).toBe(doc.indexOf("let v"));
+  });
+});

@@ -9,7 +9,7 @@ import {
 } from "@codemirror/commands";
 import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
 import { forEachDiagnostic, nextDiagnostic, previousDiagnostic } from "@codemirror/lint";
-import { FractalChecker, isFractalFile } from "./checker";
+import { FractalChecker, inProject, isFractalFile, setOpenLocation, type ProjectInfo } from "./checker";
 import { BottomPanel } from "./ui/panel";
 import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
 import { OutputView, TerminalView } from "./ui/terminal";
@@ -23,7 +23,7 @@ import { IssueNavigator } from "./ui/issues";
 import { baseExtensions, configExtensions } from "./editor/setup";
 import { languageFor } from "./language";
 import type { Command } from "@codemirror/view";
-import { editAllInScope, jumpToDefinition } from "./language/fractal";
+import { editAllInScope, jumpToDefinition, setOpenDefinition, setProjectSymbols } from "./language/fractal";
 import { outline, outlinePath, references, renameProblem, symbolAt, type OutlineItem } from "./language/fractal/symbols";
 import { WorkspaceSymbols } from "./language/fractal/workspace-symbols";
 import { DocumentItems } from "./ui/docitems";
@@ -42,6 +42,7 @@ import {
   pickFileToOpen,
   pickFolder,
   createFile,
+  writeFile,
   createFolder,
   readFile,
   movePath,
@@ -160,7 +161,18 @@ const editor = new TabbedEditor($("editor"), {
   pathChanged: (buffer) => buffer.path && addRecent(buffer.path),
   bufferEvent: (buffer, event) => checker.handle(buffer, event),
 });
-const checker = new FractalChecker(editor, () => settings, refresh);
+const checker = new FractalChecker(editor, () => settings, refresh, (project, result) => {
+  projectIssues.projectChecked(project, result);
+  refreshProjectSymbols();
+});
+/** The Fractal project the open folder is (build_config.json), if it is one. */
+let workspaceProject: ProjectInfo | null = null;
+async function lookUpWorkspaceProject() {
+  checker.forgetProjects();
+  const root = tree.rootPath;
+  const found = root ? await checker.projectOf(root) : null;
+  if (root === tree.rootPath) workspaceProject = found;
+}
 const panel = new BottomPanel($("bottom-panel"));
 const terminal = new TerminalView($("terminal"), () => tree.rootPath);
 const output = new OutputView($("output"));
@@ -196,7 +208,7 @@ const tabBar = new TabBar($("tabbar"), editor, (buffer) => void guard(() => edit
 const tree: FileTree = new FileTree($("navigator"), {
   openFile: (path) => void guard(() => openPath(path)),
   openFolder: () => void guard(openFolderDialog),
-  create: (kind, dir, name) => (kind === "file" ? createFile(dir, name) : createFolder(dir, name)),
+  create: (kind, dir, name) => (kind === "file" ? createProjectFile(dir, name) : createFolder(dir, name)),
   rename: renameEntry,
   move: moveEntry,
   remove: trashEntry,
@@ -204,6 +216,7 @@ const tree: FileTree = new FileTree($("navigator"), {
   error: (text) => void message(text, { title: "Fractal Editor", kind: "error" }),
   decorate: (path, isDir) => git.decoration(path, isDir),
   issues: (path, isDir) => (gitReady ? projectIssues.count(path, isDir) : null),
+  mainFile: (path) => path === workspaceProject?.mainFile,
 });
 const find = new FindNavigator(
   $("find-navigator"),
@@ -324,7 +337,22 @@ $("split-close").addEventListener("click", () => closeSplit());
 
 const explorer = new CompilerExplorer({
   active: () => editor.active,
-  explore: (text, path, regalloc, boundsChecks) => invoke<ExploreResult>("fractal_explore", { text, path, regalloc, boundsChecks }),
+  explore: (text, path, regalloc, boundsChecks) =>
+    invoke<ExploreResult>("fractal_explore", {
+      text,
+      path,
+      regalloc,
+      boundsChecks,
+      // A project is compiled whole, with the other open files' unsaved text.
+      overlays: editor.buffers
+        .filter((b) => b.path && b.path !== path && isFractalFile(b.path))
+        .map((b) => ({ path: b.path, text: b.state.doc.toString() })),
+    }),
+  fileFunction: (path) => {
+    const project = workspaceProject;
+    if (!path || !project || !inProject(project, path) || path === project.mainFile) return "main";
+    return path.slice(path.lastIndexOf("/") + 1).replace(/\.frc$/i, "");
+  },
   reveal: (buffer, pos) => {
     if (editor.active !== buffer) return;
     editor.select(pos, pos);
@@ -344,7 +372,21 @@ explorerSync = () => explorer.sync();
 const workspaceSymbols = new WorkspaceSymbols(
   async (path) => (await readFile(path).catch(() => null))?.text ?? null,
   (path) => editor.find(path)?.state.doc.toString() ?? null,
+  (path) => path === workspaceProject?.mainFile,
 );
+// A project's files see each other's definitions (jump, hover, completion).
+setProjectSymbols(() => {
+  const project = workspaceProject;
+  return project ? workspaceSymbols.snapshot().filter((s) => inProject(project, s.path)) : [];
+});
+let symbolsTimer: number | undefined;
+/** Re-read the project's definitions soon (after checks and changes on disk). */
+function refreshProjectSymbols() {
+  window.clearTimeout(symbolsTimer);
+  symbolsTimer = window.setTimeout(() => void workspaceSymbols.all(), 300);
+}
+setOpenDefinition((path, line, col) => void guard(() => openMatch({ path, line, col, colEnd: col })));
+setOpenLocation((path, line, col) => void guard(() => openMatch({ path, line, col, colEnd: col })));
 /** One read of the workspace per Open Quickly session (not per keystroke). */
 let symbolSnapshot: { at: number; symbols: ReturnType<WorkspaceSymbols["all"]> } | null = null;
 
@@ -860,6 +902,24 @@ async function confirmLargeFile(path: string, bytes: number) {
 }
 
 /** Show `path` in a tab: switch to it if already open, otherwise load it. */
+/**
+ * A new file; in a Fractal project a new .frc file starts as a file function
+ * (its code is callable as the file's name), with an `expects` line to fill in.
+ */
+async function createProjectFile(dir: string, name: string) {
+  const path = await createFile(dir, name);
+  const project = workspaceProject;
+  const stem = name.replace(/\.frc$/i, "");
+  if (project && inProject(project, path) && path !== project.mainFile && /^[A-Za-z_]\w*$/.test(stem)) {
+    const template =
+      `// ${name}: its code is a function, ${stem}(…), callable from every file of the project.\n` +
+      `// Its parameters and return type (or delete the line: no parameters, no result):\n` +
+      `expects(): i32;\n\n<define>\n<!define>\n\nreturn 0;\n`;
+    await writeFile(path, template, "utf8", "lf").catch(() => undefined);
+  }
+  return path;
+}
+
 async function openPath(path: string) {
   const existing = editor.find(path);
   if (existing) return editor.activate(existing);
@@ -899,6 +959,8 @@ async function openWorkspace(path: string | null) {
   }
   await setWorkspace(path);
   await tree.setRoot(path);
+  if (changed) await lookUpWorkspaceProject();
+  if (changed) refreshProjectSymbols();
   if (changed) void git.refresh();
   if (changed) projectIssues.scanSoon(0);
   if (changed) await agent.workspaceChanged();
@@ -1783,6 +1845,8 @@ const projectIssues = new ProjectIssues({
   buffers: () => editor.buffers,
   settings: () => settings,
   read: async (path) => (await readFile(path).catch(() => null))?.text ?? null,
+  project: () => workspaceProject,
+  checkProject: (project) => checker.checkProjectSoon(project),
   changed: () => {
     tree.redecorate();
     issueNavigator.render();
@@ -1827,7 +1891,9 @@ function syncProjectIssues() {
 gitReady = true;
 void listen("repo-changed", () => {
   git.refreshSoon(300);
-  projectIssues.scanSoon(); // files changed on disk
+  // Files changed on disk (build_config.json may have too).
+  void lookUpWorkspaceProject().then(() => projectIssues.scanSoon());
+  refreshProjectSymbols();
   if (blameOn) {
     blamedDoc = null; // a commit changes the authors
     syncBlame();

@@ -5,6 +5,7 @@ import { forEachDiagnostic } from "@codemirror/lint";
 import { fractal, syntaxDiagnostics } from "./language/fractal";
 import type { Buffer } from "./editor/buffer";
 import type { Settings } from "./settings";
+import { inProject, type ProjectCheckResult, type ProjectInfo } from "./checker";
 
 export interface IssueCount {
   errors: number;
@@ -38,6 +39,10 @@ export interface ProjectIssuesDeps {
   read(path: string): Promise<string | null>;
   /** Counts changed (redraw the navigator). */
   changed(): void;
+  /** The Fractal project the workspace is (its files are checked together), if any. */
+  project(): ProjectInfo | null;
+  /** Ask for a check of the whole project (its results come back through `projectChecked`). */
+  checkProject(project: ProjectInfo): void;
 }
 
 const MAX_FILES = 300;
@@ -72,12 +77,15 @@ export function folderTotals(files: Map<string, IssueCount>, root: string): Map<
 
 /**
  * Errors and warnings per file for the navigator. Open files use their live
- * results (the editor's checks); the project's other .frc files are checked
- * in the background — one at a time, and only when their text changed.
+ * results (the editor's checks). In a Fractal project, one check of the whole
+ * project gives every file's problems; other .frc files are checked in the
+ * background — one at a time, and only when their text changed.
  */
 export class ProjectIssues {
   /** Background results for files that aren't open. */
   private closed = new Map<string, { text: string; issues: ProjectIssue[] }>();
+  /** The last project check: every source file's problems, plus build_config.json's. */
+  private fromProject = new Map<string, ProjectIssue[]>();
   /** Every file's problems (open files from the editor, others from the background). */
   private issues = new Map<string, ProjectIssue[]>();
   private files = new Map<string, IssueCount>();
@@ -116,6 +124,7 @@ export class ProjectIssues {
   update() {
     const issues = new Map<string, ProjectIssue[]>();
     for (const [path, entry] of this.closed) issues.set(path, entry.issues);
+    for (const [path, list] of this.fromProject) issues.set(path, list);
     for (const buffer of this.deps.buffers()) {
       if (!isFractal(buffer.path)) continue;
       const list: ProjectIssue[] = [];
@@ -141,6 +150,25 @@ export class ProjectIssues {
     this.deps.changed();
   }
 
+  /** A project check finished: take every file's problems from it. */
+  projectChecked(project: ProjectInfo, result: ProjectCheckResult) {
+    if (this.deps.project()?.root !== project.root) return;
+    const next = new Map<string, ProjectIssue[]>();
+    for (const file of result.files) {
+      next.set(
+        file.path,
+        file.diagnostics
+          .filter((d) => isProblem(d.severity))
+          .map((d) => ({ severity: d.severity, message: d.message, line: d.line, col: d.col })),
+      );
+    }
+    // Problems outside the sources (no main file, a bad build_config.json) go on the config file.
+    const general = result.general.map((g) => ({ severity: g.severity, message: g.message, line: 1, col: 0 }));
+    if (general.length) next.set(`${project.root}/build_config.json`, general);
+    this.fromProject = next;
+    this.update();
+  }
+
   /** Check the workspace's closed files soon (after edits on disk, a new folder, settings…). */
   scanSoon(delay = 800) {
     window.clearTimeout(this.timer);
@@ -152,11 +180,16 @@ export class ProjectIssues {
     const root = this.deps.root();
     if (!root || this.deps.settings().fractalDiagnostics === "off") {
       this.closed.clear();
+      this.fromProject.clear();
       return this.update();
     }
+    const project = this.deps.project();
+    if (project) this.deps.checkProject(project);
+    else this.fromProject.clear();
     const paths = await invoke<string[]>("workspace_files", { extension: "frc", limit: MAX_FILES }).catch(() => []);
     const open = new Set(this.deps.buffers().map((b) => b.path));
-    const keep = new Set(paths.filter((p) => !open.has(p)));
+    // A project's sources come from the project check.
+    const keep = new Set(paths.filter((p) => !open.has(p) && !(project && inProject(project, p))));
     for (const path of [...this.closed.keys()]) if (!keep.has(path)) this.closed.delete(path);
     for (const path of keep) {
       if (generation !== this.generation) return; // a newer scan started

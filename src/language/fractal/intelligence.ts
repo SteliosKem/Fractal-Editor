@@ -11,7 +11,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { docComment, references, signature, symbolAt } from "./symbols";
+import { docComment, layoutOf, projectSymbolAt, references, signature, symbolAt, type ClassLayout } from "./symbols";
 import { EditorSelection } from "@codemirror/state";
 
 const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
@@ -20,9 +20,24 @@ const jumpModifier = (e: MouseEvent | KeyboardEvent) => (isMac ? e.metaKey : e.c
 
 // ---------- Jump to Definition ----------
 
+let openDefinition: (path: string, line: number, col: number) => void = () => {};
+
+/** How to show a definition in another file (Jump to Definition across a project). */
+export function setOpenDefinition(open: (path: string, line: number, col: number) => void) {
+  openDefinition = open;
+}
+
+/** What can be jumped to at `pos`: a definition in this file or another one. */
+const jumpTarget = (state: EditorState, pos: number) => symbolAt(state, pos) ?? projectSymbolAt(state, pos);
+
 function jumpFrom(view: EditorView, pos: number): boolean {
   const found = symbolAt(view.state, pos);
-  if (!found) return false;
+  if (!found) {
+    const other = projectSymbolAt(view.state, pos);
+    if (!other) return false;
+    openDefinition(other.symbol.path, other.symbol.line, other.symbol.col);
+    return true;
+  }
   const { symbol } = found;
   view.dispatch({
     selection: { anchor: symbol.from, head: symbol.to },
@@ -95,7 +110,7 @@ const jumpLinks = ViewPlugin.fromClass(
       let next = Decoration.none;
       if (this.held && this.mouse) {
         const pos = this.view.posAtCoords(this.mouse);
-        const found = pos === null ? null : symbolAt(this.view.state, pos);
+        const found = pos === null ? null : jumpTarget(this.view.state, pos);
         if (found) next = Decoration.set(jumpLink.range(found.from, found.to));
       }
       if (next.size !== this.decorations.size || (next.size && !sameRange(next, this.decorations))) {
@@ -142,33 +157,62 @@ function sameRange(a: DecorationSet, b: DecorationSet) {
 
 // ---------- Hover (Quick Help) ----------
 
+const capitalized = (s: string) => s[0].toUpperCase() + s.slice(1);
+const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** A class's memory layout: size, alignment and each field's offset. */
+function layoutTable(layout: ClassLayout): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "cm-quick-help-layout";
+  const head = document.createElement("div");
+  head.textContent = `${layout.size} bytes, aligned to ${layout.alignment}`;
+  box.append(head);
+  if (layout.fields.length) {
+    const table = document.createElement("table");
+    for (const f of layout.fields) {
+      const row = table.insertRow();
+      row.insertCell().textContent = `+${f.offset}`;
+      row.insertCell().textContent = f.name;
+      row.insertCell().textContent = `${f.type} (${f.size})`;
+    }
+    box.append(table);
+  }
+  return box;
+}
+
 const quickHelp = hoverTooltip(
   (view, pos) => {
     const found = symbolAt(view.state, pos);
-    if (!found) return null;
-    const { symbol } = found;
+    const other = found ? null : projectSymbolAt(view.state, pos);
+    if (!found && !other) return null;
     return {
-      pos: found.from,
-      end: found.to,
+      pos: (found ?? other)!.from,
+      end: (found ?? other)!.to,
       above: true,
       create() {
         const dom = document.createElement("div");
         dom.className = "cm-quick-help";
         const code = document.createElement("code");
-        code.textContent = signature(view.state, symbol);
+        code.textContent = found ? signature(view.state, found.symbol) : other!.symbol.detail;
         dom.append(code);
-        const doc = docComment(view.state, symbol);
+        const doc = found ? docComment(view.state, found.symbol) : "";
         if (doc) {
           const text = document.createElement("div");
           text.className = "cm-quick-help-doc";
           text.textContent = doc;
           dom.append(text);
         }
+        const kind = found ? found.symbol.kind : other!.symbol.kind;
+        const name = found ? found.symbol.name : other!.symbol.name;
+        if (kind === "class") {
+          const layout = layoutOf(view.state, name);
+          if (layout) dom.append(layoutTable(layout));
+        }
         const where = document.createElement("div");
         where.className = "cm-quick-help-where";
-        where.textContent = `${symbol.kind[0].toUpperCase()}${symbol.kind.slice(1)} · line ${
-          view.state.doc.lineAt(symbol.from).number
-        }`;
+        where.textContent = found
+          ? `${capitalized(kind)} · line ${view.state.doc.lineAt(found.symbol.from).number}`
+          : `${capitalized(kind)} · ${baseName(other!.symbol.path)}, line ${other!.symbol.line}`;
         dom.append(where);
         return { dom };
       },

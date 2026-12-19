@@ -3,6 +3,7 @@ mod commands;
 mod conversations;
 mod env;
 mod fractal;
+mod fractal_project;
 mod git;
 mod menu;
 mod open;
@@ -86,6 +87,8 @@ pub fn run() {
             settings::open_settings_window,
             fractal::check_fractal,
             fractal::fractal_explore,
+            fractal_project::fractal_project,
+            fractal_project::check_fractal_project,
             fractal::find_fractal_compiler,
             fractal::fractal_build_dir,
             terminal::terminal_spawn,

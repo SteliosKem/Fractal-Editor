@@ -20,6 +20,10 @@ export interface ExploreResult {
   ir: string | null;
   registers: string | null;
   diagnostics: { severity: "error" | "warning"; message: string; line: number }[];
+  /** How the compiler's line markers name this file. */
+  markerFile?: string | null;
+  /** The first error in another file of the project, when this one has none. */
+  elsewhere?: string | null;
 }
 
 export interface ExplorerDeps {
@@ -28,6 +32,8 @@ export interface ExplorerDeps {
   explore(text: string, path: string | null, regalloc: boolean, boundsChecks: boolean): Promise<ExploreResult>;
   /** Put the main editor's cursor at `pos` in `buffer` (clicking a function in the output). */
   reveal(buffer: Buffer, pos: number): void;
+  /** The function a file's top-level code compiles to: `main` (main file) or one named after the file. */
+  fileFunction(path: string | null): string | null;
   /** The pane opened or closed. */
   visibilityChanged(open: boolean): void;
 }
@@ -201,9 +207,19 @@ export class CompilerExplorer {
   }
 
   private renderStatus() {
-    const errors = this.latest && !this.latest.success ? this.latest.diagnostics.filter((d) => d.severity === "error").length : 0;
-    this.status.className = this.compiling || !errors ? "" : "error";
-    this.status.textContent = this.compiling ? "Compiling…" : errors ? (errors === 1 ? "1 error" : `${errors} errors`) : "";
+    const failed = this.latest && !this.latest.success ? this.latest : null;
+    const errors = failed ? failed.diagnostics.filter((d) => d.severity === "error").length : 0;
+    const elsewhere = !errors && !!failed?.elsewhere;
+    this.status.className = this.compiling || (!errors && !elsewhere) ? "" : "error";
+    this.status.textContent = this.compiling
+      ? "Compiling…"
+      : errors
+        ? errors === 1
+          ? "1 error"
+          : `${errors} errors`
+        : elsewhere
+          ? "Error in another file"
+          : "";
   }
 
   // ---------- Rendering ----------
@@ -230,7 +246,11 @@ export class CompilerExplorer {
     if (!latest.success) {
       const errors = latest.diagnostics.filter((d) => d.severity === "error");
       const first = errors[0];
-      const what = first ? `Line ${first.line}: ${first.message}${errors.length > 1 ? ` (+${errors.length - 1} more)` : ""}` : "It doesn't compile.";
+      const what = first
+        ? `Line ${first.line}: ${first.message}${errors.length > 1 ? ` (+${errors.length - 1} more)` : ""}`
+        : latest.elsewhere
+          ? `The project doesn't compile: ${latest.elsewhere}`
+          : "It doesn't compile.";
       note = last ? `${what} — showing the last version that compiled.` : what;
     }
     const shown = latest.success ? latest : last;
@@ -255,7 +275,7 @@ export class CompilerExplorer {
       this.output.setState(this.outputState(text, kind === "ir" ? [irLanguage] : [nasm()]));
       this.output.scrollDOM.scrollTop = scroll;
       this.blocks = kind === "ir" ? irFunctions(text) : asmFunctions(text);
-      this.chunks = lineChunks(text);
+      this.chunks = lineChunks(text, (this.latest?.success ? this.latest : this.last?.result)?.markerFile ?? null);
       this.currentKey = null;
     }
     this.highlightCurrent();
@@ -287,7 +307,7 @@ export class CompilerExplorer {
     const buffer = this.deps.active();
     if (!buffer || $("explorer-body").hidden || !this.outputView) return;
     const head = buffer.state.selection.main.head;
-    const name = functionAt(buffer.state, head);
+    const name = functionAt(buffer.state, head, this.deps.fileFunction(buffer.path));
     const sourceLine = buffer.state.doc.lineAt(head).number;
     const key = `${name}|${sourceLine}`;
     if (key === this.currentKey) return;
@@ -323,7 +343,7 @@ export class CompilerExplorer {
     }
     for (const [name, block] of this.blocks) {
       if (line < block.from || line > block.to) continue;
-      const at = functionDefinition(buffer.state, name);
+      const at = functionDefinition(buffer.state, name, this.deps.fileFunction(buffer.path));
       if (at !== null) this.deps.reveal(buffer, at);
       return;
     }

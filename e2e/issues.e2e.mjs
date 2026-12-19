@@ -812,8 +812,8 @@ try {
       "    return a + b;",
       "}",
       "class Point {",
-      "    public let x: i32;",
-      "    public fn length(): i32 {",
+      "    public x: i32;",
+      "    public length(): i32 {",
       "        return x;",
       "    }",
       "}",
@@ -1011,6 +1011,81 @@ try {
       await fresh.keyboard.type("<define>\nfn main(): i32 {\n    return 0;\n}\n<!define>\n");
       await fresh.waitForSelector('.tree-row[data-path="/p/main.frc"] .issue-badge', { state: "detached", timeout: 8000 });
       await fresh.waitForFunction(() => /1 error, 1 warning in this folder/.test(document.querySelector('.tree-row[data-path="/p"] .issue-badge')?.title ?? ""));
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  await check("a Fractal project: files checked together, main file, definitions across files", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eProject = true;
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      // The main file is marked; square.frc (closed) gets its error from the project check.
+      await fresh.waitForSelector('.tree-row[data-path="/q/src"]');
+      if (!(await fresh.locator('.tree-row[data-path="/q/src/app.frc"]').count())) await fresh.click('.tree-row[data-path="/q/src"]');
+      await fresh.waitForSelector('.tree-row[data-path="/q/src/app.frc"] .main-badge');
+      assert.equal(await fresh.locator(".main-badge").count(), 1);
+      await fresh.waitForSelector('.tree-row[data-path="/q/src/square.frc"] .issue-badge.errors', { timeout: 8000 });
+      const hooks = () => fresh.evaluate(() => ({ file: window.__test.fileChecks, project: window.__test.projectChecks }));
+      const { file, project } = await hooks();
+      assert.equal(file, 0, "no single-file checks in a project");
+      assert.ok(project.some((paths) => paths.includes("/q/src/app.frc")), "the open file's text is sent");
+
+      /** Hover the first occurrence of `word` in the editor; the tooltip texts. */
+      const hoverWord = async (word) => {
+        await fresh.mouse.move(5, 5);
+        await fresh.waitForTimeout(400);
+        const box = await fresh.evaluate((w) => {
+          const walker = document.createTreeWalker(document.querySelector("#editor .cm-content"), NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const i = n.textContent.indexOf(w);
+            if (i < 0) continue;
+            const range = document.createRange();
+            range.setStart(n, i + 1);
+            range.setEnd(n, i + 2);
+            const r = range.getBoundingClientRect();
+            return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+          }
+          return null;
+        }, word);
+        assert.ok(box, `${word} is in the editor`);
+        await fresh.mouse.move(box.x - 1, box.y);
+        await fresh.mouse.move(box.x, box.y);
+        await fresh.waitForTimeout(1000);
+        return (await fresh.locator(".cm-quick-help").allTextContents()).join(" ");
+      };
+      // Quick Help for a file function and a class defined in square.frc (with its layout).
+      const square = await hoverWord("square");
+      assert.match(square, /square\(x: i32\): i32/);
+      assert.match(square, /square\.frc, line 1/);
+      const vec = await hoverWord("Vec");
+      assert.match(vec, /16 bytes, aligned to 8/);
+      assert.match(vec, /\+0\s*x/);
+      assert.match(vec, /\+8\s*y/);
+      // ⌘-click on square opens square.frc.
+      await fresh.mouse.move(5, 5);
+      const at = await fresh.evaluate(() => {
+        const walker = document.createTreeWalker(document.querySelector("#editor .cm-content"), NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const i = n.textContent.indexOf("square");
+          if (i < 0) continue;
+          const range = document.createRange();
+          range.setStart(n, i + 1);
+          range.setEnd(n, i + 2);
+          const r = range.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }
+        return null;
+      });
+      await fresh.keyboard.down("Meta");
+      await fresh.mouse.click(at.x, at.y);
+      await fresh.keyboard.up("Meta");
+      await fresh.waitForFunction(() => /square\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/project.png` });
     } finally {
       await fresh.close();
     }

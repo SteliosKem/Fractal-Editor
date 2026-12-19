@@ -25,8 +25,8 @@ fn add(a: i32, b: i32): i32 {
 }
 
 class Point {
-    public let x: i32;
-    public fn length(): i32 {
+    public x: i32;
+    public length(): i32 {
         return x;
     }
 }
@@ -103,8 +103,8 @@ describe("workspace symbols", () => {
     expect(symbols.map((s) => `${s.kind} ${s.container ? s.container + "." : ""}${s.name}:${s.line}:${s.col}`)).toEqual([
       "function add:3:3",
       "class Point:8:6",
-      "field Point.x:9:15",
-      "method Point.length:10:14",
+      "field Point.x:9:11",
+      "method Point.length:10:11",
       "function main:15:3",
     ]);
   });

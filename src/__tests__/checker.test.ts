@@ -9,11 +9,27 @@ Range.prototype.getBoundingClientRect = () => new DOMRect();
 
 type Check = { compiler: string | null; diagnostics: unknown[]; failure: string | null; problem?: string | null };
 let respond: (text: string) => Check;
-const invoke = vi.fn(async (cmd: string, args?: { text: string }): Promise<unknown> => {
-  if (cmd === "check_fractal") return respond(args!.text);
+/** When set, the next check waits for it. */
+let gate: Promise<void> | null = null;
+const project = { root: "/proj", sourceDir: "/proj/src", mainFile: "/proj/src/app.frc", name: "app" };
+type ProjectArgs = { root: string; overlays: { path: string; text: string }[] };
+let respondProject: (args: ProjectArgs) => unknown = () => ({});
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const invoke = vi.fn(async (cmd: string, args?: any): Promise<unknown> => {
+  if (cmd === "check_fractal") {
+    if (gate) {
+      const wait = gate;
+      gate = null;
+      await wait;
+    }
+    return respond(args!.text);
+  }
+  if (cmd === "fractal_project") return (args.path as string).startsWith("/proj/") ? project : null;
+  if (cmd === "check_fractal_project") return respondProject(args);
   return undefined;
 });
-vi.mock("@tauri-apps/api/core", () => ({ invoke: (c: string, a?: { text: string }) => invoke(c, a) }));
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (c: string, a?: any) => invoke(c, a) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn(), open: vi.fn(), save: vi.fn() }));
 
 const { TabbedEditor } = await import("../editor/tabbed");
@@ -139,11 +155,8 @@ describe("FractalChecker", () => {
   it("drops results for text that changed while checking", async () => {
     let release!: () => void;
     const slow = new Promise<void>((r) => (release = r));
+    gate = slow;
     const buffer = editor.open("/p/main.frc", file(program));
-    invoke.mockImplementationOnce(async () => {
-      await slow;
-      return respond("");
-    });
     await vi.advanceTimersByTimeAsync(0); // the check starts…
     type("z"); // …the text changes…
     release(); // …and then the stale result arrives
@@ -183,5 +196,48 @@ describe("FractalChecker", () => {
     editor.open("/p/b.frc", file(program));
     await vi.runAllTimersAsync();
     expect(issues(a.state)).toHaveLength(1);
+  });
+
+  it("checks a project's files together, with every open file's unsaved text", async () => {
+    const checked: ProjectArgs[] = [];
+    respondProject = (args) => {
+      checked.push(args);
+      const square = args.overlays.find((o) => o.path.endsWith("square.frc"))?.text ?? "";
+      return {
+        compiler: "/usr/local/bin/Fractal",
+        problem: null,
+        failure: null,
+        success: !square.includes("y"),
+        files: [
+          { path: "/proj/src/app.frc", diagnostics: [] },
+          {
+            path: "/proj/src/square.frc",
+            diagnostics: square.includes("y")
+              ? [{ severity: "error", message: "Undefined name 'y'", line: 2, col: 7, len: 1, notes: [{ message: "called here", line: 1, col: 7, path: "/proj/src/app.frc" }] }]
+              : [],
+          },
+        ],
+        general: [],
+      };
+    };
+    const seen: unknown[] = [];
+    checker = new FractalChecker(editor, () => settings, () => {}, (_p, result) => seen.push(result));
+    const app = editor.open("/proj/src/app.frc", file("return square(7);\n"));
+    const square = editor.open("/proj/src/square.frc", file("expects(x: i32): i32;\nreturn x * x;\n"));
+    await vi.runAllTimersAsync();
+    expect(checks()).toBe(0); // no single-file checks: `square` would be undefined on its own
+    expect(issues(app.state)).toEqual([]);
+    editor.view.dispatch({ changes: { from: square.state.doc.line(2).from + 7, to: square.state.doc.line(2).from + 8, insert: "y" } });
+    await vi.runAllTimersAsync();
+    const last = checked[checked.length - 1];
+    expect(last.root).toBe("/proj");
+    expect(last.overlays.map((o) => o.path).sort()).toEqual(["/proj/src/app.frc", "/proj/src/square.frc"]);
+    expect(issues(square.state)).toEqual(["2:7-8 error Undefined name 'y'"]);
+    expect(issues(app.state)).toEqual([]);
+    expect(seen.length).toBeGreaterThan(0);
+    // A file outside the project is still checked on its own.
+    editor.open("/p/main.frc", file(program));
+    await vi.runAllTimersAsync();
+    expect(checks()).toBe(1);
   });
 });

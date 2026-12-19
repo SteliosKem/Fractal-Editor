@@ -1,7 +1,9 @@
 // Lezer grammar for Fractal (.frc), https://github.com/SteliosKem/Fractal
 //
 // Follows the compiler's lexer and parser (Fractal/Lexer, Fractal/Parser):
-// a file is statements plus `<define> … <!define>` blocks of definitions.
+// a file is statements plus `<define> … <!define>` blocks of definitions and
+// `<external> … <!external>` blocks of C declarations; a file other than the
+// main one may start its code with `expects(params): type;`.
 // It's slightly more permissive where the compiler is still growing
 // (true/false/null/this literals, %, ^, compound assignment) so code that
 // will be valid soon still highlights well. Lezer's error recovery keeps
@@ -27,11 +29,17 @@
 
 @skip { space | LineComment | BlockComment }
 
-item { DefineBlock | statement }
+item { DefineBlock | ExternalBlock | ExpectsClause | statement }
 
 // ---------- Definitions ----------
 
 DefineBlock { DefineOpen definition* DefineClose }
+
+// Every declaration in it is @external (functions end with `;`).
+ExternalBlock { ExternalOpen definition* ExternalClose }
+
+// The parameters and return type of a non-main file's code.
+ExpectsClause { kw<"expects"> ParamList (":" type)? ";" }
 
 definition {
   FunctionDefinition |
@@ -62,7 +70,13 @@ ClassDefinition { kw<"class"> ClassName ClassBody }
 
 ClassBody { "{" Member* "}" }
 
-Member { (kw<"public"> | kw<"private">) definition }
+Member { (kw<"public"> | kw<"private">) (FieldDefinition | MethodDefinition) }
+
+// `public x: i32 = 0;`
+FieldDefinition { FieldName ":" type ("=" expression)? ";" }
+
+// `public len(): i32 { … }`
+MethodDefinition { MethodName ParamList (":" type)? Block }
 
 // ---------- Types ----------
 
@@ -128,6 +142,7 @@ expression {
   VariableName |
   ParenthesizedExpression |
   ArrayExpression |
+  ObjectLiteral |
   CallExpression |
   IndexExpression |
   MemberExpression |
@@ -145,6 +160,13 @@ This { kw<"this"> }
 ParenthesizedExpression { "(" expression ")" }
 
 ArrayExpression { "[" commaSep<expression> "]" }
+
+// `Vec { x: 3, y: 4 }`: fields not given get their initial value or zero.
+ObjectLiteral { TypeName ObjectFields }
+
+ObjectFields { "{" commaSep<FieldValue> "}" }
+
+FieldValue { PropertyName ":" expression }
 
 CallExpression { expression !call ArgList }
 
@@ -182,6 +204,8 @@ FunctionName { identifier }
 ParamName { identifier }
 VariableDefinitionName { identifier }
 ClassName { identifier }
+FieldName { identifier }
+MethodName { identifier }
 VariableName { identifier }
 PropertyName { identifier }
 
@@ -208,6 +232,8 @@ AssignOp<expr> { expr }
 
   DefineOpen { "<define>" }
   DefineClose { "<!define>" }
+  ExternalOpen { "<external>" }
+  ExternalClose { "<!external>" }
 
   identifier { (@asciiLetter | "_") (@asciiLetter | @digit | "_")* }
 
@@ -222,7 +248,7 @@ AssignOp<expr> { expr }
   "(" ")" "[" "]" "{" "}"
   "," ";" ":" "." "->" "=>" "@" "&"
 
-  @precedence { DefineOpen, DefineClose, "<=", "<" }
+  @precedence { DefineOpen, DefineClose, ExternalOpen, ExternalClose, "<=", "<" }
   @precedence { BlockComment, LineComment, "/=", "/" }
 }
 

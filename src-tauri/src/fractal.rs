@@ -2,10 +2,10 @@
 //! turn its errors into editor diagnostics, and show what it generates
 //! (the Compiler Explorer).
 //!
-//! The compiler (https://github.com/SteliosKem/Fractal) has no check-only
-//! mode, so we compile a temporary copy of the buffer with `-f <file> -o
-//! <temp dir>`: nothing is written into the project. Errors stop the
-//! pipeline before code generation, so failing checks are quick.
+//! A buffer is checked by compiling a temporary copy with `-f <file> -o
+//! <temp dir>` (plus `--check` when the compiler has it, so nothing is
+//! assembled or linked): nothing is written into the project. Files of a
+//! project are checked with the whole project instead (`fractal_project`).
 //!
 //! Current compilers take `--json` and print one JSON document on stdout
 //! (version, success, and diagnostics with byte ranges, stage and notes).
@@ -35,7 +35,7 @@ use tauri::State;
 use crate::settings::SettingsStore;
 
 /// A check that takes longer than this is stopped.
-const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, Debug, PartialEq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -46,26 +46,29 @@ pub enum Severity {
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Diagnostic {
-    severity: Severity,
-    message: String,
+    pub(crate) severity: Severity,
+    pub(crate) message: String,
     /// 1-based line.
-    line: usize,
+    pub(crate) line: usize,
     /// UTF-16 column and length within the line (what the editor uses).
-    col: usize,
-    len: usize,
+    pub(crate) col: usize,
+    pub(crate) len: usize,
     /// The compiler pass that reported it (lexer, parser, analyzer, codegen).
     #[serde(skip_serializing_if = "Option::is_none")]
-    stage: Option<String>,
-    /// Related places in the same file, e.g. where a name was first defined.
+    pub(crate) stage: Option<String>,
+    /// Related places, e.g. where a name was first defined.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    notes: Vec<Note>,
+    pub(crate) notes: Vec<Note>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Note {
-    message: String,
-    line: usize,
-    col: usize,
+    pub(crate) message: String,
+    pub(crate) line: usize,
+    pub(crate) col: usize,
+    /// The file it's in, when that's another file of the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -101,7 +104,7 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 }
 
 /// Folders to look in (the login shell's PATH and install folders; see env.rs).
-fn search_dirs() -> Vec<PathBuf> {
+pub(crate) fn search_dirs() -> Vec<PathBuf> {
     crate::env::path_dirs().to_vec()
 }
 
@@ -304,39 +307,39 @@ pub fn parse_output(output: &str, source: &str) -> Vec<Diagnostic> {
 // ---------- Reading its JSON ----------
 
 #[derive(Deserialize)]
-struct JsonDocument {
-    version: u32,
+pub(crate) struct JsonDocument {
+    pub(crate) version: u32,
     #[serde(default)]
-    success: bool,
+    pub(crate) success: bool,
     #[serde(default)]
-    diagnostics: Vec<JsonDiagnostic>,
+    pub(crate) diagnostics: Vec<JsonDiagnostic>,
 }
 
 #[derive(Deserialize)]
-struct JsonDiagnostic {
-    severity: String,
-    message: String,
+pub(crate) struct JsonDiagnostic {
+    pub(crate) severity: String,
+    pub(crate) message: String,
     #[serde(default)]
-    stage: Option<String>,
+    pub(crate) stage: Option<String>,
     #[serde(default)]
-    file: Option<String>,
+    pub(crate) file: Option<String>,
     #[serde(default)]
-    range: Option<JsonRange>,
+    pub(crate) range: Option<JsonRange>,
     #[serde(default)]
-    notes: Vec<JsonNote>,
+    pub(crate) notes: Vec<JsonNote>,
 }
 
 #[derive(Deserialize)]
-struct JsonNote {
-    message: String,
+pub(crate) struct JsonNote {
+    pub(crate) message: String,
     #[serde(default)]
-    file: Option<String>,
+    pub(crate) file: Option<String>,
     #[serde(default)]
-    range: Option<JsonRange>,
+    pub(crate) range: Option<JsonRange>,
 }
 
 #[derive(Deserialize)]
-struct JsonRange {
+pub(crate) struct JsonRange {
     start: JsonPosition,
     end: JsonPosition,
 }
@@ -348,7 +351,7 @@ struct JsonPosition {
 }
 
 /// Line, UTF-16 column and length of a byte range (clipped to its first line).
-fn locate(source: &str, range: &JsonRange) -> (usize, usize, usize) {
+pub(crate) fn locate(source: &str, range: &JsonRange) -> (usize, usize, usize) {
     let start = source.floor_char_boundary(range.start.offset.min(source.len()));
     let line_start = source[..start].rfind('\n').map_or(0, |i| i + 1);
     let line_end = source[start..]
@@ -408,6 +411,7 @@ fn parse_json(stdout: &str, source: &str, file_name: &str) -> Option<(bool, Vec<
                     message: n.message.clone(),
                     line,
                     col,
+                    path: None,
                 })
             })
             .collect();
@@ -452,14 +456,14 @@ pub fn run_compiler(
     file_name: &str,
     timeout: Duration,
 ) -> Result<CompileOutput, String> {
-    compile_in_temp(
-        compiler,
-        source,
-        file_name,
-        &["--json"],
-        timeout,
-        |output, _| output,
-    )
+    let args: &[&str] = if supports_check(compiler) {
+        &["--json", "--check"]
+    } else {
+        &["--json"]
+    };
+    compile_in_temp(compiler, source, file_name, args, timeout, |output, _| {
+        output
+    })
 }
 
 /// Compile `source` (as `file_name`) in a fresh temp folder with `-f <file>
@@ -481,59 +485,98 @@ fn compile_in_temp<T>(
     let file = dir.join(file_name);
     let result = (|| {
         std::fs::write(&file, source).map_err(|e| e.to_string())?;
-        let mut child = Command::new(compiler)
-            .env("PATH", crate::env::path_var())
-            .arg("-f")
-            .arg(&file)
-            .arg("-o")
-            .arg(&out_dir)
-            .args(args)
-            .current_dir(&dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Couldn't run {}: {e}", compiler.display()))?;
-
-        // Read both pipes on their own threads so a chatty compiler can't block.
-        let mut stdout = child.stdout.take().unwrap();
-        let mut stderr = child.stderr.take().unwrap();
-        // Bytes, then lossy text: messages can quote a stray byte of a UTF-8
-        // character, which would fail a strict read.
-        let out = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stdout.read_to_end(&mut bytes);
-            String::from_utf8_lossy(&bytes).into_owned()
-        });
-        let err = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stderr.read_to_end(&mut bytes);
-            String::from_utf8_lossy(&bytes).into_owned()
-        });
-
-        let deadline = Instant::now() + timeout;
-        loop {
-            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "The Fractal compiler took longer than {}s and was stopped.",
-                    timeout.as_secs()
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        let output = CompileOutput {
-            stdout: out.join().unwrap_or_default(),
-            stderr: err.join().unwrap_or_default(),
-        };
+        let mut args_all: Vec<&std::ffi::OsStr> = vec![
+            "-f".as_ref(),
+            file.as_os_str(),
+            "-o".as_ref(),
+            out_dir.as_os_str(),
+        ];
+        args_all.extend(args.iter().map(|a| std::ffi::OsStr::new(*a)));
+        let output = run_in(compiler, &dir, &args_all, timeout)?;
         Ok(after(output, &out_dir))
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+/// Run the compiler in `dir` with `args` and collect what it prints
+/// (stopping it after `timeout`).
+pub(crate) fn run_in(
+    compiler: &Path,
+    dir: &Path,
+    args: &[&std::ffi::OsStr],
+    timeout: Duration,
+) -> Result<CompileOutput, String> {
+    let mut child = Command::new(compiler)
+        .env("PATH", crate::env::path_var())
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Couldn't run {}: {e}", compiler.display()))?;
+
+    // Read both pipes on their own threads so a chatty compiler can't block.
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    // Bytes, then lossy text: messages can quote a stray byte of a UTF-8
+    // character, which would fail a strict read.
+    let out = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let err = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "The Fractal compiler took longer than {}s and was stopped.",
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    Ok(CompileOutput {
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+    })
+}
+
+/// Whether the compiler has `--check` (report problems without assembling
+/// or linking), from its help text; remembered per compiler and version.
+pub(crate) fn supports_check(compiler: &Path) -> bool {
+    type Known = HashMap<PathBuf, (Option<SystemTime>, bool)>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
+    let modified = std::fs::metadata(compiler).and_then(|m| m.modified()).ok();
+    if let Some((_, yes)) = KNOWN
+        .lock()
+        .unwrap()
+        .get(compiler)
+        .filter(|(when, _)| *when == modified)
+    {
+        return *yes;
+    }
+    let dir = std::env::temp_dir();
+    // Printing help is instant; don't hold up a check for long if it hangs.
+    let yes = run_in(compiler, &dir, &["--help".as_ref()], Duration::from_secs(1))
+        .is_ok_and(|o| o.stdout.contains("--check") || o.stderr.contains("--check"));
+    KNOWN
+        .lock()
+        .unwrap()
+        .insert(compiler.to_path_buf(), (modified, yes));
+    yes
 }
 
 /// A file name for the temporary copy (the compiler names outputs after it).
@@ -609,10 +652,14 @@ pub struct ExploreResult {
     ir: Option<String>,
     registers: Option<String>,
     diagnostics: Vec<Diagnostic>,
+    /// How the compiler's line markers (`; line N <file>`) name this file.
+    marker_file: Option<String>,
+    /// The first error in another file of the project (when this one has none).
+    elsewhere: Option<String>,
 }
 
 /// The `-- IR --` and `-- Registers --` sections of a `-v` dump.
-fn verbose_sections(dump: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn verbose_sections(dump: &str) -> (Option<String>, Option<String>) {
     let clean = ANSI.replace_all(dump, "");
     let section = |title: &str, ends: &[&str]| -> Option<String> {
         let start = clean.find(title)? + title.len();
@@ -638,6 +685,7 @@ pub async fn fractal_explore(
     path: Option<PathBuf>,
     regalloc: bool,
     bounds_checks: bool,
+    overlays: Option<Vec<crate::fractal_project::Overlay>>,
     settings: State<'_, SettingsStore>,
 ) -> Result<ExploreResult, String> {
     let setting = settings.current().fractal_compiler;
@@ -651,14 +699,48 @@ pub async fn fractal_explore(
                 };
             }
         };
-        let file_name = check_file_name(path.as_deref());
-        let mut args = vec!["--json", "-v"];
+        let mut flags = vec![];
         if !regalloc {
-            args.push("--no-regalloc");
+            flags.push("--no-regalloc");
         }
         if !bounds_checks {
-            args.push("--no-bounds-checks");
+            flags.push("--no-bounds-checks");
         }
+        // A file of a project is compiled with the rest of the project.
+        let project = path
+            .as_deref()
+            .and_then(crate::fractal_project::project_for);
+        if let (Some(project), Some(file)) = (project, path.as_deref()) {
+            let mut overlays = overlays.unwrap_or_default();
+            overlays.retain(|o| o.path != file);
+            overlays.push(crate::fractal_project::Overlay {
+                path: file.to_path_buf(),
+                text: text.clone(),
+            });
+            return match crate::fractal_project::explore(
+                &compiler, &project, &overlays, file, &flags,
+            ) {
+                Ok(e) => ExploreResult {
+                    compiler: Some(compiler),
+                    success: e.success,
+                    asm: e.asm,
+                    ir: e.ir,
+                    registers: e.registers,
+                    diagnostics: e.diagnostics,
+                    marker_file: Some(e.marker_file),
+                    elsewhere: e.elsewhere,
+                    ..Default::default()
+                },
+                Err(failure) => ExploreResult {
+                    compiler: Some(compiler),
+                    failure: Some(failure),
+                    ..Default::default()
+                },
+            };
+        }
+        let file_name = check_file_name(path.as_deref());
+        let mut args = vec!["--json", "-v"];
+        args.extend(flags);
         let stem = file_name.trim_end_matches(".frc").to_string();
         let result = compile_in_temp(
             &compiler,
@@ -692,6 +774,7 @@ pub async fn fractal_explore(
                     ir,
                     registers,
                     diagnostics,
+                    marker_file: Some(file_name.clone()),
                     ..Default::default()
                 }
             }
@@ -854,7 +937,8 @@ mod tests {
                 notes: vec![Note {
                     message: "'x' was first defined here".into(),
                     line: 3,
-                    col: 8
+                    col: 8,
+                    path: None,
                 }],
             }]
         );

@@ -19,8 +19,8 @@ fn add(a: i32, b: i32): i32 {
 fn printf(fmt: str): i32;
 
 class Point {
-    public let x: i32;
-    private fn norm(): i32 { return x; }
+    public x: i32;
+    private norm(): i32 { return x; }
 }
 
 fn shadow(a: i32): i32 {
@@ -100,7 +100,7 @@ describe("Fractal symbols", () => {
     expect(sig(at("LIMIT)", 1, 1))).toBe("const LIMIT: i32");
     expect(sig(at("return total", 1, 8))).toBe("let total = a + b");
     expect(sig(at("a + b", 1, 0))).toBe("a: i32");
-    expect(sig(at("p.x", 1, 2))).toBe("public let x: i32");
+    expect(sig(at("p.x", 1, 2))).toBe("public x: i32");
     expect(sig(at("p: Point", 1, 4))).toBe("class Point");
   });
 

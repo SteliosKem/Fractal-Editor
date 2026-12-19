@@ -9,8 +9,11 @@ import type { SyntaxNode } from "@lezer/common";
  *
  * Scoping follows the language: block-local `let`/`const` (from the line
  * they're defined on), then function parameters, then class members (inside
- * methods), then globals — every definition in `<define>` blocks, plus
- * variables of the main body defined before the cursor.
+ * methods, where a member's name alone means `this->name`), then globals —
+ * every definition in `<define>` and `<external>` blocks, the file's
+ * `expects` parameters, and variables of the main body defined before the
+ * cursor. In a project every file's definitions are visible everywhere:
+ * those come from `setProjectSymbols` (other files' outlines).
  */
 
 export type SymbolKind = "function" | "variable" | "constant" | "parameter" | "class" | "field" | "method";
@@ -30,7 +33,12 @@ const NAME_NODES: Record<string, string> = {
   VariableDefinition: "VariableDefinitionName",
   ClassDefinition: "ClassName",
   Param: "ParamName",
+  FieldDefinition: "FieldName",
+  MethodDefinition: "MethodName",
 };
+
+/** Blocks whose entries are definitions. */
+const DEFINITION_BLOCKS = new Set(["DefineBlock", "ExternalBlock"]);
 
 function* children(node: SyntaxNode): Generator<SyntaxNode> {
   for (let child = node.firstChild; child; child = child.nextSibling) yield child;
@@ -38,10 +46,10 @@ function* children(node: SyntaxNode): Generator<SyntaxNode> {
 
 /** A definition node (unwrapping `@decorator` and `public`/`private`). */
 function unwrap(node: SyntaxNode): SyntaxNode | null {
-  if (node.name === "DecoratedDefinition" || node.name === "Member") {
-    const inner = node.getChild("FunctionDefinition") ?? node.getChild("VariableDefinition") ?? node.getChild("ClassDefinition");
-    return inner ?? null;
+  if (node.name === "DecoratedDefinition") {
+    return node.getChild("FunctionDefinition") ?? node.getChild("VariableDefinition") ?? node.getChild("ClassDefinition");
   }
+  if (node.name === "Member") return node.getChild("FieldDefinition") ?? node.getChild("MethodDefinition");
   return NAME_NODES[node.name] ? node : null;
 }
 
@@ -52,6 +60,12 @@ function symbolFor(state: EditorState, def: SyntaxNode, inClass = false): Fracta
   switch (def.name) {
     case "FunctionDefinition":
       kind = inClass ? "method" : "function";
+      break;
+    case "MethodDefinition":
+      kind = "method";
+      break;
+    case "FieldDefinition":
+      kind = "field";
       break;
     case "ClassDefinition":
       kind = "class";
@@ -77,11 +91,26 @@ function classMembers(state: EditorState, classDef: SyntaxNode): FractalSymbol[]
   return out;
 }
 
-/** Every definition in `<define>` blocks, plus main-body variables before `pos`. */
+/** The file's `expects(…)` clause, if any. */
+function expectsClause(program: SyntaxNode): SyntaxNode | null {
+  return program.getChild("ExpectsClause");
+}
+
+/**
+ * Every definition in `<define>` / `<external>` blocks, the `expects`
+ * parameters (after the clause), plus main-body variables before `pos`.
+ */
 function globals(state: EditorState, program: SyntaxNode, pos: number): FractalSymbol[] {
   const out: FractalSymbol[] = [];
+  const expects = expectsClause(program);
+  if (expects && pos >= expects.to) {
+    for (const param of expects.getChild("ParamList")?.getChildren("Param") ?? []) {
+      const symbol = symbolFor(state, param);
+      if (symbol) out.push(symbol);
+    }
+  }
   for (const item of children(program)) {
-    if (item.name === "DefineBlock") {
+    if (DEFINITION_BLOCKS.has(item.name)) {
       for (const entry of children(item)) {
         const def = unwrap(entry);
         const symbol = def && symbolFor(state, def);
@@ -116,6 +145,7 @@ export function visibleSymbols(state: EditorState, pos: number): FractalSymbol[]
         break;
       }
       case "FunctionDefinition":
+      case "MethodDefinition":
         for (const param of node.getChild("ParamList")?.getChildren("Param") ?? []) {
           const symbol = symbolFor(state, param);
           if (symbol) out.push(symbol);
@@ -140,7 +170,7 @@ function classes(state: EditorState): SyntaxNode[] {
     enter: (n) => {
       if (n.name === "ClassDefinition") out.push(n.node);
       // Classes only live at the top of <define> blocks (or in decorators/members).
-      return n.name === "Program" || n.name === "DefineBlock" || n.name === "DecoratedDefinition" || n.name === "ClassDefinition" || n.name === "ClassBody" || n.name === "Member";
+      return n.name === "Program" || DEFINITION_BLOCKS.has(n.name) || n.name === "DecoratedDefinition";
     },
   });
   return out;
@@ -177,20 +207,359 @@ export function symbolAt(state: EditorState, pos: number): { symbol: FractalSymb
       symbol = visibleSymbols(state, nameNode.from).find((s) => s.name === name);
       break;
     case "TypeName":
-      symbol = classes(state)
-        .map((c) => symbolFor(state, c))
-        .find((s) => s?.name === name) ?? undefined;
+      symbol = classSymbol(state, name) ?? undefined;
       break;
-    case "PropertyName":
-      // Without types we can't tell which class; take the first member with that name.
-      for (const c of classes(state)) {
-        symbol = classMembers(state, c).find((s) => s.name === name);
-        if (symbol) break;
+    case "PropertyName": {
+      const member = memberAt(state, nameNode);
+      if (member?.local) symbol = member.local;
+      else if (!member) {
+        // The object's class is unknown: the first member with that name in this file.
+        for (const c of classes(state)) {
+          symbol = classMembers(state, c).find((s) => s.name === name);
+          if (symbol) break;
+        }
       }
       break;
+    }
   }
   return symbol ? { symbol, ...at } : null;
 }
+
+// ---------- Other files of the project ----------
+
+/** A definition in another file (see workspace-symbols.ts). */
+export interface ProjectSymbol {
+  name: string;
+  kind: SymbolKind;
+  path: string;
+  /** 1-based line, 0-based column of the name. */
+  line: number;
+  col: number;
+  detail: string;
+  /** The class it belongs to (fields and methods). */
+  container: string | null;
+  /** Declared type (variables, fields, parameters) or return type (functions, methods), as written. */
+  type: string | null;
+  /** `private` members. */
+  private?: boolean;
+  /** A variable of the file's code: local to that file, not visible to others. */
+  fileLocal?: boolean;
+}
+
+let projectSource: () => ProjectSymbol[] = () => [];
+
+/** The project's definitions (other files included). */
+export function projectSymbols(): ProjectSymbol[] {
+  return projectSource();
+}
+
+/**
+ * Where the definitions of the project's other files come from (every
+ * definition is visible in every file, without imports).
+ */
+export function setProjectSymbols(source: () => ProjectSymbol[]) {
+  projectSource = source;
+}
+
+/** A top-level definition named `name` in another file. */
+function projectGlobal(name: string): ProjectSymbol | undefined {
+  return projectSymbols().find((s) => s.container === null && s.name === name && !s.fileLocal);
+}
+
+/** The definition in another file that the name at `pos` refers to, when it isn't in this file. */
+export function projectSymbolAt(state: EditorState, pos: number): { symbol: ProjectSymbol; from: number; to: number } | null {
+  const nameNode = nameNodeAt(state, pos);
+  if (!nameNode || symbolAt(state, pos)) return null;
+  const name = state.sliceDoc(nameNode.from, nameNode.to);
+  let symbol: ProjectSymbol | undefined;
+  switch (nameNode.name) {
+    case "VariableName":
+      symbol = projectGlobal(name);
+      break;
+    case "TypeName":
+      symbol = projectSymbols().find((s) => s.kind === "class" && s.name === name);
+      break;
+    case "PropertyName":
+      symbol = memberAt(state, nameNode)?.external;
+      break;
+  }
+  return symbol ? { symbol, from: nameNode.from, to: nameNode.to } : null;
+}
+
+// ---------- Types (from the syntax: declared types, literals, returns) ----------
+
+/** A type, as far as navigation needs it: classes, pointers and arrays. */
+export type TypeInfo =
+  | { kind: "class"; name: string }
+  | { kind: "pointer"; to: TypeInfo }
+  | { kind: "array"; of: TypeInfo; size?: number }
+  | { kind: "other"; text: string };
+
+const TYPE_NODES = ["PrimitiveType", "TypeName", "PointerType", "ArrayType"];
+
+/** The type node directly inside `node` (e.g. a definition's declared type). */
+function typeChild(node: SyntaxNode): SyntaxNode | null {
+  for (const name of TYPE_NODES) {
+    const child = node.getChild(name);
+    if (child) return child;
+  }
+  return null;
+}
+
+function typeFromNode(state: EditorState, node: SyntaxNode): TypeInfo {
+  switch (node.name) {
+    case "TypeName":
+      return { kind: "class", name: state.sliceDoc(node.from, node.to) };
+    case "PointerType": {
+      const inner = typeChild(node);
+      return inner ? { kind: "pointer", to: typeFromNode(state, inner) } : { kind: "other", text: "" };
+    }
+    case "ArrayType": {
+      const inner = typeChild(node);
+      const size = node.getChild("Number");
+      return inner
+        ? { kind: "array", of: typeFromNode(state, inner), ...(size ? { size: Number(state.sliceDoc(size.from, size.to)) } : {}) }
+        : { kind: "other", text: "" };
+    }
+    default:
+      return { kind: "other", text: state.sliceDoc(node.from, node.to) };
+  }
+}
+
+/** Read a type written as text, e.g. `(Vec)`, `[Body, 4]`, `i32`. */
+export function parseType(text: string): TypeInfo | null {
+  const t = text.trim();
+  if (!t) return null;
+  if (t.startsWith("(") && t.endsWith(")")) {
+    const to = parseType(t.slice(1, -1));
+    return to && { kind: "pointer", to };
+  }
+  if (t.startsWith("[") && t.endsWith("]")) {
+    let depth = 0;
+    let end = t.length - 1;
+    for (let i = 1; i < t.length - 1; i++) {
+      if ("([".includes(t[i])) depth++;
+      else if (")]".includes(t[i])) depth--;
+      else if (t[i] === "," && depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    const of = parseType(t.slice(1, end));
+    const size = end < t.length - 1 ? Number(t.slice(end + 1, -1).trim()) : NaN;
+    return of && { kind: "array", of, ...(Number.isInteger(size) ? { size } : {}) };
+  }
+  if (KEYWORDS.has(t)) return { kind: "other", text: t };
+  return /^[A-Za-z_]\w*$/.test(t) ? { kind: "class", name: t } : null;
+}
+
+/** How a type is written. */
+export function typeText(type: TypeInfo): string {
+  switch (type.kind) {
+    case "class":
+      return type.name;
+    case "pointer":
+      return `(${typeText(type.to)})`;
+    case "array":
+      return type.size === undefined ? `[${typeText(type.of)}]` : `[${typeText(type.of)}, ${type.size}]`;
+    default:
+      return type.text;
+  }
+}
+
+/** A class in this file, by name. */
+function classSymbol(state: EditorState, name: string): FractalSymbol | null {
+  for (const c of classes(state)) {
+    const symbol = symbolFor(state, c);
+    if (symbol?.name === name) return symbol;
+  }
+  return null;
+}
+
+/** A member of a class, from this file or another one. */
+export interface MemberInfo {
+  name: string;
+  kind: "field" | "method";
+  /** Field type or method return type. */
+  type: TypeInfo | null;
+  private: boolean;
+  className: string;
+  local?: FractalSymbol;
+  external?: ProjectSymbol;
+  detail: string;
+}
+
+function isPrivate(def: SyntaxNode) {
+  return def.parent?.name === "Member" && def.parent.firstChild?.name === "private";
+}
+
+/** The members of class `name` (this file first, then the project's other files). */
+export function membersOf(state: EditorState, name: string): MemberInfo[] {
+  const local = classSymbol(state, name);
+  if (local) {
+    return classMembers(state, local.node).map((m) => {
+      const type = typeChild(m.node);
+      return {
+        name: m.name,
+        kind: m.kind === "method" ? "method" : "field",
+        type: type ? typeFromNode(state, type) : null,
+        private: isPrivate(m.node),
+        className: name,
+        local: m,
+        detail: signature(state, m),
+      };
+    });
+  }
+  return projectSymbols()
+    .filter((s) => s.container === name && (s.kind === "field" || s.kind === "method"))
+    .map((s) => ({
+      name: s.name,
+      kind: s.kind as "field" | "method",
+      type: s.type ? parseType(s.type) : null,
+      private: !!s.private,
+      className: name,
+      external: s,
+      detail: s.detail,
+    }));
+}
+
+/** The class a method or `this` is in. */
+function enclosingClass(state: EditorState, node: SyntaxNode): string | null {
+  for (let n: SyntaxNode | null = node; n; n = n.parent) {
+    if (n.name === "ClassDefinition") {
+      const name = n.getChild("ClassName");
+      return name ? state.sliceDoc(name.from, name.to) : null;
+    }
+  }
+  return null;
+}
+
+/** The declared (or, for calls, returned) type of a symbol. */
+function typeOfSymbol(state: EditorState, symbol: FractalSymbol, depth: number): TypeInfo | null {
+  const def = symbol.node;
+  const declared = typeChild(def);
+  if (declared) return typeFromNode(state, declared);
+  if (def.name === "VariableDefinition") {
+    // `let v = Vec { … }` / `let v = make();`: the value's type.
+    const value = def.lastChild?.name === ";" ? def.lastChild.prevSibling : def.lastChild;
+    if (value && value.name !== "VariableDefinitionName") return typeOf(state, value, depth + 1);
+  }
+  return null;
+}
+
+/** The type of an expression, as far as the syntax tells (null if unknown). */
+export function typeOf(state: EditorState, node: SyntaxNode, depth = 0): TypeInfo | null {
+  if (depth > 20) return null;
+  const sub = (n: SyntaxNode | null) => (n ? typeOf(state, n, depth + 1) : null);
+  switch (node.name) {
+    case "VariableName": {
+      const name = state.sliceDoc(node.from, node.to);
+      const symbol = visibleSymbols(state, node.from).find((s) => s.name === name);
+      if (symbol) return typeOfSymbol(state, symbol, depth);
+      const other = projectGlobal(name);
+      return other?.type ? parseType(other.type) : null;
+    }
+    case "This": {
+      const name = enclosingClass(state, node);
+      return name ? { kind: "pointer", to: { kind: "class", name } } : null;
+    }
+    case "ObjectLiteral": {
+      const name = node.getChild("TypeName");
+      return name ? { kind: "class", name: state.sliceDoc(name.from, name.to) } : null;
+    }
+    case "ParenthesizedExpression":
+      return sub(node.firstChild?.nextSibling ?? null);
+    case "UnaryExpression": {
+      const inner = sub(node.lastChild);
+      if (node.firstChild?.name === "DerefOp") return inner?.kind === "pointer" ? inner.to : null;
+      if (node.firstChild?.name === "AddressOp") return inner && { kind: "pointer", to: inner };
+      return inner;
+    }
+    case "IndexExpression": {
+      const inner = sub(node.firstChild);
+      if (inner?.kind === "array") return inner.of;
+      if (inner?.kind === "pointer") return inner.to;
+      return null;
+    }
+    case "MemberExpression":
+      return memberOf(state, node, depth)?.type ?? null;
+    case "CallExpression": {
+      const callee = node.firstChild;
+      if (!callee) return null;
+      if (callee.name === "MemberExpression") return memberOf(state, callee, depth)?.type ?? null;
+      if (callee.name === "VariableName") {
+        const name = state.sliceDoc(callee.from, callee.to);
+        const symbol = visibleSymbols(state, callee.from).find((s) => s.name === name);
+        if (symbol) return typeOfSymbol(state, symbol, depth);
+        const other = projectGlobal(name);
+        return other?.type ? parseType(other.type) : null;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/** The class whose members follow `object` and `.` / `->` (a pointer for `->`). */
+function classOf(type: TypeInfo | null, arrow: boolean): string | null {
+  if (!type) return null;
+  if (arrow) return type.kind === "pointer" && type.to.kind === "class" ? type.to.name : null;
+  return type.kind === "class" ? type.name : null;
+}
+
+/** The member a MemberExpression (`a.b`, `p->b`) refers to. */
+function memberOf(state: EditorState, member: SyntaxNode, depth = 0): MemberInfo | null {
+  const object = member.firstChild;
+  const property = member.getChild("PropertyName");
+  if (!object || !property) return null;
+  const arrow = member.getChild("->") !== null;
+  const className = classOf(typeOf(state, object, depth + 1), arrow);
+  if (!className) return null;
+  const name = state.sliceDoc(property.from, property.to);
+  return membersOf(state, className).find((m) => m.name === name) ?? null;
+}
+
+/** The member a PropertyName refers to: in `a.b` / `p->b`, or a field of an object literal. */
+function memberAt(state: EditorState, property: SyntaxNode): MemberInfo | null {
+  const parent = property.parent;
+  if (parent?.name === "MemberExpression") return memberOf(state, parent);
+  if (parent?.name === "FieldValue") {
+    const literal = parent.parent?.parent;
+    const className = literal?.getChild("TypeName");
+    if (!className) return null;
+    const name = state.sliceDoc(property.from, property.to);
+    return membersOf(state, state.sliceDoc(className.from, className.to)).find((m) => m.name === name) ?? null;
+  }
+  return null;
+}
+
+/**
+ * The class whose members can follow `.` / `->` at `pos` (just after the
+ * dot or arrow, or in a member name being typed): null if unknown.
+ */
+export function memberClassAt(state: EditorState, pos: number): { className: string; insideClass: string | null } | null {
+  const before = state.sliceDoc(Math.max(0, pos - 200), pos);
+  const m = /(\.|->)([A-Za-z0-9_]*)$/.exec(before);
+  if (!m) return null;
+  const opEnd = pos - m[2].length;
+  const opStart = opEnd - m[1].length;
+  const arrow = m[1] === "->";
+  // The largest expression that ends right before the operator.
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(opStart, -1);
+  let best: SyntaxNode | null = null;
+  for (; node; node = node.parent) {
+    if (node.to !== opStart) break;
+    if (EXPRESSIONS.has(node.name)) best = node;
+  }
+  if (!best) return null;
+  const className = classOf(typeOf(state, best), arrow);
+  return className ? { className, insideClass: enclosingClass(state, best) } : null;
+}
+
+const EXPRESSIONS = new Set([
+  "VariableName", "This", "ObjectLiteral", "ParenthesizedExpression", "UnaryExpression",
+  "IndexExpression", "MemberExpression", "CallExpression",
+]);
 
 const MAX_SIGNATURE = 120;
 
@@ -206,7 +575,8 @@ export function signature(state: EditorState, symbol: FractalSymbol): string {
   const text = (from: number, to: number) => state.sliceDoc(from, to).replace(/\s+/g, " ").trim();
   let sig: string;
   switch (def.name) {
-    case "FunctionDefinition": {
+    case "FunctionDefinition":
+    case "MethodDefinition": {
       // Everything before the body.
       const body = def.lastChild && STATEMENTS.has(def.lastChild.name) ? def.lastChild : null;
       sig = text(def.from, body ? body.from : def.to);
@@ -222,6 +592,9 @@ export function signature(state: EditorState, symbol: FractalSymbol): string {
     }
     case "ClassDefinition":
       sig = `class ${symbol.name}`;
+      break;
+    case "FieldDefinition":
+      sig = text(def.from, def.to).replace(/;$/, "");
       break;
     default:
       sig = text(def.from, def.to);
@@ -297,6 +670,11 @@ export interface OutlineItem {
   start: number;
   end: number;
   detail: string;
+  /** Declared type, or return type for functions and methods (as written). */
+  type: string | null;
+  private: boolean;
+  /** A variable of the file's code (outside `<define>`): not visible to other files. */
+  fileLocal: boolean;
   children: OutlineItem[];
 }
 
@@ -313,6 +691,12 @@ export function outline(state: EditorState): OutlineItem[] {
       start: whole.from,
       end: whole.to,
       detail: signature(state, symbol),
+      type: (() => {
+        const type = typeChild(symbol.node);
+        return type ? state.sliceDoc(type.from, type.to) : null;
+      })(),
+      private: isPrivate(symbol.node),
+      fileLocal: symbol.node.parent?.name === "Program",
       children,
     };
   };
@@ -323,7 +707,7 @@ export function outline(state: EditorState): OutlineItem[] {
     out.push(item(symbol, def.name === "ClassDefinition" ? classMembers(state, def).map((m) => item(m)) : []));
   };
   for (const node of children(program)) {
-    if (node.name === "DefineBlock") {
+    if (DEFINITION_BLOCKS.has(node.name)) {
       for (const entry of children(node)) {
         const def = unwrap(entry);
         if (def) add(def);
@@ -333,6 +717,31 @@ export function outline(state: EditorState): OutlineItem[] {
     }
   }
   return out;
+}
+
+/**
+ * A file's code as a function, as other files see it: the `expects`
+ * parameters and return type (`square.frc` with `expects(x: i32): i32;` is
+ * `square(x: i32): i32`). Null when the file has neither code nor `expects`.
+ */
+export function fileFunction(state: EditorState, fileName: string): { name: string; detail: string; type: string | null; line: number; col: number } | null {
+  const name = fileName.replace(/\.frc$/i, "");
+  if (!/^[A-Za-z_]\w*$/.test(name)) return null;
+  const program = syntaxTree(state).topNode;
+  const expects = expectsClause(program);
+  const code = [...children(program)].find((c) => !DEFINITION_BLOCKS.has(c.name) && c.name !== "ExpectsClause" && !c.type.isError);
+  if (!expects && !code) return null;
+  const params = expects?.getChild("ParamList");
+  const ret = expects && typeChild(expects);
+  const at = state.doc.lineAt((expects ?? code)!.from);
+  const paramText = params ? state.sliceDoc(params.from, params.to).replace(/\s+/g, " ") : "()";
+  return {
+    name,
+    detail: `${name}${paramText}${ret ? `: ${state.sliceDoc(ret.from, ret.to)}` : ""}`,
+    type: ret ? state.sliceDoc(ret.from, ret.to) : null,
+    line: at.number,
+    col: (expects ?? code)!.from - at.from,
+  };
 }
 
 /** The innermost outline items containing `pos` (outermost first), e.g. [class Point, fn length]. */
@@ -345,7 +754,7 @@ export function outlinePath(items: OutlineItem[], pos: number): OutlineItem[] {
 
 /** Fractal's reserved words (the grammar's `kw<…>`): not usable as names. */
 export const KEYWORDS = new Set(
-  ("fn let const class public private return if else while loop break continue and or true false null this " +
+  ("fn let const class public private return if else while loop break continue and or true false null this expects " +
     "i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str external internal").split(" "),
 );
 
@@ -364,4 +773,66 @@ export function renameProblem(state: EditorState, symbol: FractalSymbol, name: s
     if (clash) return `“${name}” is already used here (${clash.kind} on line ${state.doc.lineAt(clash.from).number}).`;
   }
   return null;
+}
+
+// ---------- Class layouts ----------
+
+export interface FieldLayout {
+  name: string;
+  type: string;
+  offset: number;
+  size: number;
+}
+
+export interface ClassLayout {
+  size: number;
+  alignment: number;
+  fields: FieldLayout[];
+}
+
+/** 8-byte scalars; every other scalar takes 4 bytes (as in the compiler). */
+const QWORD = new Set(["i64", "u64", "f64", "str"]);
+
+/** Size and alignment of a type (null if unknown: an unknown class, a cycle, or `[T]`). */
+function sizeOf(state: EditorState, type: TypeInfo, seen: Set<string>): { size: number; alignment: number } | null {
+  switch (type.kind) {
+    case "pointer":
+      return { size: 8, alignment: 8 };
+    case "array": {
+      if (type.size === undefined) return null;
+      const element = sizeOf(state, type.of, seen);
+      return element && { size: element.size * type.size, alignment: element.alignment };
+    }
+    case "class": {
+      const layout = layoutOf(state, type.name, seen);
+      return layout && { size: layout.size, alignment: layout.alignment };
+    }
+    default:
+      return QWORD.has(type.text) ? { size: 8, alignment: 8 } : { size: 4, alignment: 4 };
+  }
+}
+
+/**
+ * How the compiler lays out class `name` in memory (C's rules: fields in
+ * order, each aligned to its own alignment, the size rounded up to the
+ * strictest one). Null when a field's size can't be known here.
+ */
+export function layoutOf(state: EditorState, name: string, seen = new Set<string>()): ClassLayout | null {
+  if (seen.has(name)) return null; // contains itself
+  const fields = membersOf(state, name).filter((m) => m.kind === "field");
+  if (!fields.length && !classSymbol(state, name) && !projectSymbols().some((s) => s.kind === "class" && s.name === name)) return null;
+  const inner = new Set(seen).add(name);
+  const out: FieldLayout[] = [];
+  let offset = 0;
+  let alignment = 1;
+  for (const field of fields) {
+    if (!field.type) return null;
+    const size = sizeOf(state, field.type, inner);
+    if (!size) return null;
+    offset = Math.ceil(offset / size.alignment) * size.alignment;
+    out.push({ name: field.name, type: typeText(field.type), offset, size: size.size });
+    offset += size.size;
+    alignment = Math.max(alignment, size.alignment);
+  }
+  return { size: Math.ceil(offset / alignment) * alignment, alignment, fields: out };
 }

@@ -21,8 +21,38 @@ interface CompilerDiagnostic {
   len: number;
   /** The pass that reported it: lexer, parser, analyzer, codegen (JSON output only). */
   stage?: string;
-  /** Related places in the file, e.g. where a name was first defined. */
-  notes?: { message: string; line: number; col: number }[];
+  /** Related places, e.g. where a name was first defined (`path` when in another file). */
+  notes?: { message: string; line: number; col: number; path?: string }[];
+}
+
+/** A folder with build_config.json: its files are compiled together. */
+export interface ProjectInfo {
+  root: string;
+  sourceDir: string;
+  mainFile: string;
+  name: string;
+}
+
+export interface ProjectCheckResult {
+  compiler: string | null;
+  problem: string | null;
+  failure: string | null;
+  /** Every source file checked, with its problems. */
+  files: { path: string; diagnostics: CompilerDiagnostic[] }[];
+  /** Problems that aren't in a source file (no main file, a broken build_config.json…). */
+  general: { severity: "error" | "warning"; message: string }[];
+  success: boolean;
+}
+
+/** Whether `path` is one of the project's sources. */
+export const inProject = (project: ProjectInfo, path: string) =>
+  path.startsWith(project.sourceDir + "/") && isFractalFile(path);
+
+let openLocation: (path: string, line: number, col: number) => void = () => {};
+
+/** How to show a place in another file (notes that point at another file). */
+export function setOpenLocation(open: (path: string, line: number, col: number) => void) {
+  openLocation = open;
 }
 
 interface CheckResult {
@@ -62,10 +92,12 @@ function renderWithNotes(d: CompilerDiagnostic) {
       row.className = "cm-diagnostic-note";
       const link = document.createElement("a");
       link.className = "cm-diagnostic-note-link";
-      link.textContent = `line ${note.line}`;
+      const elsewhere = note.path;
+      link.textContent = elsewhere ? `${elsewhere.slice(elsewhere.lastIndexOf("/") + 1)}, line ${note.line}` : `line ${note.line}`;
       link.title = "Go there";
       link.addEventListener("mousedown", (e) => {
         e.preventDefault();
+        if (elsewhere) return openLocation(elsewhere, note.line, note.col);
         const at = positionOf(view.state.doc, note.line, note.col);
         view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
         view.focus();
@@ -97,18 +129,92 @@ export function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnosti
  * in the editor: when a file opens or is saved, and — depending on the
  * `fractalDiagnostics` setting — shortly after typing stops. Without a
  * compiler it falls back to syntax errors from the grammar.
+ *
+ * A file of a project (a folder with build_config.json) is checked with the
+ * whole project, the open files' unsaved text included: definitions are
+ * shared between its files, so on its own a call into another file would
+ * be an error. One project check updates every open file of the project.
  */
 export class FractalChecker {
   status: CheckerStatus = { compiler: undefined, failure: null, problem: null, checkedAt: null };
   private timers = new Map<string, number>();
   private running = new Set<string>();
   private again = new Set<string>();
+  private projects = new Map<string, Promise<ProjectInfo | null>>();
+  private projectRunning = new Set<string>();
+  private projectAgain = new Set<string>();
+  private projectTimers = new Map<string, number>();
 
   constructor(
     private editor: TabbedEditor,
     private settings: () => Settings,
     private onStatus: () => void,
+    /** A project check finished (every file's problems, for the navigator). */
+    private onProjectChecked: (project: ProjectInfo, result: ProjectCheckResult) => void = () => {},
   ) {}
+
+  /** The project a file belongs to (remembered; `forgetProjects` after changes on disk). */
+  projectOf(path: string): Promise<ProjectInfo | null> {
+    let found = this.projects.get(path);
+    if (!found) {
+      found = invoke<ProjectInfo | null>("fractal_project", { path }).catch(() => null);
+      this.projects.set(path, found);
+    }
+    return found;
+  }
+
+  /** build_config.json files may have changed: look projects up again. */
+  forgetProjects() {
+    this.projects.clear();
+  }
+
+  /** Check a project soon (e.g. for the navigator, with no file of it open). */
+  checkProjectSoon(project: ProjectInfo, delay = 0) {
+    window.clearTimeout(this.projectTimers.get(project.root));
+    this.projectTimers.set(
+      project.root,
+      window.setTimeout(() => {
+        this.projectTimers.delete(project.root);
+        void this.checkProject(project);
+      }, delay),
+    );
+  }
+
+  private async checkProject(project: ProjectInfo) {
+    const key = project.root;
+    if (this.projectRunning.has(key)) {
+      this.projectAgain.add(key); // one at a time per project; run again when done
+      return;
+    }
+    this.projectRunning.add(key);
+    try {
+      const buffers = this.editor.buffers.filter((b) => b.path && inProject(project, b.path));
+      const sent = new Map(buffers.map((b) => [b, b.state.doc]));
+      const result = await invoke<ProjectCheckResult>("check_fractal_project", {
+        root: project.root,
+        overlays: buffers.map((b) => ({ path: b.path, text: b.state.doc.toString() })),
+      });
+      this.status = { compiler: result.compiler, failure: result.failure, problem: result.problem, checkedAt: new Date() };
+      if (this.settings().fractalDiagnostics === "off") return;
+      if (result.failure) return; // keep the previous issues rather than clearing them
+      const byPath = new Map(result.files.map((f) => [f.path, f.diagnostics]));
+      for (const [buffer, doc] of sent) {
+        // Closed, or edited meanwhile (a newer check is coming).
+        if (!this.editor.buffers.includes(buffer) || buffer.state.doc !== doc) continue;
+        const diagnostics = result.compiler
+          ? toDiagnostics(byPath.get(buffer.path!) ?? [], doc)
+          : syntaxDiagnostics(buffer.state);
+        buffer.dispatch(setDiagnostics(buffer.state, withFixAction(diagnostics)));
+      }
+      if (result.compiler) this.onProjectChecked(project, result);
+    } catch (err) {
+      this.status = { ...this.status, failure: String(err) };
+    } finally {
+      this.onStatus();
+      this.projectRunning.delete(key);
+      if (this.projectAgain.delete(key)) this.checkProjectSoon(project, TYPING_DELAY_MS);
+    }
+  }
 
   handle(buffer: Buffer, event: BufferEvent) {
     if (!isFractalFile(buffer.path)) {
@@ -155,6 +261,8 @@ export class FractalChecker {
     }
     this.running.add(buffer.id);
     try {
+      const project = buffer.path ? await this.projectOf(buffer.path) : null;
+      if (project && this.status.compiler !== null) return void this.checkProject(project);
       const doc = buffer.state.doc;
       const result = await invoke<CheckResult>("check_fractal", { text: doc.toString(), path: buffer.path });
       this.status = { compiler: result.compiler, failure: result.failure, problem: result.problem, checkedAt: new Date() };

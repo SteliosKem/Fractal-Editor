@@ -2151,3 +2151,18 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 #explorer-pane.stale #explorer-body { opacity: 0.55; }
 .cm-explorer-current { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .cm-explorer-function { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+
+/* The Fractal project's main file in the navigator. */
+.main-badge {
+  flex: none;
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font: 600 9px/13px var(--font-ui);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--label-2);
+  border: 1px solid currentColor;
+  opacity: 0.7;
+}
+.tree-row.selected .main-badge { color: inherit; }

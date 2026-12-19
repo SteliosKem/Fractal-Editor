@@ -90,6 +90,10 @@ export const baseTheme = EditorView.theme({
   ".cm-quick-help code": { fontFamily: "var(--editor-font)", fontSize: "calc(var(--editor-font-size) - 1px)", whiteSpace: "pre-wrap" },
   ".cm-quick-help-doc": { fontFamily: "var(--font-ui)", fontSize: "12px", whiteSpace: "pre-wrap" },
   ".cm-quick-help-where": { fontFamily: "var(--font-ui)", fontSize: "11px", color: "var(--label-2)" },
+  ".cm-quick-help-layout": { marginTop: "6px", fontFamily: "var(--font-ui)", fontSize: "11px", color: "var(--label-2)" },
+  ".cm-quick-help-layout table": { marginTop: "3px", borderCollapse: "collapse", fontFamily: "var(--font-mono, monospace)" },
+  ".cm-quick-help-layout td": { padding: "0 10px 0 0", color: "var(--label)" },
+  ".cm-quick-help-layout td:first-child": { color: "var(--label-2)", textAlign: "right" },
 
   // ⌘-hover link for Jump to Definition
   ".cm-jump-link": { textDecoration: "underline", textUnderlineOffset: "2px", cursor: "pointer", color: "var(--accent)" },
