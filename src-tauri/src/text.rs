@@ -121,7 +121,7 @@ fn utf16(bytes: &[u8], read: fn([u8; 2]) -> u16) -> Result<String, DecodeError> 
     if !bytes.len().is_multiple_of(2) {
         return Err(DecodeError::InvalidUtf16);
     }
-    let units = bytes.chunks_exact(2).map(|c| read([c[0], c[1]]));
+    let units = bytes.as_chunks::<2>().0.iter().map(|c| read(*c));
     char::decode_utf16(units)
         .collect::<Result<String, _>>()
         .map_err(|_| DecodeError::InvalidUtf16)

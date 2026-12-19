@@ -420,9 +420,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "CmdOrCtrl+Shift+[",
         )?);
 
-    let mut menu = MenuBuilder::new(app);
+    let menu = MenuBuilder::new(app);
+    // The app menu (About, Settings, Services, Hide, Quit) exists on macOS only.
     #[cfg(target_os = "macos")]
-    {
+    let menu = {
         let app_menu = SubmenuBuilder::new(app, "Fractal Editor")
             .about(None)
             .separator()
@@ -436,8 +437,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .separator()
             .item(&quit)
             .build()?;
-        menu = menu.item(&app_menu);
-    }
+        menu.item(&app_menu)
+    };
     menu.item(&file.build()?)
         .item(&edit.build()?)
         .item(&editor.build()?)
