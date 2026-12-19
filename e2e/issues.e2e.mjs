@@ -1045,8 +1045,8 @@ try {
             const i = n.textContent.indexOf(w);
             if (i < 0) continue;
             const range = document.createRange();
-            range.setStart(n, i + 1);
-            range.setEnd(n, i + 2);
+            range.setStart(n, i);
+            range.setEnd(n, i + 1);
             const r = range.getBoundingClientRect();
             return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
           }
@@ -1086,6 +1086,43 @@ try {
       await fresh.keyboard.up("Meta");
       await fresh.waitForFunction(() => /square\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
       if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/project.png` });
+
+      // With the compiler's symbols: Quick Help shows its types; rename reaches every file.
+      await fresh.click(".tab >> text=app.frc");
+      await fresh.waitForFunction(() => /app\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      const v = await hoverWord("v");
+      assert.match(v, /let v: Vec/);
+      assert.match(v, /Local · line 1/);
+      // The cursor on the x of `v.x` (line 2).
+      const xAt = await fresh.evaluate(() => {
+        const line = document.querySelectorAll("#editor .cm-content .cm-line")[1];
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const i = n.textContent.indexOf("x");
+          if (i < 0) continue;
+          const range = document.createRange();
+          range.setStart(n, i);
+          range.setEnd(n, i + 1);
+          const r = range.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }
+        return null;
+      });
+      await fresh.mouse.click(xAt.x, xAt.y);
+      await fresh.evaluate(() => window.__test.emit("menu", "rename-symbol"));
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      assert.equal(await fresh.inputValue("#prompt-input"), "x");
+      await fresh.fill("#prompt-input", "width");
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForFunction(() => document.querySelector("#editor .cm-content").textContent.includes("width"));
+      const docText = () =>
+        fresh.evaluate(() => [...document.querySelectorAll("#editor .cm-content .cm-line")].map((l) => l.textContent).join("\n"));
+      assert.equal(await docText(), "let v = Vec { width: 3 };\nreturn square(v.width);\n");
+      await fresh.click(".tab >> text=square.frc");
+      await fresh.waitForFunction(() => /square\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      const squareText = await docText();
+      assert.match(squareText, /public width: i32 = 0;/);
+      assert.match(squareText, /^expects\(x: i32\)/, "the parameter x is a different x");
     } finally {
       await fresh.close();
     }

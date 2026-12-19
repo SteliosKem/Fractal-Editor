@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::fractal::{
-    CHECK_TIMEOUT, CompileOutput, Diagnostic, JsonDocument, Note, Severity, locate, run_in,
-    supports_check, usable_compiler, verbose_sections,
+    CHECK_TIMEOUT, CompileOutput, Diagnostic, JsonDocument, Note, Severity, check_flags, locate,
+    run_in, usable_compiler, verbose_sections,
 };
 use crate::settings::SettingsStore;
 
@@ -199,6 +199,23 @@ impl Copy {
         Ok(copy)
     }
 
+    /// The compiler's `symbols`, with positions in the real project's files.
+    fn symbols(&self, stdout: &str) -> Option<crate::fractal_symbols::Symbols> {
+        let mut rels: Vec<&PathBuf> = self.texts.keys().collect();
+        rels.sort();
+        let sources: Vec<crate::fractal_symbols::Source> = rels
+            .iter()
+            .map(|rel| crate::fractal_symbols::Source {
+                path: Some(self.source_dir.join(rel)),
+                text: &self.texts[*rel],
+            })
+            .collect();
+        crate::fractal_symbols::read_symbols(stdout, &sources, |file| {
+            let (_, rel) = self.source_of(file)?;
+            rels.iter().position(|r| **r == rel)
+        })
+    }
+
     fn build(&self, compiler: &Path, extra: &[&str]) -> Result<CompileOutput, String> {
         let mut args: Vec<&OsStr> = vec!["build".as_ref(), "--json".as_ref()];
         args.extend(extra.iter().map(OsStr::new));
@@ -252,6 +269,9 @@ pub struct ProjectCheckResult {
     files: Vec<FileDiagnostics>,
     general: Vec<GeneralProblem>,
     success: bool,
+    /// Definitions, references and types (compilers with `--symbols`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbols: Option<crate::fractal_symbols::Symbols>,
 }
 
 /// Turn the compiler's JSON into per-file diagnostics (paths in the real
@@ -334,12 +354,11 @@ fn check(compiler: &Path, project: &ProjectInfo, overlays: &[Overlay]) -> Projec
             };
         }
     };
-    let extra: &[&str] = if supports_check(compiler) {
-        &["--check"]
-    } else {
-        &[]
-    };
-    match copy.build(compiler, extra) {
+    let flags: Vec<&str> = check_flags(compiler)
+        .into_iter()
+        .filter(|f| *f != "--json")
+        .collect();
+    match copy.build(compiler, &flags) {
         Err(failure) => ProjectCheckResult {
             failure: Some(failure),
             ..base
@@ -349,6 +368,7 @@ fn check(compiler: &Path, project: &ProjectInfo, overlays: &[Overlay]) -> Projec
                 success,
                 files,
                 general,
+                symbols: copy.symbols(&output.stdout),
                 ..base
             },
             None => ProjectCheckResult {
@@ -606,6 +626,30 @@ mod tests {
         assert_eq!(ok.failure, None);
         assert!(ok.success, "{:?}", ok.files);
         assert!(ok.files.iter().all(|f| f.diagnostics.is_empty()));
+        // A compiler with --symbols: the call in app.frc refers to square.frc's code.
+        if crate::fractal::supports_symbols(&compiler) {
+            let symbols = serde_json::to_value(ok.symbols.as_ref().unwrap()).unwrap();
+            let square = symbols["definitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["name"] == "square" && d["kind"] == "file")
+                .unwrap();
+            assert_eq!(square["signature"], "square(x: i32): i32");
+            let app = symbols["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["path"].as_str().unwrap().ends_with("app.frc"))
+                .unwrap();
+            let call = &app["names"][0];
+            assert_eq!(
+                (call["line"].as_u64(), call["col"].as_u64()),
+                (Some(1), Some(7))
+            );
+            assert_eq!(call["definition"], square["id"]);
+            assert_eq!(call["type"], "i32");
+        }
         let bad = check(
             &compiler,
             &p,

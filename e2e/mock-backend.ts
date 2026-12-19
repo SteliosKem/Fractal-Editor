@@ -238,7 +238,32 @@ mockIPC(
             diagnostics: line < 0 ? [] : [{ severity: "error", message: "Undefined name 'undefinedName'", line: line + 1, col: lines[line].indexOf("undefinedName"), len: 13 }],
           };
         });
-        return { compiler: "/fake/Fractal", problem: null, failure: null, files: result, general: [], success: result.every((f) => !f.diagnostics.length) };
+        // Symbols like the compiler's --symbols: each known word refers to its definition.
+        const definitions = [
+          { id: 0, kind: "class", name: "Vec", place: { path: "/q/src/square.frc", line: 4, col: 6, len: 3 }, layout: { size: 16, alignment: 8, fields: [{ name: "x", type: "i32", offset: 0, size: 4 }, { name: "y", type: "i64", offset: 8, size: 8 }] } },
+          { id: 1, kind: "field", name: "x", type: "i32", container: "Vec", place: { path: "/q/src/square.frc", line: 5, col: 11, len: 1 } },
+          { id: 2, kind: "file", name: "square", type: "i32", signature: "square(x: i32): i32", place: { path: "/q/src/square.frc", line: 1, col: 0, len: 7 } },
+          { id: 3, kind: "local", name: "v", type: "Vec", place: { path: "/q/src/app.frc", line: 1, col: 4, len: 1 } },
+        ];
+        const words: Record<string, { definition: number; type?: string }> = { Vec: { definition: 0 }, x: { definition: 1, type: "i32" }, square: { definition: 2, type: "i32" }, v: { definition: 3, type: "Vec" } };
+        const symbolFiles = Object.keys(PROJECT_FILES).map((path) => {
+          const names: { line: number; col: number; len: number; definition: number; type?: string }[] = [];
+          textOf(path).split("\n").forEach((text, i) => {
+            for (const m of text.matchAll(/[A-Za-z_]\w*/g)) {
+              const known = words[m[0]];
+              const own = definitions[known?.definition ?? -1]?.place;
+              if (!known || (own.path === path && own.line === i + 1 && own.col === m.index)) continue;
+              if (path.endsWith("square.frc") && m[0] === "x" && i === 0) continue; // the parameter x
+              names.push({ line: i + 1, col: m.index!, len: m[0].length, ...known });
+            }
+          });
+          return { path, names };
+        });
+        return {
+          compiler: "/fake/Fractal", problem: null, failure: null, files: result, general: [],
+          success: result.every((f) => !f.diagnostics.length),
+          symbols: { definitions, files: symbolFiles },
+        };
       }
       case "check_fractal": {
         // The fake compiler: an error per `undefinedName`, a warning per `// warn`.

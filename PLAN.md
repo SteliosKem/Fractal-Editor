@@ -477,9 +477,18 @@ literals (December 2026).
 - **Navigator:** the main file is marked MAIN; a new .frc file in a project
   starts with an `expects` line. New Project writes the current style (top-
   level code, `<external>`).
-- Next: types from the compiler (a symbols / types JSON output) instead of
-  the syntax, so hover shows every expression's type and rename works across
-  files; e2e for the Explorer in a project.
+- **Symbols from the compiler** (`--symbols`, when the compiler has it):
+  each check also brings every definition, reference and name type. They're
+  kept per buffer (following edits; an edited name drops out until the next
+  check). Quick Help shows the compiler's description and types (and its
+  class layouts); Jump to Definition uses what the name resolves to, in this
+  file or another; Find References and Rename cover every file of the
+  project (closed files are opened with the change, unsaved; a file's code
+  can't be renamed — rename the file); member completion uses the
+  compiler's type of the name before `.` / `->`. Without it, the syntax-based
+  navigation above.
+- Next: e2e for the Explorer in a project; rename a file function with its
+  file.
 
 ## Next (beyond Git)
 - Editing: user snippets and key bindings.

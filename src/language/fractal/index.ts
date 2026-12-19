@@ -20,10 +20,19 @@ import { styleTags, tags as t } from "@lezer/highlight";
 import type { SyntaxNode } from "@lezer/common";
 import { parser } from "./fractal.grammar";
 import { fractalIntelligence } from "./intelligence";
-import { memberClassAt, membersOf, projectSymbols, signature, visibleSymbols, type SymbolKind } from "./symbols";
+import { memberClassAt, membersOf, parseType, projectSymbols, signature, visibleSymbols, type SymbolKind } from "./symbols";
+import { compilerNameAt, compilerSymbolsField } from "./compiler-symbols";
 
 export { editAllInScope, jumpToDefinition, setOpenDefinition, syntaxDiagnostics } from "./intelligence";
 export { setProjectSymbols } from "./symbols";
+export {
+  compilerNameAt,
+  compilerReferencesIn,
+  compilerRun,
+  setCompilerSymbols,
+  type CompilerDefinition,
+  type CompilerSymbols,
+} from "./compiler-symbols";
 
 /** Fractal (.frc): https://github.com/SteliosKem/Fractal */
 export const fractalLanguage = LRLanguage.define({
@@ -179,6 +188,36 @@ function visibleNames(context: CompletionContext): Completion[] {
 }
 
 /**
+ * The class after `name.` / `name->` from the compiler's type of `name`
+ * (from the last check), when it knows it.
+ */
+function compilerMemberClass(context: CompletionContext): { className: string; insideClass: string | null } | null {
+  const m = /(\.|->)[A-Za-z0-9_]*$/.exec(context.state.sliceDoc(Math.max(0, context.pos - 200), context.pos));
+  if (!m) return null;
+  const opStart = context.pos - m[0].length;
+  const name = compilerNameAt(context.state, opStart);
+  if (!name?.type || name.to !== opStart) return null;
+  const type = parseType(name.type);
+  const arrow = m[1] === "->";
+  const cls = arrow ? (type?.kind === "pointer" && type.to.kind === "class" ? type.to.name : null) : type?.kind === "class" ? type.name : null;
+  if (!cls) return null;
+  // Inside a method of that class, private members are usable too.
+  const inside = memberClassAt(context.state, context.pos)?.insideClass ?? enclosingClassName(context);
+  return { className: cls, insideClass: inside };
+}
+
+/** The class whose body the cursor is in, if any. */
+function enclosingClassName(context: CompletionContext): string | null {
+  for (let n: SyntaxNode | null = syntaxTree(context.state).resolveInner(context.pos, -1); n; n = n.parent) {
+    if (n.name === "ClassDefinition") {
+      const name = n.getChild("ClassName");
+      return name ? context.state.sliceDoc(name.from, name.to) : null;
+    }
+  }
+  return null;
+}
+
+/**
  * After `.` or `->`: the members of the object's class when the syntax tells
  * which class it is (private ones only inside that class), otherwise every
  * member of every class in this file and the project.
@@ -188,7 +227,7 @@ function memberNames(context: CompletionContext, from: number): CompletionResult
   const add = (label: string, kind: "field" | "method", detail: string) => {
     if (!seen.has(label)) seen.set(label, { label, type: kind === "method" ? "method" : "property", detail });
   };
-  const target = memberClassAt(context.state, context.pos);
+  const target = compilerMemberClass(context) ?? memberClassAt(context.state, context.pos);
   if (target) {
     for (const m of membersOf(context.state, target.className)) {
       if (m.private && target.insideClass !== target.className) continue;
@@ -233,5 +272,6 @@ export function fractal() {
     fractalLanguage.data.of({ autocomplete: ifNotIn(NOT_IN_TEXT, completeStatic) }),
     fractalLanguage.data.of({ autocomplete: ifNotIn(NOT_IN_TEXT, completeNames) }),
     fractalIntelligence(),
+    compilerSymbolsField,
   ]);
 }

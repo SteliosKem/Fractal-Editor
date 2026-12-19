@@ -4,6 +4,7 @@ mod conversations;
 mod env;
 mod fractal;
 mod fractal_project;
+mod fractal_symbols;
 mod git;
 mod menu;
 mod open;

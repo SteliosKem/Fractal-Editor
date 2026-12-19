@@ -5,7 +5,7 @@ import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Buffer } from "./editor/buffer";
 import type { BufferEvent, TabbedEditor } from "./editor/tabbed";
-import { syntaxDiagnostics } from "./language/fractal";
+import { setCompilerSymbols, syntaxDiagnostics, type CompilerSymbols } from "./language/fractal";
 import type { Settings } from "./settings";
 
 /** Pause after typing before checking with the compiler. */
@@ -42,6 +42,8 @@ export interface ProjectCheckResult {
   /** Problems that aren't in a source file (no main file, a broken build_config.json…). */
   general: { severity: "error" | "warning"; message: string }[];
   success: boolean;
+  /** Definitions, references and types for every file (compilers with --symbols). */
+  symbols?: CompilerSymbols;
 }
 
 /** Whether `path` is one of the project's sources. */
@@ -60,6 +62,8 @@ interface CheckResult {
   diagnostics: CompilerDiagnostic[];
   failure: string | null;
   problem: string | null;
+  /** Definitions, references and types (compilers with --symbols). */
+  symbols?: CompilerSymbols;
 }
 
 export interface CheckerStatus {
@@ -144,6 +148,8 @@ export class FractalChecker {
   private projectRunning = new Set<string>();
   private projectAgain = new Set<string>();
   private projectTimers = new Map<string, number>();
+  /** The last project check's symbols (every file of the project). */
+  lastSymbols: CompilerSymbols | null = null;
 
   constructor(
     private editor: TabbedEditor,
@@ -205,7 +211,9 @@ export class FractalChecker {
           ? toDiagnostics(byPath.get(buffer.path!) ?? [], doc)
           : syntaxDiagnostics(buffer.state);
         buffer.dispatch(setDiagnostics(buffer.state, withFixAction(diagnostics)));
+        buffer.dispatch({ effects: setCompilerSymbols.of({ run: result.symbols ?? null, path: buffer.path }) });
       }
+      this.lastSymbols = result.symbols ?? null;
       if (result.compiler) this.onProjectChecked(project, result);
     } catch (err) {
       this.status = { ...this.status, failure: String(err) };
@@ -272,6 +280,7 @@ export class FractalChecker {
       const diagnostics = result.compiler ? toDiagnostics(result.diagnostics, doc) : syntaxDiagnostics(buffer.state);
       if (result.failure) return; // keep the previous issues rather than clearing them
       buffer.dispatch(setDiagnostics(buffer.state, withFixAction(diagnostics)));
+      buffer.dispatch({ effects: setCompilerSymbols.of({ run: result.symbols ?? null, path: buffer.path }) });
     } catch (err) {
       this.status = { ...this.status, failure: String(err) };
       this.onStatus();

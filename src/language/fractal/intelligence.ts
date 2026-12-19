@@ -12,6 +12,14 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { docComment, layoutOf, projectSymbolAt, references, signature, symbolAt, type ClassLayout } from "./symbols";
+import {
+  compilerDefinitionIn,
+  compilerNameAt,
+  compilerRun,
+  describeDefinition,
+  describePlace,
+  type NameEntry,
+} from "./compiler-symbols";
 import { EditorSelection } from "@codemirror/state";
 
 const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
@@ -27,10 +35,39 @@ export function setOpenDefinition(open: (path: string, line: number, col: number
   openDefinition = open;
 }
 
+/** The compiler's entry at `pos` when it says what the name refers to. */
+function compilerTarget(state: EditorState, pos: number): NameEntry | null {
+  const name = compilerNameAt(state, pos);
+  return name?.definition ? name : null;
+}
+
 /** What can be jumped to at `pos`: a definition in this file or another one. */
-const jumpTarget = (state: EditorState, pos: number) => symbolAt(state, pos) ?? projectSymbolAt(state, pos);
+const jumpTarget = (state: EditorState, pos: number) =>
+  compilerTarget(state, pos) ?? symbolAt(state, pos) ?? projectSymbolAt(state, pos);
+
+/** Jump to what the compiler says the name refers to (this file or another). */
+function jumpWithCompiler(view: EditorView, pos: number): boolean {
+  const name = compilerTarget(view.state, pos);
+  const definition = name?.definition;
+  if (!definition) return false;
+  const here = compilerDefinitionIn(view.state, definition);
+  if (here) {
+    view.dispatch({
+      selection: { anchor: here.from, head: here.to },
+      effects: EditorView.scrollIntoView(here.from, { y: "center" }),
+      userEvent: "select.jump",
+    });
+    view.focus();
+    return true;
+  }
+  const place = definition.place;
+  if (!place?.path || place.path === compilerRun(view.state).path) return false;
+  openDefinition(place.path, place.line, place.col);
+  return true;
+}
 
 function jumpFrom(view: EditorView, pos: number): boolean {
+  if (jumpWithCompiler(view, pos)) return true;
   const found = symbolAt(view.state, pos);
   if (!found) {
     const other = projectSymbolAt(view.state, pos);
@@ -180,8 +217,45 @@ function layoutTable(layout: ClassLayout): HTMLElement {
   return box;
 }
 
+/** Quick Help from the compiler: the definition, its place, a class's layout, or just the name's type. */
+function compilerHelp(view: EditorView, name: NameEntry) {
+  const d = name.definition;
+  const dom = document.createElement("div");
+  dom.className = "cm-quick-help";
+  const code = document.createElement("code");
+  code.textContent = d ? describeDefinition(d) : `${view.state.sliceDoc(name.from, name.to)}: ${name.type}`;
+  dom.append(code);
+  if (d) {
+    // Documentation comments come from the source when it's this file.
+    const local = symbolAt(view.state, name.from);
+    const doc = local && local.symbol.name === d.name ? docComment(view.state, local.symbol) : "";
+    if (doc) {
+      const text = document.createElement("div");
+      text.className = "cm-quick-help-doc";
+      text.textContent = doc;
+      dom.append(text);
+    }
+    if (d.layout) dom.append(layoutTable(d.layout));
+    if (name.type && !name.own && name.type !== d.type && d.kind !== "class") {
+      const type = document.createElement("div");
+      type.className = "cm-quick-help-where";
+      type.textContent = `Here: ${name.type}`;
+      dom.append(type);
+    }
+    const where = document.createElement("div");
+    where.className = "cm-quick-help-where";
+    where.textContent = describePlace(d, compilerRun(view.state).path);
+    dom.append(where);
+  }
+  return dom;
+}
+
 const quickHelp = hoverTooltip(
   (view, pos) => {
+    const name = compilerNameAt(view.state, pos);
+    if (name && (name.definition || name.type)) {
+      return { pos: name.from, end: name.to, above: true, create: () => ({ dom: compilerHelp(view, name) }) };
+    }
     const found = symbolAt(view.state, pos);
     const other = found ? null : projectSymbolAt(view.state, pos);
     if (!found && !other) return null;

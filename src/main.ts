@@ -23,8 +23,17 @@ import { IssueNavigator } from "./ui/issues";
 import { baseExtensions, configExtensions } from "./editor/setup";
 import { languageFor } from "./language";
 import type { Command } from "@codemirror/view";
-import { editAllInScope, jumpToDefinition, setOpenDefinition, setProjectSymbols } from "./language/fractal";
-import { outline, outlinePath, references, renameProblem, symbolAt, type OutlineItem } from "./language/fractal/symbols";
+import {
+  compilerNameAt,
+  compilerReferencesIn,
+  compilerRun,
+  editAllInScope,
+  jumpToDefinition,
+  setOpenDefinition,
+  setProjectSymbols,
+  type CompilerDefinition,
+} from "./language/fractal";
+import { KEYWORDS, outline, outlinePath, references, renameProblem, symbolAt, type OutlineItem } from "./language/fractal/symbols";
 import { WorkspaceSymbols } from "./language/fractal/workspace-symbols";
 import { DocumentItems } from "./ui/docitems";
 import { fuzzyScore } from "./ui/palette";
@@ -458,8 +467,114 @@ async function symbolAtCursor(action: string) {
   return { buffer, symbol: found.symbol };
 }
 
+/** A place a name is used: 1-based line, 0-based column, length. */
+interface Use {
+  line: number;
+  col: number;
+  len: number;
+}
+
+/**
+ * What the compiler says the name at the cursor is, and every place in the
+ * project that is it or uses it (from the last check; open files at their
+ * current positions). Null without compiler symbols for that name.
+ */
+function compilerUsesAtCursor(): { definition: CompilerDefinition; uses: Map<string, Use[]> } | null {
+  const buffer = editor.active;
+  if (!buffer || !isFractalFile(buffer.path)) return null;
+  const definition = compilerNameAt(buffer.state, buffer.state.selection.main.head)?.definition;
+  const { run } = compilerRun(buffer.state);
+  if (!definition || !run) return null;
+  const uses = new Map<string, Use[]>();
+  const add = (path: string, use: Use) => uses.set(path, [...(uses.get(path) ?? []), use]);
+  const open = new Set<string>();
+  for (const b of editor.buffers) {
+    if (!b.path || compilerRun(b.state).run !== run) continue;
+    open.add(b.path);
+    for (const n of compilerReferencesIn(b.state, definition)) {
+      const line = b.state.doc.lineAt(n.from);
+      add(b.path, { line: line.number, col: n.from - line.from, len: n.to - n.from });
+    }
+  }
+  for (const file of run.files) {
+    if (!file.path || open.has(file.path)) continue;
+    for (const n of file.names) if (n.definition === definition.id) add(file.path, n);
+  }
+  const own = definition.place;
+  if (own?.path && !open.has(own.path)) add(own.path, own);
+  for (const list of uses.values()) list.sort((a, b) => a.line - b.line || a.col - b.col);
+  return { definition, uses };
+}
+
+/** Find References with the compiler's symbols: every file of the project. */
+async function showCompilerReferences(definition: CompilerDefinition, uses: Map<string, Use[]>) {
+  const root = tree.rootPath;
+  const results = [];
+  let count = 0;
+  for (const [path, list] of [...uses].sort(([a], [b]) => a.localeCompare(b))) {
+    const doc = editor.find(path)?.state.doc.toString() ?? (await readFile(path).catch(() => null))?.text;
+    if (doc === undefined || doc === null) continue;
+    const lines = doc.split("\n");
+    const byLine = new Map<number, [number, number][]>();
+    for (const u of list) byLine.set(u.line, [...(byLine.get(u.line) ?? []), [u.col, u.col + u.len]]);
+    count += list.length;
+    results.push({
+      path,
+      relative: root && path.startsWith(root + "/") ? path.slice(root.length + 1) : baseName(path),
+      lines: [...byLine].map(([line, ranges]) => ({ line, text: lines[line - 1] ?? "", ranges })),
+    });
+  }
+  showPane("find");
+  ui.app.classList.remove("sidebar-hidden");
+  find.showResults(`${count} ${count === 1 ? "reference" : "references"} to ${definition.name}`, results);
+}
+
+/** Rename with the compiler's symbols: every file of the project (closed ones are opened, unsaved). */
+async function renameWithCompiler(definition: CompilerDefinition, uses: Map<string, Use[]>) {
+  if (definition.kind === "file" || definition.external || !definition.place) {
+    const why =
+      definition.kind === "file"
+        ? `“${definition.name}” is the code of ${definition.name}.frc: rename the file instead.`
+        : `“${definition.name}” is defined outside the project's sources (a C function).`;
+    await message(why, { title: "Can't rename", kind: "info" });
+    return;
+  }
+  const answer = await prompt({ title: `Rename ${definition.kind} “${definition.name}”`, value: definition.name, confirm: "Rename" });
+  const name = answer?.value.trim();
+  if (!name || name === definition.name) return;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || KEYWORDS.has(name)) {
+    await message(`“${name}” can't be a name: use letters, digits and _, not a keyword.`, { title: "Can't rename", kind: "warning" });
+    return;
+  }
+  const start = editor.active;
+  let skipped = 0;
+  for (const [path, list] of uses) {
+    if (!editor.find(path)) await openPath(path);
+    const buffer = editor.find(path);
+    if (!buffer) continue;
+    const doc = buffer.state.doc;
+    const changes = list.flatMap((u) => {
+      if (u.line > doc.lines) return [];
+      const from = doc.line(u.line).from + u.col;
+      // The file changed since the check: leave this one alone.
+      if (doc.sliceString(from, from + u.len) !== definition.name) return (skipped++, []);
+      return [{ from, to: from + u.len, insert: name }];
+    });
+    if (changes.length) buffer.dispatch({ changes, userEvent: "input.rename" });
+  }
+  if (start && editor.buffers.includes(start)) editor.activate(start);
+  if (skipped) {
+    await message(`${skipped} ${skipped === 1 ? "place was" : "places were"} left alone: the text there changed since the last check.`, {
+      title: "Rename",
+      kind: "warning",
+    });
+  }
+}
+
 /** Find References (⌃⇧⌘F): every use of the symbol at the cursor, in the Find navigator. */
 async function findReferences() {
+  const compiler = compilerUsesAtCursor();
+  if (compiler) return showCompilerReferences(compiler.definition, compiler.uses);
   const found = await symbolAtCursor("Find References");
   if (!found) return;
   const { buffer, symbol } = found;
@@ -487,6 +602,8 @@ async function findReferences() {
 
 /** Rename Symbol…: ask for the new name, check it, change every reference (one undoable edit). */
 async function renameSymbol() {
+  const compiler = compilerUsesAtCursor();
+  if (compiler) return renameWithCompiler(compiler.definition, compiler.uses);
   const found = await symbolAtCursor("Rename Symbol");
   if (!found) return;
   const { buffer, symbol } = found;

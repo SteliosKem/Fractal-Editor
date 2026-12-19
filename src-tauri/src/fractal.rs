@@ -80,6 +80,9 @@ pub struct CheckResult {
     failure: Option<String>,
     /// Why there's no usable compiler (not found, or doesn't report errors).
     problem: Option<String>,
+    /// Definitions, references and types (compilers with `--symbols`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbols: Option<crate::fractal_symbols::Symbols>,
 }
 
 #[derive(Serialize)]
@@ -456,12 +459,8 @@ pub fn run_compiler(
     file_name: &str,
     timeout: Duration,
 ) -> Result<CompileOutput, String> {
-    let args: &[&str] = if supports_check(compiler) {
-        &["--json", "--check"]
-    } else {
-        &["--json"]
-    };
-    compile_in_temp(compiler, source, file_name, args, timeout, |output, _| {
+    let args = check_flags(compiler);
+    compile_in_temp(compiler, source, file_name, &args, timeout, |output, _| {
         output
     })
 }
@@ -554,29 +553,55 @@ pub(crate) fn run_in(
     })
 }
 
-/// Whether the compiler has `--check` (report problems without assembling
-/// or linking), from its help text; remembered per compiler and version.
-pub(crate) fn supports_check(compiler: &Path) -> bool {
-    type Known = HashMap<PathBuf, (Option<SystemTime>, bool)>;
+/// The compiler's help text (`--help`), remembered per compiler and version:
+/// which options it has.
+fn help_text(compiler: &Path) -> String {
+    type Known = HashMap<PathBuf, (Option<SystemTime>, String)>;
     static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
     let modified = std::fs::metadata(compiler).and_then(|m| m.modified()).ok();
-    if let Some((_, yes)) = KNOWN
+    if let Some((_, text)) = KNOWN
         .lock()
         .unwrap()
         .get(compiler)
         .filter(|(when, _)| *when == modified)
     {
-        return *yes;
+        return text.clone();
     }
     let dir = std::env::temp_dir();
     // Printing help is instant; don't hold up a check for long if it hangs.
-    let yes = run_in(compiler, &dir, &["--help".as_ref()], Duration::from_secs(1))
-        .is_ok_and(|o| o.stdout.contains("--check") || o.stderr.contains("--check"));
+    let text = run_in(compiler, &dir, &["--help".as_ref()], Duration::from_secs(1))
+        .map(|o| o.stdout + &o.stderr)
+        .unwrap_or_default();
     KNOWN
         .lock()
         .unwrap()
-        .insert(compiler.to_path_buf(), (modified, yes));
-    yes
+        .insert(compiler.to_path_buf(), (modified, text.clone()));
+    text
+}
+
+/// Whether the compiler has `--check` (report problems without assembling
+/// or linking).
+pub(crate) fn supports_check(compiler: &Path) -> bool {
+    help_text(compiler).contains("--check")
+}
+
+/// Whether the compiler has `--symbols` (definitions, references and types
+/// in its JSON).
+pub(crate) fn supports_symbols(compiler: &Path) -> bool {
+    help_text(compiler).contains("--symbols")
+}
+
+/// The flags for a check: JSON, and `--check` / `--symbols` when the
+/// compiler has them.
+pub(crate) fn check_flags(compiler: &Path) -> Vec<&'static str> {
+    let mut flags = vec!["--json"];
+    if supports_check(compiler) {
+        flags.push("--check");
+    }
+    if supports_symbols(compiler) {
+        flags.push("--symbols");
+    }
+    flags
 }
 
 /// A file name for the temporary copy (the compiler names outputs after it).
@@ -613,6 +638,7 @@ pub async fn check_fractal(
                     diagnostics: Vec::new(),
                     failure: None,
                     problem: Some(problem),
+                    symbols: None,
                 };
             }
         };
@@ -620,6 +646,14 @@ pub async fn check_fractal(
         match run_compiler(&compiler, &text, &file_name, CHECK_TIMEOUT) {
             Ok(output) => CheckResult {
                 diagnostics: diagnostics_from(&output, &text, &file_name),
+                symbols: crate::fractal_symbols::read_symbols(
+                    &output.stdout,
+                    &[crate::fractal_symbols::Source {
+                        path: path.clone(),
+                        text: &text,
+                    }],
+                    |f| is_our_file(Some(f), &file_name).then_some(0),
+                ),
                 compiler: Some(compiler),
                 failure: None,
                 problem: None,
@@ -629,6 +663,7 @@ pub async fn check_fractal(
                 diagnostics: Vec::new(),
                 failure: Some(failure),
                 problem: None,
+                symbols: None,
             },
         }
     })
