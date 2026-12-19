@@ -7,7 +7,7 @@ import type { Buffer } from "../editor/buffer";
 import { baseTheme, xcodeHighlight } from "../editor/theme";
 import { findBar } from "../editor/findbar";
 import { nasm } from "../language/nasm";
-import { asmFunctions, functionAt, functionDefinition, irFunctions, irLanguage, irWithRegisters, type Block } from "../explorer/map";
+import { asmFunctions, functionAt, functionDefinition, irFunctions, irLanguage, irWithRegisters, lineChunks, sourceLineAt, type Block } from "../explorer/map";
 import { icons } from "./icons";
 
 /** What `fractal_explore` returns. */
@@ -42,9 +42,15 @@ const BOUNDS_KEY = "explorerBounds";
 
 const $ = (id: string) => document.getElementById(id)!;
 
-// ---------- Highlighting the current function ----------
+// ---------- Highlighting the cursor's function and line ----------
 
-const setCurrent = StateEffect.define<Block | null>();
+/** The cursor's function (light) and its line's chunks (stronger). */
+interface Current {
+  fn: Block | null;
+  lines: Block[];
+}
+
+const setCurrent = StateEffect.define<Current>();
 
 const currentLines = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -55,23 +61,27 @@ const currentLines = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+const functionLine = Decoration.line({ class: "cm-explorer-function" });
 const currentLine = Decoration.line({ class: "cm-explorer-current" });
 
-function blockDecorations(doc: Text, block: Block | null): DecorationSet {
-  if (!block) return Decoration.none;
+function blockDecorations(doc: Text, current: Current): DecorationSet {
+  const marked = new Map<number, Decoration>();
+  const mark = (block: Block, decoration: Decoration) => {
+    for (let n = Math.max(1, block.from); n <= Math.min(block.to, doc.lines); n++) marked.set(n, decoration);
+  };
+  if (current.fn) mark(current.fn, functionLine);
+  for (const block of current.lines) mark(block, currentLine);
   const builder = new RangeSetBuilder<Decoration>();
-  for (let n = Math.max(1, block.from); n <= Math.min(block.to, doc.lines); n++) {
-    const line = doc.line(n);
-    builder.add(line.from, line.from, currentLine);
-  }
+  for (const n of [...marked.keys()].sort((a, b) => a - b)) builder.add(doc.line(n).from, doc.line(n).from, marked.get(n)!);
   return builder.finish();
 }
 
 /**
  * The Compiler Explorer (View › Compiler Explorer, ⌥⌘E): the assembly or the
  * IR the compiler makes from the open Fractal file, rebuilt as you type. The
- * function the cursor is in is highlighted in the output; clicking a function
- * in the output puts the cursor on its definition.
+ * function the cursor is in is highlighted in the output, and the
+ * instructions for the cursor's line more strongly (from the compiler's
+ * `; line N` markers); clicking an instruction goes to its source line.
  */
 export class CompilerExplorer {
   private readonly pane = $("explorer-pane");
@@ -92,7 +102,10 @@ export class CompilerExplorer {
   private timer: number | undefined;
   private generation = 0;
   private blocks = new Map<string, Block>();
-  private currentName: string | null = null;
+  /** Source line -> output chunks, from the compiler's `; line N` markers. */
+  private chunks = new Map<number, Block[]>();
+  /** What's highlighted: "function|line". */
+  private currentKey: string | null = null;
 
   constructor(private readonly deps: ExplorerDeps) {
     for (const button of document.querySelectorAll<HTMLButtonElement>("#explorer-views button")) {
@@ -242,7 +255,8 @@ export class CompilerExplorer {
       this.output.setState(this.outputState(text, kind === "ir" ? [irLanguage] : [nasm()]));
       this.output.scrollDOM.scrollTop = scroll;
       this.blocks = kind === "ir" ? irFunctions(text) : asmFunctions(text);
-      this.currentName = null;
+      this.chunks = lineChunks(text);
+      this.currentKey = null;
     }
     this.highlightCurrent();
   }
@@ -264,27 +278,49 @@ export class CompilerExplorer {
     });
   }
 
-  /** Highlight (and bring into view) the output of the function the cursor is in. */
+  /**
+   * Highlight the output of the function the cursor is in, and more strongly
+   * the instructions for the cursor's line (with a compiler that writes line
+   * markers), bringing them into view.
+   */
   private highlightCurrent() {
     const buffer = this.deps.active();
     if (!buffer || $("explorer-body").hidden || !this.outputView) return;
-    const name = functionAt(buffer.state, buffer.state.selection.main.head);
-    if (name === this.currentName) return;
-    this.currentName = name;
-    const block = name ? (this.blocks.get(name) ?? null) : null;
-    const effects: StateEffect<unknown>[] = [setCurrent.of(block)];
-    if (block && block.from <= this.output.state.doc.lines) {
-      effects.push(EditorView.scrollIntoView(this.output.state.doc.line(block.from).from, { y: "start", yMargin: 24 }));
+    const head = buffer.state.selection.main.head;
+    const name = functionAt(buffer.state, head);
+    const sourceLine = buffer.state.doc.lineAt(head).number;
+    const key = `${name}|${sourceLine}`;
+    if (key === this.currentKey) return;
+    const sameFunction = this.currentKey?.startsWith(`${name}|`) ?? false;
+    this.currentKey = key;
+    const fn = name ? (this.blocks.get(name) ?? null) : null;
+    const lines = this.chunks.get(sourceLine) ?? [];
+    const effects: StateEffect<unknown>[] = [setCurrent.of({ fn, lines })];
+    const doc = this.output.state.doc;
+    if (lines.length && lines[0].from <= doc.lines) {
+      // Within a function, scroll only as far as needed.
+      const at = doc.line(lines[0].from).from;
+      effects.push(EditorView.scrollIntoView(at, sameFunction ? { y: "nearest", yMargin: 24 } : { y: "start", yMargin: 24 }));
+    } else if (fn && fn.from <= doc.lines && !sameFunction) {
+      effects.push(EditorView.scrollIntoView(doc.line(fn.from).from, { y: "start", yMargin: 24 }));
     }
     this.output.dispatch({ effects });
   }
 
-  /** Clicking in a function's output puts the editor's cursor on its definition. */
+  /**
+   * Clicking an instruction puts the editor's cursor on the source line it
+   * came from; without line markers, on its function's definition.
+   */
   private clickedOutput(e: MouseEvent) {
     const pos = this.output.posAtCoords({ x: e.clientX, y: e.clientY });
     const buffer = this.deps.active();
     if (pos === null || !buffer) return;
     const line = this.output.state.doc.lineAt(pos).number;
+    const source = sourceLineAt(this.chunks, line);
+    if (source !== null && source <= buffer.state.doc.lines) {
+      const target = buffer.state.doc.line(source);
+      return this.deps.reveal(buffer, target.from + (/^\s*/.exec(target.text)?.[0].length ?? 0));
+    }
     for (const [name, block] of this.blocks) {
       if (line < block.from || line > block.to) continue;
       const at = functionDefinition(buffer.state, name);

@@ -169,15 +169,18 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   (`fractal_explore`: `--json -v`, plus `--no-regalloc` /
   `--no-bounds-checks` from the Registers / Bounds Checks toggles,
   remembered).
-- The function the cursor is in is highlighted in the output and scrolled
-  to; clicking a function's output puts the cursor on its definition.
-  Matching is per function (labels in the assembly, `fn name(` in the IR):
-  the compiler doesn't emit source lines yet.
+- Line by line, from the compiler's `; line N` markers (it writes one in
+  the IR and the assembly wherever the source line changes): the
+  instructions for the cursor's line are highlighted (a loop's line has
+  two chunks: condition and jump back), the rest of its function lightly;
+  clicking an instruction puts the cursor on its source line. Without
+  markers (older compilers), per function: labels in the assembly,
+  `fn name(` in the IR; clicking goes to the definition.
 - When the file doesn't compile: the first error in a bar, and the last
   version that compiled stays, dimmed.
-- Next: line-level matching once the compiler can annotate its output
-  with source lines (e.g. `; line 12` comments or NASM `%line`); a diff
-  between two option sets; showing the optimized vs unoptimized IR.
+- Next: highlight the source lines for the instructions under the mouse;
+  a diff between two option sets (e.g. with and without register
+  allocation).
 ## Bottom panel: Console and Terminal ✅
 - Resizable bottom area (Xcode's debug area) with Console and Terminal tabs;
   ⇧⌘Y / ⌃` or the status-bar button; open state, tab and height remembered.

@@ -215,7 +215,8 @@ mockIPC(
         return { compiler: "/fake/Fractal", diagnostics, failure: null, problem: null };
       }
       case "fractal_explore": {
-        // Fake codegen: a block per `fn name` (a "; spill" line without register allocation).
+        // Fake codegen: a block per `fn name` with `; line N` markers like the
+        // compiler's: one per body line (a "; spill" line without register allocation).
         const text = String(a.text ?? "");
         hooks.explores.push([Boolean(a.regalloc), Boolean(a.boundsChecks)]);
         if (text.includes("undefinedName")) {
@@ -226,7 +227,21 @@ mockIPC(
         }
         const names = [...text.matchAll(/fn (\w+)\(/g)].map((m) => m[1]);
         const spill = a.regalloc ? "" : "    mov [rbp - 4], edi ; spill\n";
-        const asm = "section .text\n" + names.map((n) => `global _${n}\n_${n}:\n    push rbp\n${spill}    ret\n`).join("") + "section .data\n";
+        let asm = "section .text\n";
+        let inFunction = false;
+        text.split("\n").forEach((line, i) => {
+          const fn = /^fn (\w+)\(/.exec(line);
+          if (fn) {
+            asm += `global _${fn[1]}\n_${fn[1]}:\n    ; line ${i + 1}\n    push rbp\n${spill}`;
+            inFunction = true;
+          } else if (inFunction && line.trim() === "}") {
+            asm += "    ret\n";
+            inFunction = false;
+          } else if (inFunction && line.trim()) {
+            asm += `    ; line ${i + 1}\n    nop ; ${line.trim()}\n`;
+          }
+        });
+        asm += "section .data\n";
         const ir = names.map((n) => `fn ${n}():\n    return 0`).join("\n\n");
         const registers = names.map((n) => `fn ${n}: t0=rbx`).join("\n");
         return { compiler: "/fake/Fractal", problem: null, failure: null, success: true, asm, ir, registers, diagnostics: [] };

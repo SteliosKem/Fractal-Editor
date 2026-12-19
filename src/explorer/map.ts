@@ -56,6 +56,52 @@ export function irFunctions(ir: string): Map<string, Block> {
   return blocks;
 }
 
+/** `; line N`: the compiler's source line marker (current compilers). */
+const MARKER = /^\s*;\s*line (\d+)\s*$/;
+
+/** Where a function starts in either listing (ends any marked chunk). */
+const BOUNDARY = /^(fn [A-Za-z_]\w*\(|_?[A-Za-z_]\w*:\s*(;.*)?$|\s*(global|section)\s)/;
+
+/**
+ * The compiler's `; line N` markers: for each source line, the output lines
+ * that came from it (a line can have several chunks, e.g. a loop's
+ * condition and its jump back). A chunk runs from its marker (included) to
+ * the line before the next marker, function, or blank line. Empty without markers
+ * (older compilers).
+ */
+export function lineChunks(text: string): Map<number, Block[]> {
+  const lines = text.split("\n");
+  const chunks = new Map<number, Block[]>();
+  let current: { source: number; from: number } | null = null;
+  const end = (to: number) => {
+    if (current && to >= current.from) {
+      const list = chunks.get(current.source) ?? [];
+      list.push({ from: current.from, to });
+      chunks.set(current.source, list);
+    }
+    current = null;
+  };
+  lines.forEach((line, i) => {
+    const marker = MARKER.exec(line);
+    if (marker) {
+      end(i);
+      current = { source: Number(marker[1]), from: i + 1 };
+    } else if (!line.trim() || BOUNDARY.test(line)) {
+      end(i);
+    }
+  });
+  end(lines.length);
+  return chunks;
+}
+
+/** The source line an output line came from (its chunk's marker), if any. */
+export function sourceLineAt(chunks: Map<number, Block[]>, outputLine: number): number | null {
+  for (const [source, blocks] of chunks) {
+    if (blocks.some((b) => outputLine >= b.from && outputLine <= b.to)) return source;
+  }
+  return null;
+}
+
 /** The last non-blank line number (1-based) at or before `count` lines. */
 function trimEnd(lines: string[], count: number) {
   let n = count;

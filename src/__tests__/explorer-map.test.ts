@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { asmFunctions, functionAt, functionDefinition, irFunctions, irWithRegisters } from "../explorer/map";
+import { asmFunctions, functionAt, functionDefinition, irFunctions, irWithRegisters, lineChunks, sourceLineAt } from "../explorer/map";
 import { fractal } from "../language/fractal";
 
 // Captured from the compiler (-v, December 2026).
@@ -47,6 +47,48 @@ describe("Compiler Explorer mapping", () => {
     expect(text.split("\n").slice(0, 3)).toEqual(["fn add(t0.a:i32, t1.b:i32):", "    ; registers: t0.a=rdi t1.b=rsi t2=rcx", "    t2:i32 = t0.a + t1.b"]);
     expect(text).not.toContain("registers: \n");
     expect(irWithRegisters(IR, null)).toBe(IR);
+  });
+
+  it("maps source lines to output chunks from the compiler's line markers", () => {
+    // Captured from the compiler (December 2026, with line markers).
+    const asm = [
+      "section .text", //  1
+      "global _sum", //  2
+      "_sum:", //  3
+      "    ; line 2", //  4
+      "    push rbp", //  5
+      "    ; line 5", //  6
+      ".While1:", //  7
+      "    cmp rcx, rbx", //  8
+      "    jge .EndWhile2", //  9
+      "    ; line 6", // 10
+      "    add rsi, rdi", // 11
+      "    ; line 5", // 12
+      "    jmp .While1", // 13
+      ".EndWhile2:", // 14
+      "    ; line 9", // 15
+      "    ret", // 16
+      "global _main", // 17
+      "_main:", // 18
+      "    ; line 11", // 19
+      "    ret", // 20
+      "section .data", // 21
+    ].join("\n");
+    const chunks = lineChunks(asm);
+    // Chunks start at their marker. A local label (.EndWhile2) stays in the
+    // chunk; a loop's line has two chunks.
+    expect(chunks.get(5)).toEqual([{ from: 6, to: 9 }, { from: 12, to: 14 }]);
+    expect(chunks.get(2)).toEqual([{ from: 4, to: 5 }]);
+    // A chunk ends at the next function.
+    expect(chunks.get(9)).toEqual([{ from: 15, to: 16 }]);
+    expect(chunks.get(11)).toEqual([{ from: 19, to: 20 }]);
+    expect(sourceLineAt(chunks, 11)).toBe(6);
+    expect(sourceLineAt(chunks, 2)).toBe(null);
+    // IR: blank lines between functions end chunks too.
+    const ir = "fn f():\n    ; line 3\n    t0:i32 = 1\n\nfn g():\n    ; line 7\n    return 0";
+    expect(lineChunks(ir)).toEqual(new Map([[3, [{ from: 2, to: 3 }]], [7, [{ from: 6, to: 7 }]]]));
+    // Older compilers: no markers.
+    expect(lineChunks(IR).size).toBe(0);
   });
 
   it("finds the function at a position in the source, and a function's definition", () => {

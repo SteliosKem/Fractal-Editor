@@ -1036,17 +1036,28 @@ try {
       await fresh.waitForFunction(() => /_main:/.test(document.querySelector("#explorer-body")?.textContent ?? ""));
       assert.equal(await fresh.locator("#explorer-note").isHidden(), true);
       assert.equal(await fresh.locator("#explorer-status").textContent(), "");
-      const current = () => fresh.locator("#explorer-body .cm-explorer-current").allTextContents();
-      // The cursor in main: main's block is highlighted.
+      const marked = (cls) => fresh.locator(`#explorer-body .${cls}`).allTextContents();
+      const waitMarked = (cls, re) =>
+        fresh.waitForFunction(
+          ([c, source]) => new RegExp(source).test([...document.querySelectorAll(`#explorer-body .${c}`)].map((e) => e.textContent).join("\n")),
+          [cls, re.source],
+        );
+      // The cursor on main's `return add(1);` (line 6): that line's
+      // instructions strongly, the rest of main lightly.
       await fresh.locator("#editor .cm-line", { hasText: "return add(1);" }).click();
-      await fresh.waitForFunction(() => /_main:/.test([...document.querySelectorAll("#explorer-body .cm-explorer-current")].map((e) => e.textContent).join("\n")));
-      assert.ok(!(await current()).some((t) => t.includes("_add")));
-      // Into add: add's block.
+      await waitMarked("cm-explorer-current", /; line 6[\s\S]*return add\(1\)/);
+      await waitMarked("cm-explorer-function", /_main:/);
+      assert.ok(!(await marked("cm-explorer-current")).some((t) => t.includes("line 3")));
+      assert.ok(!(await marked("cm-explorer-function")).some((t) => t.includes("_add")));
+      // Into add's `return a;` (line 3).
       await fresh.locator("#editor .cm-line", { hasText: "return a;" }).click();
-      await fresh.waitForFunction(() => /_add:/.test([...document.querySelectorAll("#explorer-body .cm-explorer-current")].map((e) => e.textContent).join("\n")));
+      await waitMarked("cm-explorer-current", /; line 3/);
+      await waitMarked("cm-explorer-function", /_add:/);
       if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/explorer-asm.png` });
 
-      // Clicking main's assembly puts the cursor on main's definition.
+      // Clicking an instruction goes to its source line; a label (no line), to the definition.
+      await fresh.locator("#explorer-body .cm-line", { hasText: "nop ; return add(1);" }).click();
+      await fresh.waitForFunction(() => /Line: 6/.test(document.querySelector("#status-pos")?.textContent ?? ""));
       await fresh.locator("#explorer-body .cm-line", { hasText: "_main:" }).click();
       await fresh.waitForFunction(() => /Line: 5/.test(document.querySelector("#status-pos")?.textContent ?? ""));
 

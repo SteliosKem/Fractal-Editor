@@ -2149,4 +2149,5 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 #explorer-body[hidden] { display: none; }
 #explorer-body .cm-editor { height: 100%; }
 #explorer-pane.stale #explorer-body { opacity: 0.55; }
-.cm-explorer-current { background: color-mix(in srgb, var(--accent) 11%, transparent); }
+.cm-explorer-current { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.cm-explorer-function { background: color-mix(in srgb, var(--accent) 5%, transparent); }
