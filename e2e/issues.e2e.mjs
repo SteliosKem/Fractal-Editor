@@ -1109,20 +1109,51 @@ try {
         return null;
       });
       await fresh.mouse.click(xAt.x, xAt.y);
-      await fresh.evaluate(() => window.__test.emit("menu", "rename-symbol"));
-      await fresh.waitForSelector("#prompt:not([hidden])");
-      assert.equal(await fresh.inputValue("#prompt-input"), "x");
-      await fresh.fill("#prompt-input", "width");
-      await fresh.press("#prompt-input", "Enter");
-      await fresh.waitForFunction(() => document.querySelector("#editor .cm-content").textContent.includes("width"));
+      // Edit All in Scope on x: this file's uses are selected, square.frc's follow the typing.
+      await fresh.evaluate(() => window.__test.emit("menu", "edit-all-in-scope"));
+      await fresh.waitForFunction(() => document.querySelectorAll("#editor .cm-linked-name").length === 2);
+      await fresh.keyboard.type("width");
       const docText = () =>
         fresh.evaluate(() => [...document.querySelectorAll("#editor .cm-content .cm-line")].map((l) => l.textContent).join("\n"));
       assert.equal(await docText(), "let v = Vec { width: 3 };\nreturn square(v.width);\n");
+      // The first Escape closes the completion list that typing opened; the next ends linked editing.
+      for (let i = 0; i < 3 && (await fresh.locator("#editor .cm-linked-name").count()); i++) {
+        await fresh.keyboard.press("Escape");
+        await fresh.waitForTimeout(200);
+      }
+      assert.equal(await fresh.locator("#editor .cm-linked-name").count(), 0, "Escape ends linked editing");
       await fresh.click(".tab >> text=square.frc");
       await fresh.waitForFunction(() => /square\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
       const squareText = await docText();
       assert.match(squareText, /public width: i32 = 0;/);
       assert.match(squareText, /^expects\(x: i32\)/, "the parameter x is a different x");
+      assert.equal(await fresh.locator("#editor .cm-linked-name").count(), 0, "ended in every file");
+
+      // Rename the class from its definition: app.frc (not active) changes too.
+      const vecAt = await fresh.evaluate(() => {
+        const line = document.querySelectorAll("#editor .cm-content .cm-line")[3];
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const i = n.textContent.indexOf("Vec");
+          if (i < 0) continue;
+          const range = document.createRange();
+          range.setStart(n, i);
+          range.setEnd(n, i + 1);
+          const r = range.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }
+        return null;
+      });
+      await fresh.mouse.click(vecAt.x, vecAt.y);
+      await fresh.evaluate(() => window.__test.emit("menu", "rename-symbol"));
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      assert.equal(await fresh.inputValue("#prompt-input"), "Vec");
+      await fresh.fill("#prompt-input", "Point");
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForFunction(() => document.querySelector("#editor .cm-content").textContent.includes("class Point"));
+      await fresh.click(".tab >> text=app.frc");
+      await fresh.waitForFunction(() => /app\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      assert.equal(await docText(), "let v = Point { width: 3 };\nreturn square(v.width);\n");
     } finally {
       await fresh.close();
     }

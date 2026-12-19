@@ -22,6 +22,7 @@ import { parser } from "./fractal.grammar";
 import { fractalIntelligence } from "./intelligence";
 import { memberClassAt, membersOf, parseType, projectSymbols, signature, visibleSymbols, type SymbolKind } from "./symbols";
 import { compilerNameAt, compilerSymbolsField } from "./compiler-symbols";
+import { linkedNamesExtension } from "../../editor/linked-names";
 
 export { editAllInScope, jumpToDefinition, setOpenDefinition, syntaxDiagnostics } from "./intelligence";
 export { setProjectSymbols } from "./symbols";
@@ -273,5 +274,6 @@ export function fractal() {
     fractalLanguage.data.of({ autocomplete: ifNotIn(NOT_IN_TEXT, completeNames) }),
     fractalIntelligence(),
     compilerSymbolsField,
+    linkedNamesExtension(),
   ]);
 }

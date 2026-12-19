@@ -490,6 +490,13 @@ literals (December 2026).
   Class names in type annotations (`let p: (Vec)`, parameter, field and
   return types) are references too, so Rename and Find References include
   them.
+- **Edit All in Scope across files** (⌃⌘E): with the compiler's symbols, the
+  name's uses in this file are selected as before, and every other file's
+  uses are linked (outlined) and follow as you type; files that aren't open
+  are opened behind the current one, unsaved. It ends on moving off the
+  name, Escape (after any completion list), or when the names stop matching;
+  a name that isn't valid yet (e.g. mid-typing `x)`) isn't copied. Without
+  compiler symbols, or for a name used in one file, it's this file only.
 - Next: e2e for the Explorer in a project; rename a file function with its
   file.
 

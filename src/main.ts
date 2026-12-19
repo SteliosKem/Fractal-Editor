@@ -15,6 +15,8 @@ import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
 import { OutputView, TerminalView } from "./ui/terminal";
 import { Runner } from "./runner";
 import { EditorView } from "@codemirror/view";
+import { EditorSelection, type Text } from "@codemirror/state";
+import { linkedNames, setLinkedNames } from "./editor/linked-names";
 import { indentSelection } from "@codemirror/commands";
 import { formatChange } from "./editor/format";
 import { SplitPane } from "./editor/split";
@@ -165,10 +167,16 @@ let gitReady = false;
 let agentContextChanged = () => {};
 /** Set once the Compiler Explorer exists (refresh can run before that). */
 let explorerSync = () => {};
+/** Edit All in Scope across files: follow edits in the buffer being typed in, and notice when it ends. */
+let linkedEdited: (buffer: Buffer) => void = () => {};
+let linkedCheck = () => {};
 const editor = new TabbedEditor($("editor"), {
   changed: refresh,
   pathChanged: (buffer) => buffer.path && addRecent(buffer.path),
-  bufferEvent: (buffer, event) => checker.handle(buffer, event),
+  bufferEvent: (buffer, event) => {
+    checker.handle(buffer, event);
+    if (event === "edited") linkedEdited(buffer);
+  },
 });
 const checker = new FractalChecker(editor, () => settings, refresh, (project, result) => {
   projectIssues.projectChecked(project, result);
@@ -506,6 +514,98 @@ function compilerUsesAtCursor(): { definition: CompilerDefinition; uses: Map<str
   return { definition, uses };
 }
 
+// ---------- Edit All in Scope across files ----------
+
+/** The buffer being typed in, the buffers that follow it, and the name they all have now. */
+let linkedSession: { source: Buffer; others: Buffer[]; text: string } | null = null;
+
+/**
+ * Edit All in Scope (⌃⌘E). With the compiler's symbols, every use of the
+ * name in the project: this file's are selected as usual, and as you type
+ * the other files' follow (files that aren't open are opened behind this
+ * one, unsaved). Moving off the name or Escape ends it. Without them, this
+ * file only.
+ */
+async function editAllInScopeAcrossFiles() {
+  const buffer = editor.active;
+  const compiler = lastPane === "split" ? null : compilerUsesAtCursor();
+  const definition = compiler?.definition;
+  const otherPaths = compiler ? [...compiler.uses.keys()].filter((p) => p !== buffer?.path) : [];
+  if (!buffer?.path || !compiler || !definition || !otherPaths.length || definition.kind === "file" || definition.external) {
+    return runEditor(editAllInScope);
+  }
+  endLinkedEdit();
+  const rangesIn = (doc: Text, list: Use[]) =>
+    list.flatMap((u) => {
+      if (u.line > doc.lines) return [];
+      const from = doc.line(u.line).from + u.col;
+      return doc.sliceString(from, from + u.len) === definition.name ? [{ from, to: from + u.len }] : [];
+    });
+  const others: Buffer[] = [];
+  for (const path of otherPaths) {
+    let other = editor.find(path);
+    if (!other) {
+      const file = await readFile(path).catch(() => null);
+      if (!file) continue;
+      other = editor.open(path, file, false, false);
+    }
+    const ranges = rangesIn(other.state.doc, compiler.uses.get(path)!);
+    if (!ranges.length) continue;
+    other.dispatch({ effects: setLinkedNames.of({ ranges, source: false }) });
+    others.push(other);
+  }
+  if (editor.active !== buffer) editor.activate(buffer);
+  const ranges = rangesIn(buffer.state.doc, compiler.uses.get(buffer.path) ?? []);
+  if (!ranges.length) return runEditor(editAllInScope);
+  const head = buffer.state.selection.main.head;
+  const main = Math.max(0, ranges.findIndex((r) => head >= r.from && head <= r.to));
+  editor.view.dispatch({
+    selection: EditorSelection.create(ranges.map((r) => EditorSelection.range(r.from, r.to)), main),
+    effects: setLinkedNames.of({ ranges, source: true }),
+    userEvent: "select.scope",
+  });
+  linkedSession = { source: buffer, others, text: definition.name };
+  const files = others.length + 1;
+  buffer.note = `Editing “${definition.name}” in ${files} files`;
+  editor.view.focus();
+  refresh();
+}
+
+/** Stop following: the names keep what they have now. */
+function endLinkedEdit() {
+  const session = linkedSession;
+  if (!session) return;
+  linkedSession = null;
+  for (const b of [session.source, ...session.others]) {
+    if (editor.buffers.includes(b) && linkedNames(b.state)) b.dispatch({ effects: setLinkedNames.of(null) });
+  }
+}
+
+linkedEdited = (buffer) => {
+  const session = linkedSession;
+  if (!session || buffer !== session.source) return;
+  const value = linkedNames(buffer.state);
+  if (!value) return endLinkedEdit();
+  const texts = value.ranges.map((r) => buffer.state.sliceDoc(r.from, r.to));
+  const text = texts[0];
+  if (!texts.every((t) => t === text)) return endLinkedEdit(); // they no longer match: stop
+  // Mirror names (and the empty one, while retyping); wait out anything else.
+  if (text === session.text || !(text === "" || /^[A-Za-z_][A-Za-z0-9_]*$/.test(text))) return;
+  session.text = text;
+  for (const other of session.others) {
+    const linked = editor.buffers.includes(other) ? linkedNames(other.state) : null;
+    if (!linked) continue;
+    other.dispatch({ changes: linked.ranges.map((r) => ({ from: r.from, to: r.to, insert: text })), userEvent: "input.linked" });
+  }
+};
+
+linkedCheck = () => {
+  const session = linkedSession;
+  if (!session) return;
+  // Ended in the source (moved off the name, Escape), or its tab closed.
+  if (!editor.buffers.includes(session.source) || !linkedNames(session.source.state)) endLinkedEdit();
+};
+
 /** Find References with the compiler's symbols: every file of the project. */
 async function showCompilerReferences(definition: CompilerDefinition, uses: Map<string, Use[]>) {
   const root = tree.rootPath;
@@ -805,6 +905,7 @@ let lastTitle = "";
 let sessionReady = false;
 
 function refresh() {
+  linkedCheck();
   agentContextChanged();
   explorerSync();
   if (gitReady) {
@@ -1373,7 +1474,7 @@ const menuActions: Record<string, () => unknown> = {
   "font-smaller": () => changeSettings({ fontSize: settings.fontSize - 1 }),
   "font-reset": () => changeSettings({ fontSize: defaultSettings.fontSize }),
   "jump-to-definition": () => runEditor(jumpToDefinition),
-  "edit-all-in-scope": () => runEditor(editAllInScope),
+  "edit-all-in-scope": () => void guard(editAllInScopeAcrossFiles),
   "re-indent": () => runEditor(indentSelection),
   "toggle-split": () => toggleSplit(),
   "toggle-explorer": () => explorer.toggle(),

@@ -105,8 +105,9 @@ export class TabbedEditor implements BufferHost {
   }
 
   /** Open a loaded file in a new tab after the active one, and show it. */
-  open(path: string, file: LoadedFile | null, large = false): Buffer {
-    return this.add(new Buffer(this, path, file, { large }));
+  /** Open a tab; `activate: false` opens it behind the current one. */
+  open(path: string, file: LoadedFile | null, large = false, activate = true): Buffer {
+    return this.add(new Buffer(this, path, file, { large }), activate);
   }
 
   newUntitled(): Buffer {
@@ -222,11 +223,12 @@ export class TabbedEditor implements BufferHost {
 
   // ---------- Internals ----------
 
-  private add(buffer: Buffer): Buffer {
+  private add(buffer: Buffer, activate = true): Buffer {
     const at = this.active ? this.buffers.indexOf(this.active) + 1 : this.buffers.length;
     this.buffers.splice(at, 0, buffer);
     this.syncWatched();
-    this.activate(buffer);
+    if (activate || !this.active) this.activate(buffer);
+    else this.events.changed(); // a new tab to show
     this.events.bufferEvent?.(buffer, "opened");
     return buffer;
   }
