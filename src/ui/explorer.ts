@@ -268,14 +268,16 @@ export class CompilerExplorer {
     this.note.textContent = note ?? "";
     $("explorer-body").hidden = text === null;
     if (text === null) return;
-    const key = `${kind}\n${text}`;
+    // The same output (a project's) reads differently from each of its files.
+    const markerFile = (this.latest?.success ? this.latest : this.last?.result)?.markerFile ?? null;
+    const key = `${kind}\n${markerFile}\n${text}`;
     if (key !== this.shownKey) {
       this.shownKey = key;
       const scroll = this.output.scrollDOM.scrollTop;
       this.output.setState(this.outputState(text, kind === "ir" ? [irLanguage] : [nasm()]));
       this.output.scrollDOM.scrollTop = scroll;
       this.blocks = kind === "ir" ? irFunctions(text) : asmFunctions(text);
-      this.chunks = lineChunks(text, (this.latest?.success ? this.latest : this.last?.result)?.markerFile ?? null);
+      this.chunks = lineChunks(text, markerFile);
       this.currentKey = null;
     }
     this.highlightCurrent();

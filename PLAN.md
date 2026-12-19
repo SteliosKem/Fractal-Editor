@@ -497,8 +497,7 @@ literals (December 2026).
   name, Escape (after any completion list), or when the names stop matching;
   a name that isn't valid yet (e.g. mid-typing `x)`) isn't copied. Without
   compiler symbols, or for a name used in one file, it's this file only.
-- Next: e2e for the Explorer in a project; rename a file function with its
-  file.
+- Next: rename a file function with its file.
 
 ## Next (beyond Git)
 - Editing: user snippets and key bindings.

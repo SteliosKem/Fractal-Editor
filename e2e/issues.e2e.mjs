@@ -1159,6 +1159,60 @@ try {
     }
   });
 
+  await check("Compiler Explorer in a project: the whole project compiled, this file's lines", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1300, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eProject = true;
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForFunction(() => /app\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      await fresh.evaluate(() => window.__test.emit("menu", "toggle-explorer"));
+      await fresh.waitForSelector("#explorer-pane:not([hidden])");
+      // square.frc (not open) has an error: the Explorer names it.
+      await fresh.waitForFunction(() => /Error in another file/.test(document.querySelector("#explorer-status")?.textContent ?? ""));
+      assert.match(await fresh.locator("#explorer-note").textContent(), /square\.frc:10: Undefined name 'undefinedName'/);
+      const sent = await fresh.evaluate(() => window.__test.explores.length);
+      assert.ok(sent > 0);
+
+      // Fix it in square.frc (opened, unsaved): the project compiles.
+      await fresh.waitForSelector('.tree-row[data-path="/q/src"]');
+      if (!(await fresh.locator('.tree-row[data-path="/q/src/square.frc"]').count())) await fresh.click('.tree-row[data-path="/q/src"]');
+      await fresh.click('.tree-row[data-path="/q/src/square.frc"]');
+      await fresh.waitForFunction(() => /square\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      const tenth = fresh.locator("#editor .cm-content .cm-line").nth(9);
+      await tenth.click();
+      await fresh.keyboard.press("End");
+      await fresh.keyboard.down("Shift");
+      await fresh.keyboard.press("Home");
+      await fresh.keyboard.up("Shift");
+      await fresh.keyboard.type("return x * x;");
+      await fresh.click(".tab >> text=app.frc");
+      await fresh.waitForFunction(() => /_square:/.test(document.querySelector("#explorer-body .cm-content")?.textContent ?? ""), null, { timeout: 8000 });
+      assert.equal(await fresh.locator("#explorer-status").textContent(), "");
+
+      // The cursor on app.frc's line 2: only app.frc's line 2 is highlighted, not square.frc's.
+      await fresh.locator("#editor .cm-content .cm-line").nth(1).click();
+      await fresh.waitForFunction(() => document.querySelector("#explorer-body .cm-explorer-current"));
+      const current = await fresh.locator("#explorer-body .cm-explorer-current").allTextContents();
+      assert.ok(current.some((t) => t.includes("line 2 app.frc")), `highlighted: ${current.join(" | ")}`);
+      assert.ok(!current.some((t) => t.includes("square.frc")), "square.frc's line 2 isn't highlighted");
+      // Clicking an instruction of line 1 puts the cursor there.
+      await fresh.locator("#explorer-body .cm-line", { hasText: "nop ; let v = Vec" }).click();
+      await fresh.waitForFunction(() => /Line: 1/.test(document.querySelector("#status-pos")?.textContent ?? ""));
+      // In square.frc it follows square.frc's markers instead.
+      await fresh.click(".tab >> text=square.frc");
+      await fresh.locator("#editor .cm-content .cm-line").nth(9).click();
+      await fresh.waitForFunction(() =>
+        [...document.querySelectorAll("#explorer-body .cm-explorer-current")].some((el) => el.textContent.includes("line 10 square.frc")),
+      );
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/explorer-project.png` });
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("Compiler Explorer: assembly and IR of the open file, following the cursor", async () => {
     const fresh = await browser.newPage({ viewport: { width: 1300, height: 700 } });
     fresh.on("pageerror", (e) => pageErrors.push(e.message));

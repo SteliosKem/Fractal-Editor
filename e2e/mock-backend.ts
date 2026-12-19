@@ -280,6 +280,43 @@ mockIPC(
         // compiler's: one per body line (a "; spill" line without register allocation).
         const text = String(a.text ?? "");
         hooks.explores.push([Boolean(a.regalloc), Boolean(a.boundsChecks)]);
+        if (isProject() && String(a.path ?? "").startsWith("/q/src/")) {
+          // The whole project: each file's code is a function (main for app.frc),
+          // its markers name the file (`; line N square.frc`).
+          const path = String(a.path);
+          const overlays = (a.overlays ?? []) as { path: string; text: string }[];
+          const textOf = (p: string) => (p === path ? text : (overlays.find((o) => o.path === p)?.text ?? files[p] ?? ""));
+          const marker = path.slice("/q/src/".length);
+          const broken = Object.keys(PROJECT_FILES).find((p) => textOf(p).includes("undefinedName"));
+          if (broken) {
+            const line = textOf(broken).split("\n").findIndex((l) => l.includes("undefinedName")) + 1;
+            const here = broken === path;
+            return {
+              compiler: "/fake/Fractal", problem: null, failure: null, success: false, asm: null, ir: null, registers: null,
+              diagnostics: here ? [{ severity: "error", message: "Undefined name 'undefinedName'", line, col: 7, len: 13 }] : [],
+              markerFile: marker,
+              elsewhere: here ? null : `${broken.slice("/q/src/".length)}:${line}: Undefined name 'undefinedName'`,
+            };
+          }
+          let asm = "section .text\n";
+          for (const p of Object.keys(PROJECT_FILES)) {
+            const name = p.endsWith("app.frc") ? "main" : "square";
+            const file = p.slice("/q/src/".length);
+            asm += `global _${name}\n_${name}:\n`;
+            let inDefine = false;
+            textOf(p).split("\n").forEach((line, i) => {
+              if (line.startsWith("<define>")) inDefine = true;
+              if (!inDefine && line.trim() && !line.startsWith("expects")) asm += `    ; line ${i + 1} ${file}\n    nop ; ${line.trim()}\n`;
+              if (line.startsWith("<!define>")) inDefine = false;
+            });
+            asm += "    ret\n";
+          }
+          return {
+            compiler: "/fake/Fractal", problem: null, failure: null, success: true, asm,
+            ir: "fn main():\n    return 0\n\nfn square(t0.x:i32):\n    return t0.x", registers: "fn main: t0=rax\nfn square: t0.x=rdi",
+            diagnostics: [], markerFile: marker, elsewhere: null,
+          };
+        }
         if (text.includes("undefinedName")) {
           return {
             compiler: "/fake/Fractal", problem: null, failure: null, success: false, asm: null, ir: null, registers: null,
