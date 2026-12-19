@@ -383,20 +383,25 @@ const bannerTooltip = hoverTooltip((view, pos, side) => {
         }
         list.append(item);
       }
-      const fix = found.flatMap((d) => d.actions ?? []).find((a) => a.name === "Fix with Claude");
-      if (fix) {
-        const button = document.createElement("button");
-        button.className = "cm-issue-fix";
-        button.textContent = found.length > 1 ? "Fix All with Claude" : "Fix with Claude";
-        button.addEventListener("mousedown", (e) => {
+      const actions = found.flatMap((d) => d.actions ?? []);
+      const fix = actions.find((a) => a.name === "Fix with Claude");
+      // The compiler's own fixes (e.g. Add Missing Arms) come first.
+      const own = actions.filter((a) => a.name !== "Fix with Claude");
+      const footer = document.createElement("li");
+      footer.className = "cm-issue-actions";
+      const button = (label: string, apply: () => void, primary = false) => {
+        const b = document.createElement("button");
+        b.className = primary ? "cm-issue-fix" : "cm-issue-fix secondary";
+        b.textContent = label;
+        b.addEventListener("mousedown", (e) => {
           e.preventDefault();
-          fix.apply(view, line.from, line.to);
+          apply();
         });
-        const footer = document.createElement("li");
-        footer.className = "cm-issue-actions";
-        footer.append(button);
-        list.append(footer);
-      }
+        footer.append(b);
+      };
+      for (const a of own) button(a.name, () => a.apply(view, line.from, line.to), true);
+      if (fix) button(found.length > 1 ? "Fix All with Claude" : "Fix with Claude", () => fix.apply(view, line.from, line.to), !own.length);
+      if (footer.childElementCount) list.append(footer);
       return { dom: list };
     },
   };

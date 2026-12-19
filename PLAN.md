@@ -499,6 +499,28 @@ literals (December 2026).
   compiler symbols, or for a name used in one file, it's this file only.
 - Next: rename a file function with its file.
 
+## Enums, match, casts and the new operators ✅
+Follows the compiler's booleans / operators, enums, casts / match and
+value-carrying variants (December 2026).
+- **Grammar:** `enum` (values, `= n`, variants carrying a type, trailing
+  comma), `match` (arms of constants or bare variant names, `else`), casts
+  `i32(x)`, `% | << >>` and every compound assignment, with the compiler's
+  precedence (bitwise above comparisons). `match x {` is read as a match,
+  not an object literal, like the compiler.
+- **Navigation:** enums and their variants in the outline; `Color.Red`, a
+  bare `Red` in a match arm and `Red` in `x.extract(Red)` resolve to the
+  variant (jump, Quick Help, references); types of enum values, `extract`
+  and casts; enum layouts (a tag and room for the largest value) in Quick
+  Help — from the compiler's symbols when it has them.
+- **Completion:** variants after `Color.`, the unhandled variants first at
+  the start of a match arm, the value-carrying variants in `x.extract(`,
+  `extract` after a value of such an enum; `match` and `enum` snippets.
+- **Fixes:** "Add Missing Arms" on the compiler's "This match doesn't handle
+  …" warning (before `else`, or inline for a one-line match); the issue
+  banner shows the compiler's fixes next to Fix with Claude. A hint on
+  `x.extract(V)` outside an arm for `V` of a match on `x` (exit code 102 if
+  it's another variant).
+
 ## Next (beyond Git)
 - Editing: user snippets and key bindings.
 - Files: image viewer, Markdown preview, preview tabs, auto-save, local

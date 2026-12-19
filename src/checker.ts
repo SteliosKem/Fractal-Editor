@@ -6,6 +6,7 @@ import type { EditorView } from "@codemirror/view";
 import type { Buffer } from "./editor/buffer";
 import type { BufferEvent, TabbedEditor } from "./editor/tabbed";
 import { setCompilerSymbols, syntaxDiagnostics, type CompilerSymbols } from "./language/fractal";
+import { extractHints, missingArmsAction } from "./language/fractal/match-fixes";
 import type { Settings } from "./settings";
 
 /** Pause after typing before checking with the compiler. */
@@ -117,7 +118,9 @@ export function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnosti
   return found.map((d) => {
     const line = doc.line(Math.min(Math.max(d.line, 1), doc.lines));
     const from = Math.min(line.from + d.col, line.to);
+    const fix = missingArmsAction(d.message, from);
     return {
+      ...(fix ? { actions: [fix] } : {}),
       from,
       to: Math.min(from + d.len, line.to),
       severity: d.severity,
@@ -210,7 +213,7 @@ export class FractalChecker {
         const diagnostics = result.compiler
           ? toDiagnostics(byPath.get(buffer.path!) ?? [], doc)
           : syntaxDiagnostics(buffer.state);
-        buffer.dispatch(setDiagnostics(buffer.state, withFixAction(diagnostics)));
+        buffer.dispatch(setDiagnostics(buffer.state, [...withFixAction(diagnostics), ...extractHints(buffer.state)]));
         buffer.dispatch({ effects: setCompilerSymbols.of({ run: result.symbols ?? null, path: buffer.path }) });
       }
       this.lastSymbols = result.symbols ?? null;
@@ -279,7 +282,7 @@ export class FractalChecker {
       if (this.settings().fractalDiagnostics === "off") return;
       const diagnostics = result.compiler ? toDiagnostics(result.diagnostics, doc) : syntaxDiagnostics(buffer.state);
       if (result.failure) return; // keep the previous issues rather than clearing them
-      buffer.dispatch(setDiagnostics(buffer.state, withFixAction(diagnostics)));
+      buffer.dispatch(setDiagnostics(buffer.state, [...withFixAction(diagnostics), ...extractHints(buffer.state)]));
       buffer.dispatch({ effects: setCompilerSymbols.of({ run: result.symbols ?? null, path: buffer.path }) });
     } catch (err) {
       this.status = { ...this.status, failure: String(err) };

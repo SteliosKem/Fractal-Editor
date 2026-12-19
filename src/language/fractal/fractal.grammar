@@ -4,10 +4,9 @@
 // a file is statements plus `<define> … <!define>` blocks of definitions and
 // `<external> … <!external>` blocks of C declarations; a file other than the
 // main one may start its code with `expects(params): type;`.
-// It's slightly more permissive where the compiler is still growing
-// (true/false/null/this literals, %, ^, compound assignment) so code that
-// will be valid soon still highlights well. Lezer's error recovery keeps
-// half-typed code highlighted.
+// Operator precedence is the compiler's: the bitwise operators bind tighter
+// than comparisons (unlike C). Lezer's error recovery keeps half-typed code
+// highlighted.
 
 @precedence {
   member @left,
@@ -15,10 +14,12 @@
   prefix,
   times @left,
   plus @left,
-  rel @left,
-  equal @left,
+  shift @left,
   bitand @left,
   bitxor @left,
+  bitor @left,
+  rel @left,
+  equal @left,
   and @left,
   or @left,
   assign @right,
@@ -45,8 +46,17 @@ definition {
   FunctionDefinition |
   VariableDefinition |
   ClassDefinition |
+  EnumDefinition |
   DecoratedDefinition
 }
+
+// `enum Color { Red, Green = 5, Blue }`; variants may carry a value:
+// `enum Node { Num(i32), Text(str), Empty }`. A trailing comma is allowed.
+EnumDefinition { kw<"enum"> EnumName EnumBody }
+
+EnumBody { "{" (EnumVariant ("," EnumVariant)* ","?)? "}" }
+
+EnumVariant { VariantName ("(" type ")")? ("=" expression)? }
 
 DecoratedDefinition { Decorator definition }
 
@@ -105,6 +115,7 @@ statement {
   IfStatement |
   WhileStatement |
   LoopStatement |
+  MatchStatement |
   BreakStatement |
   ContinueStatement |
   ExpressionStatement |
@@ -121,6 +132,15 @@ IfStatement { kw<"if"> expression "=>" statement (!else kw<"else"> statement)? }
 WhileStatement { kw<"while"> expression "=>" statement }
 
 LoopStatement { kw<"loop"> statement }
+
+// `match x { 1, 2 => stmt; Red => { … } else => stmt; }`: arms of constants
+// (or an enum's variant names alone), no fallthrough. Preferred over reading
+// `x {` as an object literal, as the compiler does.
+MatchStatement[@dynamicPrecedence=1] { kw<"match"> expression MatchBody }
+
+MatchBody { "{" MatchArm* "}" }
+
+MatchArm { (kw<"else"> | expression ("," expression)*) "=>" statement }
 
 BreakStatement { kw<"break"> ";" }
 
@@ -143,6 +163,7 @@ expression {
   ParenthesizedExpression |
   ArrayExpression |
   ObjectLiteral |
+  CastExpression |
   CallExpression |
   IndexExpression |
   MemberExpression |
@@ -162,7 +183,19 @@ ParenthesizedExpression { "(" expression ")" }
 ArrayExpression { "[" commaSep<expression> "]" }
 
 // `Vec { x: 3, y: 4 }`: fields not given get their initial value or zero.
-ObjectLiteral { TypeName ObjectFields }
+// (`match x {` forks here; the match reading wins, see MatchStatement.)
+ObjectLiteral { literalClass ObjectFields }
+
+literalClass[@name=TypeName] { identifier ~brace }
+
+// `i32(x)`, `bool(n)`: conversions to a built-in type (`Color(2)` is a call).
+CastExpression { castType !call "(" expression ")" }
+
+castType[@name=PrimitiveType] {
+  kw<"i8"> | kw<"i16"> | kw<"i32"> | kw<"i64"> |
+  kw<"u8"> | kw<"u16"> | kw<"u32"> | kw<"u64"> |
+  kw<"f32"> | kw<"f64"> | kw<"bool"> | kw<"str">
+}
 
 ObjectFields { "{" commaSep<FieldValue> "}" }
 
@@ -188,15 +221,19 @@ AddressOp { "&" }
 BinaryExpression {
   expression !times ArithOp<"*" | "/" | "%"> expression |
   expression !plus ArithOp<"+" | "-"> expression |
-  expression !rel CompareOp<"<" | ">" | "<=" | ">="> expression |
-  expression !equal CompareOp<"==" | "!="> expression |
+  expression !shift BitOp<"<<" | ">>"> expression |
   expression !bitand BitOp<"&"> expression |
   expression !bitxor BitOp<"^"> expression |
+  expression !bitor BitOp<"|"> expression |
+  expression !rel CompareOp<"<" | ">" | "<=" | ">="> expression |
+  expression !equal CompareOp<"==" | "!="> expression |
   expression !and kw<"and"> expression |
   expression !or kw<"or"> expression
 }
 
-AssignmentExpression { expression !assign AssignOp<"=" | "+=" | "-=" | "*=" | "/="> expression }
+AssignmentExpression {
+  expression !assign AssignOp<"=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="> expression
+}
 
 // ---------- Helpers ----------
 
@@ -205,8 +242,10 @@ ParamName { identifier }
 VariableDefinitionName { identifier }
 ClassName { identifier }
 FieldName { identifier }
+EnumName { identifier }
+VariantName { identifier }
 MethodName { identifier }
-VariableName { identifier }
+VariableName { identifier ~brace }
 PropertyName { identifier }
 
 kw<term> { @specialize[@name={term}]<identifier, term> }
@@ -248,7 +287,7 @@ AssignOp<expr> { expr }
   "(" ")" "[" "]" "{" "}"
   "," ";" ":" "." "->" "=>" "@" "&"
 
-  @precedence { DefineOpen, DefineClose, ExternalOpen, ExternalClose, "<=", "<" }
+  @precedence { DefineOpen, DefineClose, ExternalOpen, ExternalClose, "<<=", "<<", "<=", "<" }
   @precedence { BlockComment, LineComment, "/=", "/" }
 }
 

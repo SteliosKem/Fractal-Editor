@@ -16,7 +16,16 @@ import type { SyntaxNode } from "@lezer/common";
  * those come from `setProjectSymbols` (other files' outlines).
  */
 
-export type SymbolKind = "function" | "variable" | "constant" | "parameter" | "class" | "field" | "method";
+export type SymbolKind =
+  | "function"
+  | "variable"
+  | "constant"
+  | "parameter"
+  | "class"
+  | "field"
+  | "method"
+  | "enum"
+  | "enumerator";
 
 export interface FractalSymbol {
   name: string;
@@ -35,6 +44,8 @@ const NAME_NODES: Record<string, string> = {
   Param: "ParamName",
   FieldDefinition: "FieldName",
   MethodDefinition: "MethodName",
+  EnumDefinition: "EnumName",
+  EnumVariant: "VariantName",
 };
 
 /** Blocks whose entries are definitions. */
@@ -47,7 +58,12 @@ function* children(node: SyntaxNode): Generator<SyntaxNode> {
 /** A definition node (unwrapping `@decorator` and `public`/`private`). */
 function unwrap(node: SyntaxNode): SyntaxNode | null {
   if (node.name === "DecoratedDefinition") {
-    return node.getChild("FunctionDefinition") ?? node.getChild("VariableDefinition") ?? node.getChild("ClassDefinition");
+    return (
+      node.getChild("FunctionDefinition") ??
+      node.getChild("VariableDefinition") ??
+      node.getChild("ClassDefinition") ??
+      node.getChild("EnumDefinition")
+    );
   }
   if (node.name === "Member") return node.getChild("FieldDefinition") ?? node.getChild("MethodDefinition");
   return NAME_NODES[node.name] ? node : null;
@@ -66,6 +82,12 @@ function symbolFor(state: EditorState, def: SyntaxNode, inClass = false): Fracta
       break;
     case "FieldDefinition":
       kind = "field";
+      break;
+    case "EnumDefinition":
+      kind = "enum";
+      break;
+    case "EnumVariant":
+      kind = "enumerator";
       break;
     case "ClassDefinition":
       kind = "class";
@@ -204,12 +226,17 @@ export function symbolAt(state: EditorState, pos: number): { symbol: FractalSymb
   let symbol: FractalSymbol | undefined;
   switch (nameNode.name) {
     case "VariableName":
-      symbol = visibleSymbols(state, nameNode.from).find((s) => s.name === name);
+      symbol = visibleSymbols(state, nameNode.from).find((s) => s.name === name) ?? variantAt(state, nameNode)?.local;
       break;
     case "TypeName":
-      symbol = classSymbol(state, name) ?? undefined;
+      symbol = classSymbol(state, name) ?? enumSymbol(state, name) ?? undefined;
       break;
     case "PropertyName": {
+      const variant = variantAt(state, nameNode);
+      if (variant) {
+        symbol = variant.local;
+        break;
+      }
       const member = memberAt(state, nameNode);
       if (member?.local) symbol = member.local;
       else if (!member) {
@@ -274,13 +301,13 @@ export function projectSymbolAt(state: EditorState, pos: number): { symbol: Proj
   let symbol: ProjectSymbol | undefined;
   switch (nameNode.name) {
     case "VariableName":
-      symbol = projectGlobal(name);
+      symbol = projectGlobal(name) ?? variantAt(state, nameNode)?.external;
       break;
     case "TypeName":
-      symbol = projectSymbols().find((s) => s.kind === "class" && s.name === name);
+      symbol = projectSymbols().find((s) => (s.kind === "class" || s.kind === "enum") && s.name === name);
       break;
     case "PropertyName":
-      symbol = memberAt(state, nameNode)?.external;
+      symbol = variantAt(state, nameNode)?.external ?? memberAt(state, nameNode)?.external;
       break;
   }
   return symbol ? { symbol, from: nameNode.from, to: nameNode.to } : null;
@@ -374,6 +401,158 @@ function classSymbol(state: EditorState, name: string): FractalSymbol | null {
     if (symbol?.name === name) return symbol;
   }
   return null;
+}
+
+// ---------- Enums ----------
+
+/** All enums in the file. */
+function enumsIn(state: EditorState): SyntaxNode[] {
+  const out: SyntaxNode[] = [];
+  syntaxTree(state).iterate({
+    enter: (n) => {
+      if (n.name === "EnumDefinition") out.push(n.node);
+      return n.name === "Program" || DEFINITION_BLOCKS.has(n.name) || n.name === "DecoratedDefinition";
+    },
+  });
+  return out;
+}
+
+/** An enum in this file, by name. */
+function enumSymbol(state: EditorState, name: string): FractalSymbol | null {
+  for (const e of enumsIn(state)) {
+    const symbol = symbolFor(state, e);
+    if (symbol?.name === name) return symbol;
+  }
+  return null;
+}
+
+/** Whether `name` is an enum (this file or another of the project). */
+export function isEnum(state: EditorState, name: string): boolean {
+  return !!enumSymbol(state, name) || projectSymbols().some((s) => s.kind === "enum" && s.name === name);
+}
+
+/** A variant of an enum, from this file or another one. */
+export interface VariantInfo {
+  name: string;
+  /** The type it carries (`Num(i32)`), or null. */
+  carries: string | null;
+  detail: string;
+  local?: FractalSymbol;
+  external?: ProjectSymbol;
+}
+
+/** The variants of enum `name`, in order. */
+export function variantsOf(state: EditorState, name: string): VariantInfo[] {
+  const local = enumSymbol(state, name);
+  if (local) {
+    return (local.node.getChild("EnumBody")?.getChildren("EnumVariant") ?? []).flatMap((v) => {
+      const symbol = symbolFor(state, v);
+      if (!symbol) return [];
+      const carried = typeChild(v);
+      return [{ name: symbol.name, carries: carried ? state.sliceDoc(carried.from, carried.to) : null, detail: signature(state, symbol), local: symbol }];
+    });
+  }
+  return projectSymbols()
+    .filter((s) => s.container === name && s.kind === "enumerator")
+    .map((s) => ({ name: s.name, carries: s.type, detail: s.detail, external: s }));
+}
+
+/** `Color` in `Color.Red` when it names an enum (and no variable hides it). */
+function enumNamedBy(state: EditorState, object: SyntaxNode): string | null {
+  if (object.name !== "VariableName") return null;
+  const name = state.sliceDoc(object.from, object.to);
+  const symbol = visibleSymbols(state, object.from).find((s) => s.name === name);
+  if (symbol) return symbol.kind === "enum" ? name : null;
+  return projectSymbols().some((s) => s.kind === "enum" && s.name === name) ? name : null;
+}
+
+/** The enum a match is on, from its subject's type. */
+function matchedEnum(state: EditorState, match: SyntaxNode): string | null {
+  const subject = match.getChild("MatchBody")?.prevSibling;
+  if (!subject) return null;
+  const type = classOf(typeOf(state, subject), false);
+  return type && isEnum(state, type) ? type : null;
+}
+
+/**
+ * The variant a name refers to: `Color.Red`, a bare `Red` in an arm of a
+ * match on a Color, or `Red` in `x.extract(Red)`.
+ */
+function variantAt(state: EditorState, nameNode: SyntaxNode): VariantInfo | null {
+  const name = state.sliceDoc(nameNode.from, nameNode.to);
+  const parent = nameNode.parent;
+  let enumName: string | null = null;
+  if (nameNode.name === "PropertyName" && parent?.name === "MemberExpression" && parent.firstChild) {
+    enumName = enumNamedBy(state, parent.firstChild);
+  } else if (nameNode.name === "VariableName" && parent?.name === "MatchArm" && parent.parent?.parent) {
+    enumName = matchedEnum(state, parent.parent.parent);
+  } else if (nameNode.name === "VariableName" && parent?.name === "ArgList") {
+    const callee = parent.parent?.firstChild;
+    const property = callee?.name === "MemberExpression" ? callee.getChild("PropertyName") : null;
+    if (callee?.firstChild && property && state.sliceDoc(property.from, property.to) === "extract") {
+      enumName = classOf(typeOf(state, callee.firstChild), false);
+    }
+  }
+  if (!enumName) return null;
+  return variantsOf(state, enumName).find((v) => v.name === name) ?? null;
+}
+
+/** After `Color.`: the enum's variants (null when the name before the dot isn't an enum). */
+export function enumVariantsAfterDot(state: EditorState, pos: number): VariantInfo[] | null {
+  const m = /\.([A-Za-z0-9_]*)$/.exec(state.sliceDoc(Math.max(0, pos - 100), pos));
+  if (!m) return null;
+  const dot = pos - m[0].length;
+  const object = syntaxTree(state).resolveInner(dot, -1);
+  if (object.name !== "VariableName" || object.to !== dot) return null;
+  const name = enumNamedBy(state, object);
+  return name ? variantsOf(state, name) : null;
+}
+
+/** In `x.extract(`: the variants of `x`'s enum that carry a value. */
+export function extractVariantsAt(state: EditorState, pos: number): VariantInfo[] | null {
+  const m = /\.extract\(\s*([A-Za-z0-9_]*)$/.exec(state.sliceDoc(Math.max(0, pos - 100), pos));
+  if (!m) return null;
+  const dot = pos - m[0].length;
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(dot, -1);
+  let best: SyntaxNode | null = null;
+  for (; node; node = node.parent) {
+    if (node.to !== dot) break;
+    if (EXPRESSIONS.has(node.name)) best = node;
+  }
+  const name = best ? classOf(typeOf(state, best), false) : null;
+  return name && isEnum(state, name) ? variantsOf(state, name).filter((v) => v.carries) : null;
+}
+
+/**
+ * At the start of a match arm (not in its statement): the variants of the
+ * matched enum that no arm handles yet.
+ */
+export function unhandledVariantsAt(state: EditorState, pos: number): VariantInfo[] | null {
+  let body: SyntaxNode | null = null;
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
+    if (n.name === "MatchArm") {
+      // In the arm's statement (after `=>`): not a place for arm values.
+      const arrow = n.getChild("=>");
+      if (arrow && pos >= arrow.to) return null;
+    }
+    if (n.name === "MatchBody") {
+      body = n;
+      break;
+    }
+    if (n.name === "Block" || n.name === "ClassBody") return null;
+  }
+  const match = body?.parent;
+  const enumName = match ? matchedEnum(state, match) : null;
+  if (!body || !enumName) return null;
+  const handled = new Set<string>();
+  for (const arm of body.getChildren("MatchArm")) {
+    for (let c = arm.firstChild; c && c.name !== "=>"; c = c.nextSibling) {
+      if (c.from <= pos && pos <= c.to) continue; // the value being typed
+      const name = c.name === "MemberExpression" ? c.getChild("PropertyName") : c.name === "VariableName" ? c : null;
+      if (name) handled.add(state.sliceDoc(name.from, name.to));
+    }
+  }
+  return variantsOf(state, enumName).filter((v) => !handled.has(v.name));
 }
 
 /** A member of a class, from this file or another one. */
@@ -481,16 +660,41 @@ export function typeOf(state: EditorState, node: SyntaxNode, depth = 0): TypeInf
       if (inner?.kind === "pointer") return inner.to;
       return null;
     }
-    case "MemberExpression":
+    case "MemberExpression": {
+      // `Color.Red`: a value of the enum.
+      const object = node.firstChild;
+      const named = object && enumNamedBy(state, object);
+      if (named) return { kind: "class", name: named };
       return memberOf(state, node, depth)?.type ?? null;
+    }
+    case "CastExpression": {
+      const type = node.getChild("PrimitiveType");
+      return type ? { kind: "other", text: state.sliceDoc(type.from, type.to) } : null;
+    }
     case "CallExpression": {
       const callee = node.firstChild;
       if (!callee) return null;
-      if (callee.name === "MemberExpression") return memberOf(state, callee, depth)?.type ?? null;
+      if (callee.name === "MemberExpression") {
+        const object = callee.firstChild;
+        const property = callee.getChild("PropertyName");
+        // `Node.Num(3)` makes a value of the enum.
+        const named = object && enumNamedBy(state, object);
+        if (named) return { kind: "class", name: named };
+        // `x.extract(Num)`: the value the variant carries.
+        if (object && property && state.sliceDoc(property.from, property.to) === "extract") {
+          const enumName = classOf(typeOf(state, object, depth + 1), false);
+          const arg = node.getChild("ArgList")?.getChild("VariableName");
+          const variant = enumName && arg ? variantsOf(state, enumName).find((v) => v.name === state.sliceDoc(arg.from, arg.to)) : null;
+          return variant?.carries ? parseType(variant.carries) : null;
+        }
+        return memberOf(state, callee, depth)?.type ?? null;
+      }
       if (callee.name === "VariableName") {
         const name = state.sliceDoc(callee.from, callee.to);
         const symbol = visibleSymbols(state, callee.from).find((s) => s.name === name);
+        if (symbol?.kind === "enum") return { kind: "class", name }; // `Color(2)`
         if (symbol) return typeOfSymbol(state, symbol, depth);
+        if (projectSymbols().some((s) => s.kind === "enum" && s.name === name)) return { kind: "class", name };
         const other = projectGlobal(name);
         return other?.type ? parseType(other.type) : null;
       }
@@ -596,6 +800,14 @@ export function signature(state: EditorState, symbol: FractalSymbol): string {
     case "FieldDefinition":
       sig = text(def.from, def.to).replace(/;$/, "");
       break;
+    case "EnumDefinition":
+      sig = `enum ${symbol.name}`;
+      break;
+    case "EnumVariant": {
+      const owner = def.parent?.parent?.getChild("EnumName");
+      sig = `${owner ? state.sliceDoc(owner.from, owner.to) + "." : ""}${text(def.from, def.to)}`;
+      break;
+    }
     default:
       sig = text(def.from, def.to);
   }
@@ -704,7 +916,13 @@ export function outline(state: EditorState): OutlineItem[] {
   const add = (def: SyntaxNode) => {
     const symbol = symbolFor(state, def);
     if (!symbol) return;
-    out.push(item(symbol, def.name === "ClassDefinition" ? classMembers(state, def).map((m) => item(m)) : []));
+    const children =
+      def.name === "ClassDefinition"
+        ? classMembers(state, def)
+        : def.name === "EnumDefinition"
+          ? (def.getChild("EnumBody")?.getChildren("EnumVariant") ?? []).flatMap((v) => symbolFor(state, v) ?? [])
+          : [];
+    out.push(item(symbol, children.map((m) => item(m))));
   };
   for (const node of children(program)) {
     if (DEFINITION_BLOCKS.has(node.name)) {
@@ -754,7 +972,7 @@ export function outlinePath(items: OutlineItem[], pos: number): OutlineItem[] {
 
 /** Fractal's reserved words (the grammar's `kw<…>`): not usable as names. */
 export const KEYWORDS = new Set(
-  ("fn let const class public private return if else while loop break continue and or true false null this expects " +
+  ("fn let const class enum match public private return if else while loop break continue and or true false null this expects " +
     "i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str external internal").split(" "),
 );
 
@@ -819,6 +1037,7 @@ function sizeOf(state: EditorState, type: TypeInfo, seen: Set<string>): { size: 
  */
 export function layoutOf(state: EditorState, name: string, seen = new Set<string>()): ClassLayout | null {
   if (seen.has(name)) return null; // contains itself
+  if (isEnum(state, name)) return enumLayout(state, name, seen);
   const fields = membersOf(state, name).filter((m) => m.kind === "field");
   if (!fields.length && !classSymbol(state, name) && !projectSymbols().some((s) => s.kind === "class" && s.name === name)) return null;
   const inner = new Set(seen).add(name);
@@ -835,4 +1054,34 @@ export function layoutOf(state: EditorState, name: string, seen = new Set<string
     alignment = Math.max(alignment, size.alignment);
   }
   return { size: Math.ceil(offset / alignment) * alignment, alignment, fields: out };
+}
+
+/**
+ * An enum's layout: an i32 when no variant carries a value; otherwise a
+ * 4-byte tag and room for the largest value (aligned for it), as the
+ * compiler lays it out.
+ */
+function enumLayout(state: EditorState, name: string, seen: Set<string>): ClassLayout | null {
+  const variants = variantsOf(state, name);
+  if (!variants.some((v) => v.carries)) return { size: 4, alignment: 4, fields: [] };
+  const inner = new Set(seen).add(name);
+  let largest = 0;
+  let alignment = 4;
+  for (const v of variants) {
+    if (!v.carries) continue;
+    const type = parseType(v.carries);
+    const size = type && sizeOf(state, type, inner);
+    if (!size) return null;
+    largest = Math.max(largest, size.size);
+    alignment = Math.max(alignment, size.alignment);
+  }
+  const offset = Math.ceil(4 / alignment) * alignment;
+  return {
+    size: Math.ceil((offset + largest) / alignment) * alignment,
+    alignment,
+    fields: [
+      { name: "tag", type: "i32", offset: 0, size: 4 },
+      { name: "value", type: "(largest variant)", offset, size: largest },
+    ],
+  };
 }

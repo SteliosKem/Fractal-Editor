@@ -20,7 +20,21 @@ import { styleTags, tags as t } from "@lezer/highlight";
 import type { SyntaxNode } from "@lezer/common";
 import { parser } from "./fractal.grammar";
 import { fractalIntelligence } from "./intelligence";
-import { memberClassAt, membersOf, parseType, projectSymbols, signature, visibleSymbols, type SymbolKind } from "./symbols";
+import {
+  enumVariantsAfterDot,
+  extractVariantsAt,
+  isEnum,
+  memberClassAt,
+  membersOf,
+  parseType,
+  projectSymbols,
+  signature,
+  unhandledVariantsAt,
+  variantsOf,
+  visibleSymbols,
+  type SymbolKind,
+  type VariantInfo,
+} from "./symbols";
 import { compilerNameAt, compilerSymbolsField } from "./compiler-symbols";
 import { linkedNamesExtension } from "../../editor/linked-names";
 
@@ -41,9 +55,9 @@ export const fractalLanguage = LRLanguage.define({
   parser: parser.configure({
     props: [
       styleTags({
-        "fn let const class expects": t.definitionKeyword,
+        "fn let const class enum expects": t.definitionKeyword,
         "public private": t.modifier,
-        "if else while loop break continue return": t.controlKeyword,
+        "if else while loop match break continue return": t.controlKeyword,
         "and or": t.operatorKeyword,
         "DefineOpen DefineClose ExternalOpen ExternalClose": t.processingInstruction,
         // "/..." styles the keyword inside these nodes too.
@@ -53,6 +67,8 @@ export const fractalLanguage = LRLanguage.define({
         ClassName: t.definition(t.typeName),
         "FunctionName MethodName": t.definition(t.function(t.variableName)),
         FieldName: t.definition(t.propertyName),
+        EnumName: t.definition(t.typeName),
+        VariantName: t.definition(t.constant(t.propertyName)),
         "VariableDefinitionName ParamName": t.definition(t.variableName),
         "CallExpression/VariableName": t.function(t.variableName),
         VariableName: t.variableName,
@@ -80,7 +96,7 @@ export const fractalLanguage = LRLanguage.define({
         ":": t.punctuation,
       }),
       indentNodeProp.add({
-        "Block ClassBody ObjectFields": delimitedIndent({ closing: "}" }),
+        "Block ClassBody ObjectFields EnumBody MatchBody": delimitedIndent({ closing: "}" }),
         "ParamList ArgList ParenthesizedExpression": delimitedIndent({ closing: ")" }),
         ArrayExpression: delimitedIndent({ closing: "]" }),
         // A body on the next line (`if x =>⏎ stmt`) is indented; `{` and `else` aren't.
@@ -91,7 +107,7 @@ export const fractalLanguage = LRLanguage.define({
         "DefineBlock ExternalBlock": (cx) => cx.baseIndent,
       }),
       foldNodeProp.add({
-        "Block ClassBody ParamList ArgList ArrayExpression ObjectFields": foldInside,
+        "Block ClassBody ParamList ArgList ArrayExpression ObjectFields EnumBody MatchBody": foldInside,
         BlockComment: (node) => ({ from: node.from + 2, to: node.to - 2 }),
         "DefineBlock ExternalBlock": foldDefineBlock,
       }),
@@ -116,7 +132,7 @@ function foldDefineBlock(node: SyntaxNode) {
 // ---------- Completion ----------
 
 const keywords: Completion[] = [
-  ..."fn let const class public private return if else while loop break continue and or expects".split(" ").map(
+  ..."fn let const class enum public private return if else while loop match break continue and or expects".split(" ").map(
     (label) => ({ label, type: "keyword" }),
   ),
   ..."true false null this".split(" ").map((label) => ({ label, type: "constant" })),
@@ -147,6 +163,8 @@ export const snippets: Completion[] = [
   }),
   snippetCompletion("while ${condition} => {\n\t${}\n}", { label: "while", detail: "loop", type: "keyword" }),
   snippetCompletion("loop {\n\t${}\n}", { label: "loop", detail: "infinite loop", type: "keyword" }),
+  snippetCompletion("match ${value} {\n\t${arm} => ${};\n\telse => ;\n}", { label: "match", detail: "match arms", type: "keyword" }),
+  snippetCompletion("enum ${Name} { ${First}, ${Second} }", { label: "enum", detail: "definition", type: "keyword" }),
   snippetCompletion("class ${Name} {\n\tpublic ${field}: ${i32};\n}", {
     label: "class",
     detail: "definition",
@@ -162,6 +180,8 @@ const completionType: Record<SymbolKind, string> = {
   constant: "variable",
   parameter: "variable",
   field: "property",
+  enum: "enum",
+  enumerator: "enum",
 };
 
 /** Names visible at the cursor (locals, parameters, globals), innermost first. */
@@ -218,17 +238,30 @@ function enclosingClassName(context: CompletionContext): string | null {
   return null;
 }
 
+/** Completions for an enum's variants. */
+function variantOptions(variants: VariantInfo[], boost = 0): Completion[] {
+  return variants.map((v) => ({ label: v.name, type: "enum", detail: v.detail, boost }));
+}
+
 /**
  * After `.` or `->`: the members of the object's class when the syntax tells
  * which class it is (private ones only inside that class), otherwise every
  * member of every class in this file and the project.
  */
 function memberNames(context: CompletionContext, from: number): CompletionResult {
+  // `Color.`: the enum's variants.
+  const variants = enumVariantsAfterDot(context.state, context.pos);
+  if (variants) return { from, options: variantOptions(variants), validFor: /^[A-Za-z0-9_]*$/ };
   const seen = new Map<string, Completion>();
   const add = (label: string, kind: "field" | "method", detail: string) => {
     if (!seen.has(label)) seen.set(label, { label, type: kind === "method" ? "method" : "property", detail });
   };
   const target = compilerMemberClass(context) ?? memberClassAt(context.state, context.pos);
+  // A value of an enum whose variants carry values: `x.extract(Variant)`.
+  if (target && isEnum(context.state, target.className)) {
+    if (variantsOf(context.state, target.className).some((v) => v.carries)) add("extract", "method", "extract(Variant): the value it carries");
+    return { from, options: [...seen.values()], validFor: /^[A-Za-z0-9_]*$/ };
+  }
   if (target) {
     for (const m of membersOf(context.state, target.className)) {
       if (m.private && target.insideClass !== target.className) continue;
@@ -257,15 +290,27 @@ const staticCompletions = completeFromList([...snippets, ...keywords]);
 /** Keywords and snippets, but not right after `.` / `->`. */
 function completeStatic(context: CompletionContext) {
   if (context.matchBefore(/(?:\.|->)[A-Za-z0-9_]*$/)) return null;
+  if (extractVariantsAt(context.state, context.pos)) return null; // only variants go in extract( )
   return staticCompletions(context);
 }
 
 function completeNames(context: CompletionContext): CompletionResult | null {
+  // `x.extract(`: the variants that carry a value.
+  const extract = extractVariantsAt(context.state, context.pos);
+  if (extract) {
+    const word = context.matchBefore(/[A-Za-z0-9_]*$/)!;
+    return { from: word.from, options: variantOptions(extract), validFor: /^[A-Za-z0-9_]*$/ };
+  }
   const member = context.matchBefore(/(?:\.|->)[A-Za-z0-9_]*$/);
   if (member) return memberNames(context, member.from + (member.text.startsWith("->") ? 2 : 1));
-  const word = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
+  // With nothing typed yet, only when asked (Ctrl-Space).
+  const word = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/) ?? (context.explicit ? { from: context.pos, to: context.pos } : null);
   if (!word || (word.from === word.to && !context.explicit)) return null;
-  return { from: word.from, options: visibleNames(context), validFor: /^[A-Za-z0-9_]*$/ };
+  // At the start of a match arm: the matched enum's variants not handled yet, first.
+  const unhandled = unhandledVariantsAt(context.state, context.pos);
+  const options = visibleNames(context);
+  if (unhandled) options.unshift(...variantOptions(unhandled, 3));
+  return { from: word.from, options, validFor: /^[A-Za-z0-9_]*$/ };
 }
 
 export function fractal() {

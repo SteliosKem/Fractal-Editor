@@ -150,6 +150,10 @@ export function describeDefinition(d: CompilerDefinition): string {
       return `${d.private ? "private" : "public"} ${d.container}.${d.signature ?? d.name}`;
     case "class":
       return `class ${d.name}`;
+    case "enum":
+      return `enum ${d.name}`;
+    case "enumerator":
+      return `${d.container}.${d.signature ?? d.name}`;
     case "field":
       return `${d.private ? "private" : "public"} ${d.container}.${d.name}: ${d.type}`;
     case "constant":
@@ -164,7 +168,7 @@ export function describeDefinition(d: CompilerDefinition): string {
 
 /** "Local · line 3", "Function · square.frc, line 1", "The code of square.frc". */
 export function describePlace(d: CompilerDefinition, ownPath: string | null): string {
-  const kind = d.kind === "file" ? "File's code" : title(d.kind);
+  const kind = d.kind === "file" ? "File's code" : d.kind === "enumerator" ? "Enum value" : title(d.kind);
   if (!d.place) return d.external ? `${kind} · C` : kind;
   const file = d.place.path && d.place.path !== ownPath ? `${d.place.path.slice(d.place.path.lastIndexOf("/") + 1)}, ` : "";
   return `${kind} · ${file}line ${d.place.line}`;
