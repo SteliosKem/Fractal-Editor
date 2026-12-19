@@ -487,6 +487,9 @@ literals (December 2026).
   can't be renamed — rename the file); member completion uses the
   compiler's type of the name before `.` / `->`. Without it, the syntax-based
   navigation above.
+  Class names in type annotations (`let p: (Vec)`, parameter, field and
+  return types) are references too, so Rename and Find References include
+  them.
 - Next: e2e for the Explorer in a project; rename a file function with its
   file.
 
