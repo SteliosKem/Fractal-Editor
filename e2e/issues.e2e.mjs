@@ -329,6 +329,32 @@ try {
     await page.fill("#agent-input", "");
   });
 
+  await check("an attached image shows over the field and goes to Claude as an image block", async () => {
+    // A real PNG: the app's 32px icon.
+    const png = readFileSync("src-tauri/icons/32x32.png");
+    await page.setInputFiles('#agent-composer input[type="file"]', { name: "shot.png", mimeType: "image/png", buffer: png });
+    await page.waitForSelector("#agent-attachments:not([hidden]) .attachment img");
+    await page.setInputFiles('#agent-composer input[type="file"]', { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hi") });
+    await page.waitForSelector("#agent-attachments .problem");
+    assert.match(await page.locator("#agent-attachments .problem").textContent(), /notes\.txt isn't a PNG/);
+    assert.equal(await page.locator("#agent-attachments .attachment").count(), 1);
+    await shot("agent-attachments");
+    await page.fill("#agent-input", "Ask me about this screenshot");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".agent-user .thumbs img");
+    assert.equal(await page.locator("#agent-attachments").isHidden(), true);
+    const sent = (await page.evaluate(() => window.__test.agentSent)).filter((m) => m.type === "user").at(-1);
+    const [image, text] = sent.message.content;
+    assert.deepEqual(image, { type: "image", source: { type: "base64", media_type: "image/png", data: png.toString("base64") } });
+    assert.equal(text.type, "text");
+    assert.match(text.text, /^Ask me about this screenshot/);
+    // End the fake turn (it asks its questions).
+    await page.waitForSelector(".agent-questions button:has-text('Skip')");
+    await page.click(".agent-questions button:has-text('Skip')");
+    await page.waitForSelector(".agent-done", { timeout: 5000 });
+    await page.click("#agent-new");
+  });
+
   await check("Fix with Claude on an issue banner sends the issue and an excerpt", async () => {
     await page.waitForSelector(".cm-issue-banner");
     const before = (await page.evaluate(() => window.__test.agentSent)).length;

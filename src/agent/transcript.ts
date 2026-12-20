@@ -23,7 +23,7 @@ export interface Approval {
 }
 
 export type Item =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; /** Thumbnails (data: URLs) of the images sent with it. */ images?: string[] }
   | { kind: "text"; text: string; streaming: boolean }
   | {
       kind: "tool";
@@ -122,11 +122,12 @@ export class Transcript {
   get title(): string {
     const first = this.items.find((i): i is Extract<Item, { kind: "user" }> => i.kind === "user");
     const line = first?.text.trim().split("\n")[0] ?? "";
+    if (!line && first?.images?.length) return first.images.length > 1 ? `${first.images.length} images` : "An image";
     return line.length > 80 ? `${line.slice(0, 79)}…` : line || "New Conversation";
   }
 
-  addUser(text: string) {
-    this.items.push({ kind: "user", text });
+  addUser(text: string, images: string[] = []) {
+    this.items.push(images.length ? { kind: "user", text, images } : { kind: "user", text });
     this.activity = "starting";
     this.version++;
   }

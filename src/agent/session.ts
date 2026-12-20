@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Transcript, type PermissionSuggestion } from "./transcript";
+import { userContent, type Attachment } from "./images";
 
 export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto";
 
@@ -39,7 +40,7 @@ export class AgentSession {
   /** Set by stop(): the exit that follows is expected. */
   private stopping = false;
   /** The last message, to send again if a resume fails. */
-  private lastSent: { text: string; extra: string } | null = null;
+  private lastSent: { text: string; extra: string; images: Attachment[] } | null = null;
   /** Started with --resume and Claude Code no longer has that conversation. */
   private resumeLost = false;
   /** This process has said hello (system/init). */
@@ -62,20 +63,23 @@ export class AgentSession {
     return this.transcript.activity !== "idle";
   }
 
-  /** Send a user message; `extra` is context the model sees but the transcript doesn't show. */
-  async send(text: string, extra = "") {
-    this.transcript.addUser(text);
+  /**
+   * Send a user message; `extra` is context the model sees but the
+   * transcript doesn't show, `images` go with it.
+   */
+  async send(text: string, extra = "", images: Attachment[] = []) {
+    this.transcript.addUser(text, images.map((i) => i.thumb));
     this.changed();
-    await this.deliver(text, extra);
+    await this.deliver(text, extra, images);
   }
 
-  private async deliver(text: string, extra: string) {
-    this.lastSent = { text, extra };
+  private async deliver(text: string, extra: string, images: Attachment[] = []) {
+    this.lastSent = { text, extra, images };
     try {
       const id = await this.ensureStarted();
       await this.write(id, {
         type: "user",
-        message: { role: "user", content: extra ? `${text}\n\n${extra}` : text },
+        message: { role: "user", content: userContent(extra ? (text ? `${text}\n\n${extra}` : extra) : text, images) },
         parent_tool_use_id: null,
         session_id: this.transcript.sessionId ?? "",
       });
@@ -211,8 +215,8 @@ export class AgentSession {
         "Claude Code no longer has the earlier part of this conversation (it keeps conversations for about 30 days), so it continues without it.",
       );
       this.changed();
-      const { text, extra } = this.lastSent;
-      void this.deliver(text, extra);
+      const { text, extra, images } = this.lastSent;
+      void this.deliver(text, extra, images);
       return;
     }
     const expected = this.stopping;

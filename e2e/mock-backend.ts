@@ -743,7 +743,7 @@ mockIPC(
       case "agent_send": {
         const message = JSON.parse(String(a.line));
         hooks.agentSent.push(message);
-        if (message.type === "user") void (/^Ask me/.test(String(message.message.content)) ? agentQuestionTurn() : agentTurn());
+        if (message.type === "user") void (/^Ask me/.test(typeof message.message.content === "string" ? message.message.content : message.message.content.at(-1)?.text ?? "") ? agentQuestionTurn() : agentTurn());
         if (message.type === "control_response") agentAnswer?.(message.response.response.behavior);
         return null;
       }

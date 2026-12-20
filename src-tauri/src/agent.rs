@@ -288,9 +288,70 @@ pub fn agent_stop(id: u32, agents: State<'_, Agents>) {
     }
 }
 
+/// An image to attach to a message: its media type and its bytes in base64.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageFile {
+    media_type: &'static str,
+    data: String,
+}
+
+/// The kinds of image Claude takes, by extension.
+fn image_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+
+/// Largest image sent (Claude's API takes up to 5 MB an image).
+const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Read an image dropped on the agent panel, to attach to the message.
+#[tauri::command]
+pub fn agent_read_image(path: PathBuf) -> Result<ImageFile, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let media_type =
+        image_type(&path).ok_or_else(|| format!("{name} isn't a PNG, JPEG, GIF or WebP image."))?;
+    let size = std::fs::metadata(&path)
+        .map_err(|e| format!("Couldn't read {name}: {e}"))?
+        .len();
+    if size > MAX_IMAGE_BYTES {
+        return Err(format!("{name} is larger than 5 MB."));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+    use base64::Engine;
+    Ok(ImageFile {
+        media_type,
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_an_image_to_attach() {
+        let dir = std::env::temp_dir().join("fe-agent-image");
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("shot.PNG");
+        std::fs::write(&png, [0x89, b'P', b'N', b'G']).unwrap();
+        let image = agent_read_image(png).unwrap();
+        assert_eq!(image.media_type, "image/png");
+        assert_eq!(image.data, "iVBORw==");
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, "hi").unwrap();
+        assert!(agent_read_image(text).unwrap_err().contains("isn't a PNG"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn orders_bundled_versions() {

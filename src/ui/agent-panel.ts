@@ -7,6 +7,7 @@ import { icon, icons } from "./icons";
 import { fileIcon } from "./fileicons";
 import { relativeTo } from "../paths";
 import { insertMention, mentionAt } from "../agent/mentions";
+import { IMAGE_TYPES, MAX_IMAGES, dataOf, imageProblem, type Attachment } from "../agent/images";
 import type { QuickOpenItem } from "./quickopen";
 
 export interface EditorContext {
@@ -92,6 +93,10 @@ export class AgentPanel {
   private mentionItems: QuickOpenItem[] = [];
   private mentionSelected = 0;
   private mentionSeq = 0;
+  /** Images to send with the next message. */
+  private attachments: Attachment[] = [];
+  private readonly attachmentsRow = document.createElement("div");
+  private attachmentError: number | undefined;
 
   constructor(private readonly deps: AgentPanelDeps) {
     this.newSession();
@@ -131,6 +136,7 @@ export class AgentPanel {
       void this.updateMentions();
     });
     this.initMentions();
+    this.initAttachments();
     this.input.addEventListener("keydown", (e) => {
       if (this.mentionKey(e)) return;
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -388,26 +394,152 @@ export class AgentPanel {
 
   private async submit() {
     const text = this.input.value.trim();
-    if (!text || this.session.busy) return;
+    if ((!text && !this.attachments.length) || this.session.busy) return;
     const pending = this.pending?.text === text ? this.pending.context : null;
     const context = pending ?? (this.includeContext ? this.deps.context()?.text ?? "" : "");
-    if (await this.send(text, context)) {
+    if (await this.send(text, context, this.attachments)) {
       this.pending = null;
       this.input.value = "";
+      this.attachments = [];
+      this.renderAttachments();
       this.autosize();
     }
   }
 
   /** Whether it was sent (not when Claude Code can't be started). */
-  private async send(text: string, context: string): Promise<boolean> {
+  private async send(text: string, context: string, images: Attachment[] = []): Promise<boolean> {
     if (this.problem) {
       this.checked = false;
       await this.check();
       if (this.problem) return false;
     }
     await this.deps.beforeSend().catch(() => {});
-    await this.session.send(text, context);
+    await this.session.send(text, context, images);
     return true;
+  }
+
+  // ---------- Images ----------
+
+  /** The attach button, pasting images, and the row of thumbnails over the field. */
+  private initAttachments() {
+    this.attachmentsRow.id = "agent-attachments";
+    this.attachmentsRow.hidden = true;
+    this.input.before(this.attachmentsRow);
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = IMAGE_TYPES.join(",");
+    picker.multiple = true;
+    picker.hidden = true;
+    picker.addEventListener("change", () => {
+      void this.attachFiles([...(picker.files ?? [])]);
+      picker.value = "";
+    });
+    const button = document.createElement("button");
+    button.id = "agent-attach";
+    button.className = "tool-button";
+    button.title = "Attach Images (or paste them, or drop them here)";
+    button.innerHTML = icons.image;
+    button.addEventListener("click", () => picker.click());
+    this.chip.after(button, picker);
+    this.input.addEventListener("paste", (e) => {
+      const files = [...(e.clipboardData?.items ?? [])]
+        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => !!file);
+      if (!files.length) return;
+      e.preventDefault();
+      void this.attachFiles(files);
+    });
+  }
+
+  /** Whether the point (in the page) is over the panel, for files dragged from outside. */
+  contains(x: number, y: number): boolean {
+    if (!this.visible) return false;
+    const r = this.el.getBoundingClientRect();
+    return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+  }
+
+  /** Show that files can be dropped on the message field. */
+  setDropTarget(on: boolean) {
+    $("agent-card").classList.toggle("drop-target", on);
+  }
+
+  /** Images dropped on the panel (paths from the OS): attach them. */
+  async attachPaths(paths: string[]) {
+    for (const path of paths) {
+      const image = await invoke<{ mediaType: string; data: string }>("agent_read_image", { path }).catch((err) => {
+        this.attachmentProblem(String(err));
+        return null;
+      });
+      if (image) await this.attach(image.mediaType, image.data, path.split(/[\\/]/).pop() ?? "");
+    }
+    this.input.focus();
+  }
+
+  private async attachFiles(files: File[]) {
+    for (const file of files) {
+      const problem = imageProblem(file.name, file.type, file.size);
+      if (problem) {
+        this.attachmentProblem(problem);
+        continue;
+      }
+      const url = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      }).catch(() => null);
+      if (url) await this.attach(file.type, dataOf(url), file.name || "Pasted image");
+    }
+    this.input.focus();
+  }
+
+  private async attach(mediaType: string, data: string, name: string) {
+    if (this.attachments.length >= MAX_IMAGES) return this.attachmentProblem(`At most ${MAX_IMAGES} images go with a message.`);
+    const thumb = await thumbnail(`data:${mediaType};base64,${data}`).catch(() => null);
+    if (!thumb) return this.attachmentProblem(`${name || "The image"} couldn't be read as an image.`);
+    this.attachments.push({ mediaType, data, thumb, name });
+    this.renderAttachments();
+  }
+
+  private renderAttachments() {
+    this.attachmentsRow.replaceChildren(
+      ...this.attachments.map((image, i) => {
+        const item = document.createElement("div");
+        item.className = "attachment";
+        item.title = image.name;
+        const img = document.createElement("img");
+        img.src = image.thumb;
+        img.alt = image.name;
+        const remove = document.createElement("button");
+        remove.className = "remove";
+        remove.title = "Remove";
+        remove.innerHTML = icons.close;
+        remove.addEventListener("click", () => {
+          this.attachments.splice(i, 1);
+          this.renderAttachments();
+          this.input.focus();
+        });
+        item.append(img, remove);
+        return item;
+      }),
+    );
+    this.attachmentsRow.hidden = !this.attachments.length;
+  }
+
+  /** Say briefly, over the field, why an image wasn't attached. */
+  private attachmentProblem(message: string) {
+    window.clearTimeout(this.attachmentError);
+    this.attachmentsRow.querySelector(".problem")?.remove();
+    const problem = document.createElement("div");
+    problem.className = "problem";
+    problem.textContent = message;
+    this.attachmentsRow.append(problem);
+    this.attachmentsRow.hidden = false;
+    this.attachmentError = window.setTimeout(() => {
+      problem.remove();
+      this.attachmentsRow.hidden = !this.attachments.length;
+    }, 5000);
   }
 
   /** The list of files for an @-mention, above the message field. */
@@ -613,6 +745,17 @@ export class AgentPanel {
         const el = document.createElement("div");
         el.className = "agent-user";
         el.textContent = item.text;
+        if (item.images?.length) {
+          const thumbs = document.createElement("div");
+          thumbs.className = "thumbs" + (item.text ? "" : " alone");
+          for (const src of item.images) {
+            const img = document.createElement("img");
+            img.src = src;
+            img.alt = "Image";
+            thumbs.append(img);
+          }
+          el.prepend(thumbs);
+        }
         return el;
       }
       case "text": {
@@ -939,6 +1082,19 @@ export class AgentPanel {
 }
 
 // ---------- Helpers ----------
+
+/** A small copy of an image (a data: URL) for the composer and the transcript. */
+async function thumbnail(url: string, size = 160): Promise<string> {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const scale = Math.min(1, size / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/png");
+}
 
 /** Everything that affects how an item looks (re-render when it changes). */
 function signature(item: Item): string {

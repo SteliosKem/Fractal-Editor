@@ -2494,11 +2494,22 @@ window.addEventListener("focus", () => git.refreshSoon(0));
 
 // Files and folders dragged in from Finder open like "Open With…".
 const dropOverlay = $("drop-overlay");
+// Images dropped on the agent panel go with the next message instead.
+let dragPaths: string[] = [];
 void getCurrentWebview().onDragDropEvent((e) => {
   const drag = e.payload;
-  if (drag.type === "enter" || drag.type === "over") dropOverlay.hidden = false;
-  else dropOverlay.hidden = true;
-  if (drag.type === "drop" && drag.paths.length) {
+  if (drag.type === "enter") dragPaths = drag.paths;
+  const toAgent =
+    (drag.type === "enter" || drag.type === "over" || drag.type === "drop") &&
+    dragPaths.length > 0 &&
+    dragPaths.every((p) => /\.(png|jpe?g|gif|webp)$/i.test(p)) &&
+    agent.contains(drag.position.x / devicePixelRatio, drag.position.y / devicePixelRatio);
+  agent.setDropTarget(toAgent && drag.type !== "drop");
+  dropOverlay.hidden = toAgent || !(drag.type === "enter" || drag.type === "over");
+  if (drag.type === "drop" && toAgent) {
+    void appWindow.setFocus();
+    void agent.attachPaths(drag.paths);
+  } else if (drag.type === "drop" && drag.paths.length) {
     void appWindow.setFocus();
     void guard(() => invoke("open_dropped", { paths: drag.paths }));
   }
