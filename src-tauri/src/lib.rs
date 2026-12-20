@@ -1,4 +1,5 @@
 mod agent;
+mod backdrop;
 mod commands;
 mod conversations;
 mod debugger;
@@ -38,7 +39,17 @@ pub fn run() {
     }));
     let app = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // Size, position and maximized only: the frame comes from the config
+        // (none on Windows), and a remembered one would put the native title
+        // bar back over the page's.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        - tauri_plugin_window_state::StateFlags::DECORATIONS,
+                )
+                .build(),
+        )
         .manage(open::PendingOpens::default())
         .manage(workspace::Workspace::default())
         .manage(terminal::Terminals::default())
@@ -74,11 +85,16 @@ pub fn run() {
             )?);
             #[cfg(windows)]
             app.manage(menu::DetachedMenu(menu::build(app.handle())?));
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                backdrop::apply(&window);
+            }
             env::warm_up();
             open::queue(app.handle(), open::paths_from_args());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            backdrop::window_backdrop,
             commands::fs::read_file,
             commands::fs::write_file,
             commands::fs::watch_files,

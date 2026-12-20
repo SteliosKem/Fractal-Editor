@@ -8,7 +8,8 @@
         "minWidth": 600,
         "minHeight": 400,
         "decorations": false,
-        "shadow": true
+        "shadow": true,
+        "transparent": true
       }
     ]
   }

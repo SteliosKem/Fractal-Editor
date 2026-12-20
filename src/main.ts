@@ -134,6 +134,13 @@ document.documentElement.classList.toggle("mac", isMac);
 /** Windows: no window frame or native menu; the page draws the title bar and menus. */
 const isWindows = navigator.userAgent.includes("Windows");
 document.documentElement.classList.toggle("windows", isWindows);
+// Windows 11: the window has a translucent backdrop (src-tauri/src/backdrop.rs);
+// let it show through as macOS's vibrancy does. Off where it couldn't be applied.
+if (isWindows) {
+  void invoke<boolean>("window_backdrop")
+    .then((on) => document.documentElement.classList.toggle("backdrop", on))
+    .catch(() => {});
+}
 /** Windows' title bar: the menu bar and window buttons (null elsewhere: the native ones are used). */
 let titleBar: TitleBar | null = null;
 

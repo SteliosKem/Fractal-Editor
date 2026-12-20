@@ -24,6 +24,14 @@ html, body {
 
 /* On macOS the window itself is translucent (vibrancy); let it show through. */
 html.mac, html.mac body { background: transparent; }
+/* Windows 11 has the same, as an acrylic backdrop (src-tauri/src/backdrop.rs), tinted darker. */
+html.windows.backdrop { background: transparent; }
+html.windows.backdrop body { background: var(--backdrop-tint); }
+/* WebView2 draws text without ClearType on a transparent layer, which is soft
+   at 100% scaling. The editor column is opaque: give it a layer of its own so
+   its text gets ClearType back. (opacity, not transform: a transform would
+   become the containing block of the editor's position: fixed tooltips.) */
+html.windows.backdrop #main { will-change: opacity; }
 
 #app {
   display: flex;
@@ -2236,10 +2244,16 @@ html.windows {
   --titlebar-height: 32px;
   --menu-bg: #f9f9f9;
   --menu-hover: rgba(0, 0, 0, 0.06);
+  /* Lines between panels: fainter than macOS's, as Windows 11 draws them. */
+  --separator: rgba(0, 0, 0, 0.06);
+  /* Laid over the acrylic backdrop, to darken it. */
+  --backdrop-tint: rgba(0, 0, 0, 0.04);
 }
 html.windows[data-theme="dark"] {
   --menu-bg: #2c2c2c;
   --menu-hover: rgba(255, 255, 255, 0.08);
+  --separator: rgba(0, 0, 0, 0.22);
+  --backdrop-tint: rgba(16, 16, 18, 0.5);
 }
 #titlebar[hidden] { display: none; }
 #titlebar {
@@ -2252,6 +2266,7 @@ html.windows[data-theme="dark"] {
   border-bottom: 1px solid var(--separator);
   user-select: none;
 }
+html.windows.backdrop #titlebar { background: transparent; }
 html.custom-titlebar #app { height: calc(100vh - var(--titlebar-height)); }
 /* Things placed against the window's top edge move down by the title bar. */
 html.custom-titlebar #toggle-sidebar { top: calc(var(--titlebar-height) + (var(--toolbar-height) - 26px) / 2); }
