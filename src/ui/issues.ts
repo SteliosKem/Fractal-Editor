@@ -1,3 +1,4 @@
+import { relativeTo } from "../paths";
 import type { ProjectIssue } from "../project-issues";
 import { fileIcon } from "./fileicons";
 import { icon } from "./icons";
@@ -69,7 +70,7 @@ export class IssueNavigator {
       return;
     }
     for (const file of shown) {
-      const rel = root && file.path.startsWith(root + "/") ? file.path.slice(root.length + 1) : file.path;
+      const rel = relativeTo(file.path, root) ?? file.path;
       const slash = rel.lastIndexOf("/");
       const group = document.createElement("div");
       group.className = "issue-file" + (this.collapsed.has(file.path) ? " collapsed" : "");

@@ -1,3 +1,4 @@
+import { relativeTo } from "./paths";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface GitFile {
@@ -144,6 +145,6 @@ export class GitState {
 
   /** Is `path` inside the repository (so it has a HEAD version to compare)? */
   inRepo(path: string): boolean {
-    return !!this.status && path.startsWith(this.status.root + "/");
+    return !!this.status && relativeTo(path, this.status.root) !== null;
   }
 }

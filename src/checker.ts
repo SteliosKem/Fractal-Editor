@@ -1,3 +1,4 @@
+import { isWithin } from "./paths";
 import { invoke } from "@tauri-apps/api/core";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { withFixAction } from "./agent/fix";
@@ -51,7 +52,7 @@ export interface ProjectCheckResult {
 
 /** Whether `path` is one of the project's sources. */
 export const inProject = (project: ProjectInfo, path: string) =>
-  path.startsWith(project.sourceDir + "/") && isFractalFile(path);
+  isWithin(path, project.sourceDir) && path !== project.sourceDir && isFractalFile(path);
 
 let openLocation: (path: string, line: number, col: number) => void = () => {};
 

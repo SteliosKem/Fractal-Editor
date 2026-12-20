@@ -5,6 +5,7 @@ import { renderMarkdown } from "../agent/markdown";
 import { answersFor, choose, givenAnswers, questionsOf, typeOther, type Choice } from "../agent/questions";
 import { icon, icons } from "./icons";
 import { fileIcon } from "./fileicons";
+import { relativeTo } from "../paths";
 
 export interface EditorContext {
   /** Shown on the chip, e.g. "main.frc" or "main.frc:3-7". */
@@ -835,8 +836,7 @@ function signature(item: Item): string {
 }
 
 function relative(path: string, workspace: string | null): string {
-  if (workspace && path.startsWith(workspace + "/")) return path.slice(workspace.length + 1);
-  return path;
+  return relativeTo(path, workspace) ?? path;
 }
 
 /** One-line summary of a tool call: a verb and what it acts on. */

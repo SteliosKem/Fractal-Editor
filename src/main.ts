@@ -97,7 +97,7 @@ import {
 import { defaultSettings, updateSettings, watchSettings, type Settings } from "./settings";
 import { applyAppearance } from "./theme";
 import { FileTree } from "./ui/tree";
-import { isWithin } from "./paths";
+import { isWithin, relativeTo } from "./paths";
 import { FindNavigator, type MatchLocation, type ReplaceRequest, type ReplaceTarget } from "./ui/find";
 import { QuickOpen, kindBadge, type QuickOpenItem } from "./ui/quickopen";
 import { TabBar } from "./ui/tabs";
@@ -484,7 +484,7 @@ async function symbolMatches(query: string): Promise<QuickOpenItem[]> {
     .slice(0, 25)
     .map(({ s, m }) => ({
       path: s.path,
-      relative: root && s.path.startsWith(root + "/") ? s.path.slice(root.length + 1) : baseName(s.path),
+      relative: relativeTo(s.path, root) ?? baseName(s.path),
       indices: m.positions,
       symbol: { name: s.name, kind: s.kind, detail: s.detail, container: s.container, line: s.line, col: s.col },
     }));
@@ -686,7 +686,7 @@ async function showCompilerReferences(definition: CompilerDefinition, uses: Map<
     count += list.length;
     results.push({
       path,
-      relative: root && path.startsWith(root + "/") ? path.slice(root.length + 1) : baseName(path),
+      relative: relativeTo(path, root) ?? baseName(path),
       lines: [...byLine].map(([line, ranges]) => ({ line, text: lines[line - 1] ?? "", ranges })),
     });
   }
@@ -760,7 +760,7 @@ async function findReferences() {
   find.showResults(`${refs.length} ${refs.length === 1 ? "reference" : "references"} to ${symbol.name}`, [
     {
       path,
-      relative: root && path.startsWith(root + "/") ? path.slice(root.length + 1) : buffer.name,
+      relative: relativeTo(path, root) ?? buffer.name,
       lines: [...byLine].map(([line, ranges]) => ({ line, text: state.doc.line(line).text, ranges })),
     },
   ]);
@@ -811,7 +811,7 @@ agentContextChanged = () => agent.updateContext();
 /** A path as Claude should see it: relative to the open folder when inside it. */
 function workspaceRelative(path: string): string {
   const root = tree.rootPath;
-  return root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+  return relativeTo(path, root) ?? path;
 }
 
 /**
@@ -944,7 +944,7 @@ function editorContext(): EditorContext | null {
   const buffer = editor.active;
   if (!buffer?.path) return null;
   const root = tree.rootPath;
-  const rel = root && buffer.path.startsWith(root + "/") ? buffer.path.slice(root.length + 1) : buffer.path;
+  const rel = relativeTo(buffer.path, root) ?? buffer.path;
   const sel = buffer.state.selection.main;
   const doc = buffer.state.doc;
   if (sel.empty) {
@@ -1546,7 +1546,7 @@ function quickOpenSuggestions(): QuickOpenItem[] {
   const root = tree.rootPath;
   return recentFiles().map((path) => ({
     path,
-    relative: root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path,
+    relative: relativeTo(path, root) ?? path,
     indices: [],
   }));
 }
