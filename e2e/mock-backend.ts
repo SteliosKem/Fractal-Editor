@@ -324,6 +324,26 @@ async function agentTurn() {
   agentSay({ type: "result", subtype: "success", is_error: false, duration_ms: 4200, total_cost_usd: 0.012, num_turns: 3, session_id: "fake-session" });
 }
 
+/** A turn where Claude asks two questions (AskUserQuestion), then says what it heard. */
+async function agentQuestionTurn() {
+  const input = {
+    questions: [
+      { question: "Which loop should the sample use?", header: "Loop", multiSelect: false, options: [{ label: "while", description: "A condition" }, { label: "for", description: "A counter" }] },
+      { question: "Which checks should run?", header: "Checks", multiSelect: true, options: [{ label: "Types", description: "" }, { label: "Bounds", description: "" }] },
+    ],
+  };
+  await pause(30);
+  agentSay({ type: "assistant", message: { content: [{ type: "tool_use", id: "q1", name: "AskUserQuestion", input }] }, parent_tool_use_id: null });
+  const behavior = await new Promise<string>((resolve) => {
+    agentAnswer = resolve;
+    agentSay({ type: "control_request", request_id: "ask-1", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input, tool_use_id: "q1" } });
+  });
+  agentAnswer = null;
+  agentSay({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "q1", content: behavior === "allow" ? "Your questions have been answered." : "The user declined." }] }, parent_tool_use_id: null });
+  agentSay({ type: "assistant", message: { content: [{ type: "text", text: "Thanks." }] }, parent_tool_use_id: null });
+  agentSay({ type: "result", subtype: "success", is_error: false, duration_ms: 900, num_turns: 2, session_id: "fake-session" });
+}
+
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
@@ -706,6 +726,13 @@ mockIPC(
         gitRepo.files = gitRepo.files.filter((f) => f.index === "." || f.index === "?");
         gitRepo.ahead += 1;
         return `def5678 ${a.message}`;
+      // Open Quickly / @-mentions over the two files.
+      case "quick_open": {
+        const query = String(a.query).toLowerCase();
+        return ["/p/main.frc", "/p/other.frc"]
+          .filter((path) => path.slice(3).includes(query))
+          .map((path) => ({ path, relative: path.slice(3), indices: [] }));
+      }
       case "agent_find":
         return { path: "/fake/claude", problem: null };
       case "agent_start":
@@ -716,7 +743,7 @@ mockIPC(
       case "agent_send": {
         const message = JSON.parse(String(a.line));
         hooks.agentSent.push(message);
-        if (message.type === "user") void agentTurn();
+        if (message.type === "user") void (/^Ask me/.test(String(message.message.content)) ? agentQuestionTurn() : agentTurn());
         if (message.type === "control_response") agentAnswer?.(message.response.response.behavior);
         return null;
       }

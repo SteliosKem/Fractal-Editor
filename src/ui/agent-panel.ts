@@ -6,6 +6,8 @@ import { answersFor, choose, givenAnswers, questionsOf, typeOther, type Choice }
 import { icon, icons } from "./icons";
 import { fileIcon } from "./fileicons";
 import { relativeTo } from "../paths";
+import { insertMention, mentionAt } from "../agent/mentions";
+import type { QuickOpenItem } from "./quickopen";
 
 export interface EditorContext {
   /** Shown on the chip, e.g. "main.frc" or "main.frc:3-7". */
@@ -28,6 +30,8 @@ export interface AgentPanelDeps {
   visibilityChanged(visible: boolean): void;
   /** Claude changed a file; `original` is its text before (null: it created it). */
   fileEdited?(path: string, original: string | null): void;
+  /** Files to offer for an @-mention before anything is typed (recent ones). */
+  fileSuggestions?(): QuickOpenItem[];
   backend?: AgentBackend;
 }
 
@@ -83,6 +87,11 @@ export class AgentPanel {
   private pending: { text: string; context: string } | null = null;
   private savedVersion = -1;
   private readonly historyList = $("agent-history-list");
+  /** The @-mention list over the message field. */
+  private readonly mentions = document.createElement("div");
+  private mentionItems: QuickOpenItem[] = [];
+  private mentionSelected = 0;
+  private mentionSeq = 0;
 
   constructor(private readonly deps: AgentPanelDeps) {
     this.newSession();
@@ -117,8 +126,13 @@ export class AgentPanel {
       this.updateContext();
     });
 
-    this.input.addEventListener("input", () => this.autosize());
+    this.input.addEventListener("input", () => {
+      this.autosize();
+      void this.updateMentions();
+    });
+    this.initMentions();
     this.input.addEventListener("keydown", (e) => {
+      if (this.mentionKey(e)) return;
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         void this.submit();
@@ -394,6 +408,109 @@ export class AgentPanel {
     await this.deps.beforeSend().catch(() => {});
     await this.session.send(text, context);
     return true;
+  }
+
+  /** The list of files for an @-mention, above the message field. */
+  private initMentions() {
+    this.mentions.id = "agent-mentions";
+    this.mentions.setAttribute("role", "listbox");
+    this.mentions.hidden = true;
+    $("agent-composer").append(this.mentions);
+    // Keep the focus in the field when a file is clicked.
+    this.mentions.addEventListener("mousedown", (e) => e.preventDefault());
+    this.mentions.addEventListener("click", (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>("[data-index]");
+      if (row) this.chooseMention(Number(row.dataset.index));
+    });
+    this.input.addEventListener("blur", () => this.hideMentions());
+    this.input.addEventListener("click", () => void this.updateMentions());
+    this.input.addEventListener("keyup", (e) => {
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) void this.updateMentions();
+    });
+  }
+
+  /** Show the files matching the @-mention being typed (or hide the list). */
+  private async updateMentions() {
+    const caret = this.input.selectionStart;
+    const at = caret === this.input.selectionEnd ? mentionAt(this.input.value, caret) : null;
+    const seq = ++this.mentionSeq;
+    if (!at) return this.hideMentions();
+    const items = at.query
+      ? await invoke<QuickOpenItem[]>("quick_open", { query: at.query, limit: 8 }).catch(() => [])
+      : (this.deps.fileSuggestions?.() ?? []).filter((item) => !item.symbol).slice(0, 8);
+    if (seq !== this.mentionSeq) return; // typed on meanwhile
+    this.mentionItems = items;
+    this.mentionSelected = 0;
+    if (!items.length) {
+      this.mentions.replaceChildren(Object.assign(document.createElement("div"), {
+        className: "empty",
+        textContent: at.query ? "No matching files" : "Type to find a file",
+      }));
+      this.mentions.hidden = false;
+      return;
+    }
+    this.mentions.replaceChildren(
+      ...items.map((item, i) => {
+        const row = document.createElement("div");
+        row.className = "row";
+        row.dataset.index = String(i);
+        row.setAttribute("role", "option");
+        const parts = item.relative.split(/[\\/]/);
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = parts.pop() ?? item.relative;
+        const dir = document.createElement("span");
+        dir.className = "dir";
+        dir.textContent = parts.join("/");
+        row.append(fileIcon(name.textContent), name, dir);
+        row.title = item.path;
+        return row;
+      }),
+    );
+    this.mentions.hidden = false;
+    this.showMentionSelection();
+  }
+
+  private showMentionSelection() {
+    this.mentions.querySelectorAll<HTMLElement>(".row").forEach((row, i) => {
+      const on = i === this.mentionSelected;
+      row.classList.toggle("selected", on);
+      row.setAttribute("aria-selected", String(on));
+      if (on) row.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  /** Arrows, Enter / Tab and Esc while the list is open; true if handled. */
+  private mentionKey(e: KeyboardEvent): boolean {
+    if (this.mentions.hidden || e.isComposing) return false;
+    const count = this.mentionItems.length;
+    if (e.key === "Escape") this.hideMentions();
+    else if (!count) return false;
+    else if (e.key === "ArrowDown") this.mentionSelected = (this.mentionSelected + 1) % count;
+    else if (e.key === "ArrowUp") this.mentionSelected = (this.mentionSelected + count - 1) % count;
+    else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") this.chooseMention(this.mentionSelected);
+    else return false;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!this.mentions.hidden) this.showMentionSelection();
+    return true;
+  }
+
+  private chooseMention(index: number) {
+    const item = this.mentionItems[index];
+    if (!item) return;
+    const { text, caret } = insertMention(this.input.value, this.input.selectionStart, item.relative);
+    this.input.value = text;
+    this.input.setSelectionRange(caret, caret);
+    this.hideMentions();
+    this.autosize();
+    this.input.focus();
+  }
+
+  private hideMentions() {
+    this.mentionSeq++;
+    this.mentions.hidden = true;
+    this.mentionItems = [];
   }
 
   private autosize() {

@@ -801,6 +801,7 @@ const agent = new AgentPanel({
   openSettings: () => void invoke("open_settings_window"),
   claudePath: () => settings.claudePath,
   fileEdited: (path, original) => void guard(() => reviewAgentEdit(path, original)),
+  fileSuggestions: quickOpenSuggestions,
   visibilityChanged: (visible) => {
     $("toggle-agent").classList.toggle("active", visible);
     $("toggle-agent").title = `${visible ? "Hide" : "Show"} Agent (⌥⌘0)`;

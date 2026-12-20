@@ -288,6 +288,47 @@ try {
     assert.equal(await page.locator("#agent-history-list .row").count(), 0);
   });
 
+  await check("Claude's questions: choose, type your own, send; the answers stay", async () => {
+    await page.fill("#agent-input", "Ask me how to write the sample");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".agent-question", { timeout: 5000 });
+    assert.equal(await page.locator(".agent-question").count(), 2);
+    assert.match(await page.locator("#agent-status").textContent(), /question/);
+    const send = page.locator(".agent-questions button.primary");
+    assert.equal(await send.isDisabled(), true);
+    await page.click('.agent-question .option:has-text("for")');
+    assert.equal(await send.isDisabled(), true); // the second has no answer yet
+    await page.click('.agent-question .option:has-text("Bounds")');
+    await page.fill(".agent-question >> nth=1 >> .other", "Overflow");
+    await shot("agent-questions");
+    assert.equal(await send.isDisabled(), false);
+    await send.click();
+    await page.waitForSelector(".agent-done", { timeout: 5000 });
+    const answer = (await page.evaluate(() => window.__test.agentSent)).find((m) => m.type === "control_response" && m.response.request_id === "ask-1");
+    assert.deepEqual(answer.response.response.updatedInput.answers, {
+      "Which loop should the sample use?": "for",
+      "Which checks should run?": "Bounds, Overflow",
+    });
+    assert.deepEqual(await page.locator(".agent-questions .answered .answer").allTextContents(), ["for", "Bounds, Overflow"]);
+    await page.click("#agent-new");
+  });
+
+  await check("@ offers files; choosing one puts its path in the message", async () => {
+    await page.click("#agent-input");
+    await page.keyboard.type("Explain @oth");
+    await page.waitForSelector("#agent-mentions:not([hidden]) .row", { timeout: 3000 });
+    assert.deepEqual(await page.locator("#agent-mentions .row .name").allTextContents(), ["other.frc"]);
+    await shot("agent-mentions");
+    await page.keyboard.press("Enter"); // chooses, doesn't send
+    assert.equal(await page.locator("#agent-mentions").isHidden(), true);
+    assert.equal(await page.inputValue("#agent-input"), "Explain @other.frc ");
+    await page.keyboard.type("@zzz");
+    await page.waitForSelector("#agent-mentions .empty");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#agent-mentions").isHidden(), true);
+    await page.fill("#agent-input", "");
+  });
+
   await check("Fix with Claude on an issue banner sends the issue and an excerpt", async () => {
     await page.waitForSelector(".cm-issue-banner");
     const before = (await page.evaluate(() => window.__test.agentSent)).length;
