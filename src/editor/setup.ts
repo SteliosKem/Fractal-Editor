@@ -31,6 +31,7 @@ import { conflictHelpers } from "./conflicts";
 import { extrasFor } from "./extras";
 import { icons } from "../ui/icons";
 import type { Settings } from "../settings";
+import { userSnippets } from "./user-snippets";
 
 /** Always on, independent of settings and file size. */
 export function baseExtensions(): Extension[] {
@@ -46,8 +47,10 @@ export function baseExtensions(): Extension[] {
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, indentWithTab]),
     findBar(),
     conflictHelpers(),
-    // Completion sources come from the language (e.g. Fractal keywords, snippets, names).
+    // Completion sources come from the language (e.g. Fractal keywords, snippets, names),
+    // plus the user's own snippets in every file.
     autocompletion({ icons: false }),
+    userSnippets,
     baseTheme,
     syntaxHighlighting(xcodeHighlight),
   ];

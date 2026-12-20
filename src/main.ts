@@ -35,6 +35,7 @@ import { SplitPane } from "./editor/split";
 import { ProjectIssues } from "./project-issues";
 import { IssueNavigator } from "./ui/issues";
 import { baseExtensions, configExtensions } from "./editor/setup";
+import { parseSnippets, setUserSnippets } from "./editor/user-snippets";
 import { languageFor } from "./language";
 import type { Command } from "@codemirror/view";
 import {
@@ -1683,6 +1684,11 @@ const menuActions: Record<string, () => unknown> = {
   "find-previous": () => runEditor(findPrevious),
   "goto-line": () => runEditor(gotoLine),
   settings: () => invoke("open_settings_window"),
+  "user-snippets": () =>
+    void guard(async () => {
+      const file = await invoke<{ path: string; text: string }>("user_snippets", { create: true });
+      await openPath(file.path);
+    }),
   "toggle-comment": () => runEditor(toggleComment),
   "shift-left": () => runEditor(indentLess),
   "shift-right": () => runEditor(indentMore),
@@ -2615,6 +2621,16 @@ async function start() {
   syncRecentMenu();
   applyAppearance(settings);
   await watchSettings(applySettings, (error) => void message(error, { title: "Settings", kind: "error" }));
+  // The user's snippets (snippets.json), now and whenever it's saved.
+  const loadSnippets = async (report: boolean) => {
+    const file = await invoke<{ path: string; text: string }>("user_snippets", { create: false }).catch(() => null);
+    if (!file) return;
+    const { snippets, error } = parseSnippets(file.text);
+    setUserSnippets(snippets);
+    if (error && report) void message(error, { title: "User Snippets", kind: "error" });
+  };
+  void loadSnippets(false);
+  void listen("snippets-changed", () => void loadSnippets(true));
   refresh();
 
   const workspace = localStorage.getItem("workspace");

@@ -340,7 +340,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     #[cfg(not(target_os = "macos"))]
     let edit = edit
         .separator()
-        .item(&item(app, "settings", "Settings…", "CmdOrCtrl+,")?);
+        .item(&item(app, "settings", "Settings…", "CmdOrCtrl+,")?)
+        .item(&MenuItemBuilder::with_id("user-snippets", "User Snippets…").build(app)?);
 
     let editor = SubmenuBuilder::new(app, "Editor")
         .item(&item(app, "re-indent", "Re-Indent", "Ctrl+I")?)
@@ -601,6 +602,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .about(None)
             .separator()
             .item(&item(app, "settings", "Settings…", "CmdOrCtrl+,")?)
+            .item(&MenuItemBuilder::with_id("user-snippets", "User Snippets…").build(app)?)
             .separator()
             .services()
             .separator()

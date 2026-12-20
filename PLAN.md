@@ -446,7 +446,21 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   rules, trims trailing whitespace, keeps at most one blank line in a row,
   ends with one newline. Optional format on save (Files pane).
 - Later: more than two panes / vertical splits, a real Fractal formatter
-  (spacing inside lines), user snippets and key bindings.
+  (spacing inside lines).
+- **User snippets** (User Snippets…, beside Settings): snippets.json next
+  to settings.json, in VS Code's format (prefix, body as a string or lines,
+  description, optional scope by language name; comments and trailing
+  commas allowed), made with a commented example the first time. Offered
+  as completions in every editor, `$1` / `${1:name}` / `$0` as fields;
+  saving applies it (the settings watcher), a broken snippet is reported
+  and the rest still work.
+- **Key bindings** (Settings › Key Bindings): every menu command with its
+  shortcut; click one and press the new keys (Backspace: none, Esc: keep),
+  Reset, clashes marked. Kept as `keyBindings` in settings.json; Rust
+  applies them to the menu at startup and on every change (checked with the
+  menu's own accelerator parser), so the native menu, the drawn Windows
+  menu and the command palette follow. Editor-only keys (CodeMirror's)
+  aren't in it yet.
 
 ## Issues in the navigator ✅
 - Each .frc file with problems gets a count badge (red: errors, yellow:
@@ -681,7 +695,6 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
   subfolders had no status in the tree); the Rust tests pass on Windows.
 
 ## Next (beyond Git)
-- Editing: user snippets and key bindings.
 - Files: image viewer, Markdown preview, preview tabs, auto-save, local
   history.
 - App: multiple windows, themes, LSP for other languages, extensions.
@@ -699,7 +712,7 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
 - ✅ Windows / Linux: a second launch (e.g. opening a file) hands its paths
   to the running app (tauri-plugin-single-instance); macOS does this itself.
 - ✅ GitHub Actions: CI (types, unit tests, build, rustfmt, clippy, Rust
-  tests on macOS + Linux, e2e on macOS) and a release workflow that builds
+  tests on macOS + Linux + Windows, e2e on macOS) and a release workflow that builds
   macOS (Apple Silicon + Intel), Windows and Linux installers for `v*` tags
   into a draft release.
 - ✅ `tauri dev` on macOS runs from a generated "Fractal Editor.app" wrapper

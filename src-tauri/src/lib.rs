@@ -150,6 +150,7 @@ pub fn run() {
             agent::agent_send,
             agent::agent_stop,
             agent::agent_read_image,
+            settings::user_snippets,
             git::git_status,
             git::git_head_text,
             git::git_stage,

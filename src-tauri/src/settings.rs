@@ -16,6 +16,24 @@ use serde_json::{Map, Value};
 use tauri::{AppHandle, Emitter, Runtime, State};
 
 const FILE_NAME: &str = "settings.json";
+/// The user's snippets, beside settings.json (read by the page: src/editor/user-snippets.ts).
+const SNIPPETS_FILE: &str = "snippets.json";
+
+/// snippets.json as first made: how to write one, and nothing that completes yet.
+const SNIPPETS_TEMPLATE: &str = r#"// Your own snippets: type the prefix in the editor and choose it from the
+// completions. The body is a string or a list of lines; ${1:name} is a field
+// that Tab moves through (fields with the same number change together), $0
+// is where the cursor ends. "scope" limits it to languages (e.g. "fractal",
+// "cpp, c"); without it, it's offered in every file. Saving applies it.
+{
+  // "Print a line": {
+  //   "prefix": "pl",
+  //   "body": ["println(\"${1:text}\");", "$0"],
+  //   "description": "println with a field for the text",
+  //   "scope": "fractal"
+  // }
+}
+"#;
 const SETTLE: Duration = Duration::from_millis(100);
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -171,6 +189,8 @@ fn load(path: &Path) -> Result<Settings, String> {
 
 pub struct SettingsStore {
     path: PathBuf,
+    /// snippets.json (made on first use).
+    snippets: PathBuf,
     current: Arc<Mutex<Settings>>,
     /// Error from loading at startup (the file is kept, defaults are used).
     startup_error: Option<String>,
@@ -209,16 +229,21 @@ impl SettingsStore {
         let (thread_path, thread_current) = (path.clone(), current.clone());
         std::thread::spawn(move || {
             while let Ok(first) = rx.recv() {
-                let touches = |e: &notify::Result<notify::Event>| {
+                let touches = |e: &notify::Result<notify::Event>, name: &str| {
                     e.as_ref().is_ok_and(|e| {
                         e.paths
                             .iter()
-                            .any(|p| p.file_name().is_some_and(|n| n == FILE_NAME))
+                            .any(|p| p.file_name().is_some_and(|n| n == name))
                     })
                 };
-                let mut relevant = touches(&first);
+                let mut relevant = touches(&first, FILE_NAME);
+                let mut snippets = touches(&first, SNIPPETS_FILE);
                 while let Ok(event) = rx.recv_timeout(SETTLE) {
-                    relevant |= touches(&event);
+                    relevant |= touches(&event, FILE_NAME);
+                    snippets |= touches(&event, SNIPPETS_FILE);
+                }
+                if snippets {
+                    let _ = app.emit("snippets-changed", ());
                 }
                 if !relevant {
                     continue;
@@ -242,6 +267,7 @@ impl SettingsStore {
         });
 
         Ok(Self {
+            snippets: dir.join(SNIPPETS_FILE),
             path,
             current,
             startup_error,
@@ -301,6 +327,35 @@ pub fn update_settings<R: Runtime>(
     Ok(settings)
 }
 
+#[derive(Serialize)]
+pub struct SnippetsFile {
+    path: PathBuf,
+    text: String,
+}
+
+/// The user's snippets file and its text; `create` makes it (with an
+/// example) if there's none yet, else it reads as empty.
+#[tauri::command]
+pub fn user_snippets(
+    create: bool,
+    store: State<'_, SettingsStore>,
+) -> Result<SnippetsFile, String> {
+    let path = store.snippets.clone();
+    if !path.exists() {
+        if !create {
+            return Ok(SnippetsFile {
+                path,
+                text: "{}".into(),
+            });
+        }
+        std::fs::write(&path, SNIPPETS_TEMPLATE)
+            .map_err(|e| format!("Couldn't create {}: {e}", path.display()))?;
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    Ok(SnippetsFile { path, text })
+}
+
 /// Label of the settings window (see capabilities/settings.json).
 pub const SETTINGS_WINDOW: &str = "settings";
 
@@ -336,6 +391,18 @@ mod tests {
     #[test]
     fn empty_object_is_all_defaults() {
         assert_eq!(parse("{}").unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn snippets_template_offers_nothing_until_edited() {
+        let json: String = SNIPPETS_TEMPLATE
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect();
+        assert_eq!(
+            serde_json::from_str::<Value>(&json).unwrap(),
+            serde_json::json!({})
+        );
     }
 
     #[test]
@@ -379,6 +446,7 @@ mod tests {
         let path = dir.join(FILE_NAME);
         std::fs::write(&path, r#"{ "tabSize": 2, "custom": "kept" }"#).unwrap();
         let store = SettingsStore {
+            snippets: dir.join(SNIPPETS_FILE),
             path: path.clone(),
             current: Default::default(),
             startup_error: None,
