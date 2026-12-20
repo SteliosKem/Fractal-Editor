@@ -329,6 +329,29 @@ try {
     await page.fill("#agent-input", "");
   });
 
+  await check("/ at the start offers Claude Code's commands", async () => {
+    await page.click("#agent-input");
+    await page.keyboard.type("/co");
+    await page.waitForSelector("#agent-mentions:not([hidden]) .row");
+    // Claude Code listed its commands when the fake one started (system/init).
+    assert.deepEqual(await page.locator("#agent-mentions .row .name").allTextContents(), ["/compact", "/context"]);
+    assert.match(await page.locator("#agent-mentions .row .dir").first().textContent(), /Summarize/);
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Backspace");
+    // The project's own commands, as Claude Code listed them (system/init) in an earlier conversation.
+    await page.waitForFunction(() => document.querySelectorAll("#agent-mentions .row").length === 4);
+    assert.deepEqual(await page.locator("#agent-mentions .row .name").allTextContents(), ["/compact", "/context", "/init", "/fractal-check"]);
+    await shot("agent-commands");
+    await page.keyboard.type("co");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.inputValue("#agent-input"), "/context ");
+    assert.equal(await page.locator("#agent-mentions").isHidden(), true);
+    await page.keyboard.type("now");
+    assert.equal(await page.locator("#agent-mentions").isHidden(), true); // past the command
+    await page.fill("#agent-input", "");
+  });
+
   await check("an attached image shows over the field and goes to Claude as an image block", async () => {
     // A real PNG: the app's 32px icon.
     const png = readFileSync("src-tauri/icons/32x32.png");

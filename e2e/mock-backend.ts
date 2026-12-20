@@ -738,7 +738,7 @@ mockIPC(
       case "agent_start":
         agent = a.onLine as { onmessage: (line: string) => void };
         hooks.agentStarts.push(a.options);
-        setTimeout(() => agentSay({ type: "system", subtype: "init", session_id: "fake-session", model: "claude-opus-5-5" }), 10);
+        setTimeout(() => agentSay({ type: "system", subtype: "init", session_id: "fake-session", model: "claude-opus-5-5", slash_commands: ["compact", "context", "init", "fractal-check", "__internal"] }), 10);
         return 1;
       case "agent_send": {
         const message = JSON.parse(String(a.line));

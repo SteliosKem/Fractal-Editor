@@ -7,6 +7,7 @@ import { icon, icons } from "./icons";
 import { fileIcon } from "./fileicons";
 import { relativeTo } from "../paths";
 import { insertMention, mentionAt } from "../agent/mentions";
+import { DEFAULT_COMMANDS, commandAt, describeCommand, insertCommand, matchCommands } from "../agent/commands";
 import { IMAGE_TYPES, MAX_IMAGES, dataOf, imageProblem, type Attachment } from "../agent/images";
 import type { QuickOpenItem } from "./quickopen";
 
@@ -90,9 +91,11 @@ export class AgentPanel {
   private readonly historyList = $("agent-history-list");
   /** The @-mention list over the message field. */
   private readonly mentions = document.createElement("div");
-  private mentionItems: QuickOpenItem[] = [];
+  /** What the list offers: each puts itself into the message. */
+  private mentionItems: ((text: string, caret: number) => { text: string; caret: number })[] = [];
   private mentionSelected = 0;
   private mentionSeq = 0;
+  private rememberedCommands: string[] | null = null;
   /** Images to send with the next message. */
   private attachments: Attachment[] = [];
   private readonly attachmentsRow = document.createElement("div");
@@ -561,23 +564,73 @@ export class AgentPanel {
     });
   }
 
-  /** Show the files matching the @-mention being typed (or hide the list). */
+  /**
+   * Show what fits what's being typed: files for an @-mention, commands
+   * for a `/` at the start (or hide the list).
+   */
   private async updateMentions() {
     const caret = this.input.selectionStart;
-    const at = caret === this.input.selectionEnd ? mentionAt(this.input.value, caret) : null;
+    const value = this.input.value;
+    const collapsed = caret === this.input.selectionEnd;
+    const command = collapsed ? commandAt(value, caret) : null;
+    const at = collapsed && !command ? mentionAt(value, caret) : null;
     const seq = ++this.mentionSeq;
+    if (command) {
+      const names = matchCommands(this.slashCommands(), command.query);
+      this.showSuggestions(
+        names.map((name) => ({
+          name: `/${name}`,
+          detail: describeCommand(name),
+          insert: (text: string, at: number) => insertCommand(text, at, name),
+        })),
+        "No matching commands",
+      );
+      return;
+    }
     if (!at) return this.hideMentions();
     const items = at.query
       ? await invoke<QuickOpenItem[]>("quick_open", { query: at.query, limit: 8 }).catch(() => [])
       : (this.deps.fileSuggestions?.() ?? []).filter((item) => !item.symbol).slice(0, 8);
     if (seq !== this.mentionSeq) return; // typed on meanwhile
-    this.mentionItems = items;
+    this.showSuggestions(
+      items.map((item) => {
+        const parts = item.relative.split(/[\\/]/);
+        const name = parts.pop() ?? item.relative;
+        return {
+          name,
+          detail: parts.join("/"),
+          icon: fileIcon(name),
+          title: item.path,
+          insert: (text: string, at: number) => insertMention(text, at, item.relative),
+        };
+      }),
+      at.query ? "No matching files" : "Type to find a file",
+    );
+  }
+
+  private commandsKey = () => `fractal.agent.commands:${this.deps.workspace() ?? ""}`;
+
+  /** The commands to offer: those Claude Code listed for this folder last (remembered), or a few built-in ones. */
+  private slashCommands(): string[] {
+    const listed = this.session.transcript.slashCommands;
+    if (listed.length) return listed;
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.commandsKey()) ?? "null");
+      if (Array.isArray(saved) && saved.length) return saved;
+    } catch {
+      // not saved yet
+    }
+    return DEFAULT_COMMANDS;
+  }
+
+  private showSuggestions(
+    items: { name: string; detail: string; icon?: HTMLElement; title?: string; insert: (text: string, caret: number) => { text: string; caret: number } }[],
+    empty: string,
+  ) {
+    this.mentionItems = items.map((item) => item.insert);
     this.mentionSelected = 0;
     if (!items.length) {
-      this.mentions.replaceChildren(Object.assign(document.createElement("div"), {
-        className: "empty",
-        textContent: at.query ? "No matching files" : "Type to find a file",
-      }));
+      this.mentions.replaceChildren(Object.assign(document.createElement("div"), { className: "empty", textContent: empty }));
       this.mentions.hidden = false;
       return;
     }
@@ -587,15 +640,15 @@ export class AgentPanel {
         row.className = "row";
         row.dataset.index = String(i);
         row.setAttribute("role", "option");
-        const parts = item.relative.split(/[\\/]/);
         const name = document.createElement("span");
         name.className = "name";
-        name.textContent = parts.pop() ?? item.relative;
-        const dir = document.createElement("span");
-        dir.className = "dir";
-        dir.textContent = parts.join("/");
-        row.append(fileIcon(name.textContent), name, dir);
-        row.title = item.path;
+        name.textContent = item.name;
+        const detail = document.createElement("span");
+        detail.className = "dir";
+        detail.textContent = item.detail;
+        if (item.icon) row.append(item.icon);
+        row.append(name, detail);
+        if (item.title) row.title = item.title;
         return row;
       }),
     );
@@ -629,9 +682,9 @@ export class AgentPanel {
   }
 
   private chooseMention(index: number) {
-    const item = this.mentionItems[index];
-    if (!item) return;
-    const { text, caret } = insertMention(this.input.value, this.input.selectionStart, item.relative);
+    const insert = this.mentionItems[index];
+    if (!insert) return;
+    const { text, caret } = insert(this.input.value, this.input.selectionStart);
     this.input.value = text;
     this.input.setSelectionRange(caret, caret);
     this.hideMentions();
@@ -667,6 +720,11 @@ export class AgentPanel {
 
   private render() {
     const t = this.session.transcript;
+    // Remember the commands Claude Code listed, for the next conversation here.
+    if (t.slashCommands.length && t.slashCommands !== this.rememberedCommands) {
+      this.rememberedCommands = t.slashCommands;
+      localStorage.setItem(this.commandsKey(), JSON.stringify(t.slashCommands));
+    }
     const busy = this.session.busy;
     this.sendButton.innerHTML = busy ? icons.stopCircle : icons.send;
     this.sendButton.classList.toggle("stop", busy);

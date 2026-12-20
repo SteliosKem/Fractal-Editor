@@ -77,6 +77,8 @@ export class Transcript {
   activity: Activity = "idle";
   sessionId: string | null = null;
   model: string | null = null;
+  /** The slash commands Claude Code has (system/init); not saved. */
+  slashCommands: string[] = [];
   /** Bumped on every change, so the view can skip identical renders. */
   version = 0;
 
@@ -180,6 +182,8 @@ export class Transcript {
         if (message.subtype === "init") {
           this.sessionId = str(message.session_id) ?? this.sessionId;
           this.model = str(message.model) ?? this.model;
+          if (Array.isArray(message.slash_commands))
+            this.slashCommands = message.slash_commands.filter((c): c is string => typeof c === "string");
         } else if (message.subtype === "status" && message.status === "requesting" && this.activity !== "waiting") {
           this.activity = "thinking";
         }

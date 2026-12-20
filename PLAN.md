@@ -271,9 +271,26 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   edited files open in a tab marked ✦. Further edits to the same file join
   the same review. Rejecting is an ordinary undoable edit (the file shows
   as Edited until saved).
-- Next: answer
-  Claude's multiple-choice questions (AskUserQuestion) in the panel;
-  @-mention files; images; slash commands.
+- Claude's questions (AskUserQuestion, a permission request like any
+  tool's): each question with its options (one, or any number), a field
+  for an answer of one's own, Skip / Send; the answers go back as the
+  tool's input (`answers`: question → label(s)) and stay in the
+  transcript.
+- @-mentions: `@` in the message lists the workspace's files (recent ones
+  before anything is typed); choosing one writes `@relative/path` (quoted
+  with spaces), which Claude Code reads into the message itself.
+- Images: attach button, paste, or drop image files on the panel (PNG,
+  JPEG, GIF, WebP up to 5 MB, ten a message); thumbnails over the field
+  and in the conversation; sent as image content blocks.
+- Slash commands: `/` at the start lists the commands Claude Code reported
+  at its last start in this folder (built-ins, the project's
+  .claude/commands, skills; a few built-ins before it has ever started);
+  Claude Code runs them headless.
+- All four checked against Claude Code 2.1.353 (questions answered, a
+  mention read without a tool, an image described, a project command run)
+  and covered by the e2e.
+- Next: descriptions for every command (the SDK's `initialize` control
+  request lists them).
 
 ## Welcome screen and New Project ✅
 - File › New Project… (⇧⌘N): name + location (remembered; default
