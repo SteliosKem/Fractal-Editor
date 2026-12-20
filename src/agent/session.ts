@@ -98,6 +98,21 @@ export class AgentSession {
     await this.write(this.id, { type: "control_response", response: { subtype: "success", request_id: requestId, response } });
   }
 
+  /**
+   * Answer Claude's questions (AskUserQuestion): `answers` maps each
+   * question's text to the answer. The tool's input keeps them, so the
+   * transcript shows what was answered.
+   */
+  async answerQuestions(requestId: string, answers: Record<string, string>) {
+    const tool = this.transcript.pendingApprovals().find((t) => t.approval!.requestId === requestId);
+    if (!tool || this.id === null) return;
+    tool.input = { ...tool.input, answers };
+    const response = { behavior: "allow", updatedInput: tool.input, toolUseID: tool.id };
+    this.transcript.answered(requestId, true);
+    this.changed();
+    await this.write(this.id, { type: "control_response", response: { subtype: "success", request_id: requestId, response } });
+  }
+
   /** Stop the current turn (the conversation stays). */
   async interrupt() {
     if (this.id === null) return;

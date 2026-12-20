@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AgentSession, tauriBackend, type AgentBackend, type PermissionMode } from "../agent/session";
 import { Transcript, type Item } from "../agent/transcript";
 import { renderMarkdown } from "../agent/markdown";
+import { answersFor, choose, givenAnswers, questionsOf, typeOther, type Choice } from "../agent/questions";
 import { icon, icons } from "./icons";
 import { fileIcon } from "./fileicons";
 
@@ -66,6 +67,8 @@ export class AgentPanel {
   private readonly title = $("agent-title");
   /** Rendered elements by item, with the signature they were built from. */
   private rendered = new WeakMap<Item, { sig: string; el: HTMLElement }>();
+  /** Choices so far on Claude's open questions, by request (kept across re-renders). */
+  private choices = new Map<string, Choice[]>();
   private problem: string | null = null;
   private checked = false;
   private includeContext = localStorage.getItem(CONTEXT_KEY) !== "off";
@@ -427,7 +430,9 @@ export class AgentPanel {
       activity === "starting"
         ? "Starting Claude Code…"
         : activity === "waiting"
-          ? "Waiting for your approval"
+          ? t.pendingApprovals().every((tool) => tool.name === "AskUserQuestion")
+            ? "Claude has a question"
+            : "Waiting for your approval"
           : activity === "writing"
             ? "Writing…"
             : activity === "tool"
@@ -521,7 +526,8 @@ export class AgentPanel {
     const waiting = tool.approval?.state === "pending";
     el.className = `agent-tool ${tool.status}` + (waiting ? " waiting" : "");
     // Keep a row the user opened open; open rows that need an answer.
-    el.open = waiting || (previous instanceof HTMLDetailsElement && previous.open) || tool.name === "ExitPlanMode";
+    el.open =
+      waiting || (previous instanceof HTMLDetailsElement && previous.open) || tool.name === "ExitPlanMode" || tool.name === "AskUserQuestion";
 
     const summary = document.createElement("summary");
     const status = document.createElement("span");
@@ -554,10 +560,147 @@ export class AgentPanel {
     summary.append(status, verbEl, whatEl, chevron);
     el.append(summary);
 
+    if (tool.name === "AskUserQuestion") {
+      el.append(this.questions(tool, waiting));
+      return el;
+    }
     if (tool.name === "TodoWrite") el.append(todos(tool.input));
     el.append(this.toolBody(tool));
     if (waiting) el.append(this.approval(tool));
     return el;
+  }
+
+  /**
+   * Claude's questions: while waiting, each with its options (one, or any
+   * number for multiple choice) and a field for an answer of one's own;
+   * afterwards, the answers given.
+   */
+  private questions(tool: ToolItem, waiting: boolean): HTMLElement {
+    const questions = questionsOf(tool.input);
+    const box = document.createElement("div");
+    box.className = "agent-questions";
+    if (!waiting) {
+      const answers = givenAnswers(tool.input);
+      for (const q of questions) {
+        const row = document.createElement("div");
+        row.className = "answered";
+        const question = document.createElement("div");
+        question.className = "question";
+        question.textContent = q.question;
+        const answer = document.createElement("div");
+        answer.className = "answer";
+        answer.textContent = answers[q.question] ?? (tool.approval?.state === "denied" ? "Not answered" : "…");
+        row.append(question, answer);
+        box.append(row);
+      }
+      return box;
+    }
+    const requestId = tool.approval!.requestId;
+    const choices = this.choices.get(requestId) ?? questions.map(() => ({ chosen: [], other: "" }));
+    this.choices.set(requestId, choices);
+    const send = document.createElement("button");
+    const refresh = () => {
+      send.disabled = answersFor(questions, choices) === null;
+    };
+    questions.forEach((q, i) => {
+      const card = document.createElement("div");
+      card.className = "agent-question";
+      if (q.header) {
+        const header = document.createElement("span");
+        header.className = "header";
+        header.textContent = q.header;
+        card.append(header);
+      }
+      const text = document.createElement("div");
+      text.className = "question";
+      text.textContent = q.question;
+      card.append(text);
+      if (q.multiSelect) {
+        const hint = document.createElement("div");
+        hint.className = "hint";
+        hint.textContent = "Choose any number.";
+        card.append(hint);
+      }
+      const list = document.createElement("div");
+      list.className = "options";
+      list.setAttribute("role", q.multiSelect ? "group" : "radiogroup");
+      const buttons: HTMLButtonElement[] = [];
+      const other = document.createElement("input");
+      const show = () => {
+        buttons.forEach((b, n) => {
+          const on = choices[i].chosen.includes(q.options[n].label);
+          b.classList.toggle("chosen", on);
+          b.setAttribute("aria-checked", String(on));
+        });
+        other.value = choices[i].other;
+        refresh();
+      };
+      for (const option of q.options) {
+        const b = document.createElement("button");
+        b.className = "option" + (q.multiSelect ? " multi" : "");
+        b.setAttribute("role", q.multiSelect ? "checkbox" : "radio");
+        const label = document.createElement("span");
+        label.className = "label";
+        label.textContent = option.label;
+        b.append(label);
+        if (option.description) {
+          const description = document.createElement("span");
+          description.className = "description";
+          description.textContent = option.description;
+          b.append(description);
+        }
+        b.addEventListener("click", (e) => {
+          e.preventDefault();
+          choices[i] = choose(q, choices[i], option.label);
+          show();
+        });
+        buttons.push(b);
+        list.append(b);
+      }
+      other.type = "text";
+      other.className = "other";
+      other.placeholder = "Other…";
+      other.setAttribute("aria-label", `Your own answer to: ${q.question}`);
+      other.addEventListener("input", () => {
+        choices[i] = typeOther(q, choices[i], other.value);
+        const caret = other.selectionStart;
+        show();
+        other.setSelectionRange(caret, caret);
+      });
+      other.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !send.disabled) {
+          e.preventDefault();
+          send.click();
+        }
+      });
+      list.append(other);
+      card.append(list);
+      box.append(card);
+      show();
+    });
+    const buttons = document.createElement("div");
+    buttons.className = "buttons";
+    const skip = document.createElement("button");
+    skip.textContent = "Skip";
+    skip.title = "Don't answer; Claude carries on without";
+    skip.addEventListener("click", (e) => {
+      e.preventDefault();
+      this.choices.delete(requestId);
+      void this.session.answer(requestId, false);
+    });
+    send.textContent = questions.length > 1 ? "Send Answers" : "Send Answer";
+    send.className = "primary";
+    send.addEventListener("click", (e) => {
+      e.preventDefault();
+      const answers = answersFor(questions, choices);
+      if (!answers) return;
+      this.choices.delete(requestId);
+      void this.session.answerQuestions(requestId, answers);
+    });
+    buttons.append(skip, send);
+    box.append(buttons);
+    refresh();
+    return box;
   }
 
   private toolBody(tool: ToolItem): HTMLElement {
@@ -731,6 +874,11 @@ export function describe(
       return { verb: "Agent", what: s(input.description) };
     case "ExitPlanMode":
       return { verb: "Plan", what: "" };
+    case "AskUserQuestion": {
+      const questions = Array.isArray(input.questions) ? (input.questions as { question?: unknown }[]) : [];
+      const first = s(questions[0]?.question);
+      return { verb: "Question", what: questions.length > 1 ? `${first} (+${questions.length - 1} more)` : first };
+    }
     default:
       return { verb: tool.name.replace(/^mcp__([^_]+)__/, "$1: "), what: "" };
   }
