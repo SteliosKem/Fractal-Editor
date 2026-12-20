@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { type CompilerInfo, missingToolsMessage } from "./build-tools";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -22,7 +23,11 @@ interface Row {
   label: string;
   controls: Control[];
   note?: string;
+  /** Shown only on Windows (e.g. the window backdrop, which is Windows 11's). */
+  windowsOnly?: boolean;
 }
+
+const isWindows = navigator.userAgent.includes("Windows");
 
 interface Pane {
   id: string;
@@ -47,6 +52,22 @@ const panes: Pane[] = [
         controls: [
           { kind: "segmented", key: "theme", options: [["system", "System"], ["light", "Light"], ["dark", "Dark"]] },
         ],
+      },
+      {
+        label: "Window background:",
+        controls: [
+          {
+            kind: "segmented",
+            key: "windowBackdrop",
+            options: [
+              ["mica", "Mica"],
+              ["acrylic", "Acrylic"],
+              ["none", "None"],
+            ],
+          },
+        ],
+        note: "Behind the navigator and agent panel. Mica takes its tint from your desktop wallpaper and costs next to nothing. Acrylic blurs the windows behind it, which keeps the graphics card busy (games feel it).",
+        windowsOnly: true,
       },
     ],
   },
@@ -259,7 +280,7 @@ function showPane(id: string) {
 
   syncers.length = 0;
   paneEl.replaceChildren(
-    ...pane.rows.map((row) => {
+    ...pane.rows.filter((row) => isWindows || !row.windowsOnly).map((row) => {
       const el = document.createElement("div");
       el.className = "row";
       const label = document.createElement("div");
@@ -385,13 +406,12 @@ function renderControl(control: Control): Node {
         if (setting === asked) return;
         asked = setting;
         status.textContent = "Looking…";
-        void invoke<{ path: string | null; problem: string | null }>("find_fractal_compiler", { setting }).then(
-          ({ path, problem }) => {
-            if (asked !== setting) return;
-            status.textContent = path ? `Using ${path}` : (problem ?? "Not found.");
-            status.classList.toggle("warning", !path);
-          },
-        );
+        void invoke<CompilerInfo>("find_fractal_compiler", { setting }).then(({ path, problem, missing }) => {
+          if (asked !== setting) return;
+          const found = path ? `Using ${path}` : (problem ?? "Not found.");
+          status.textContent = missing.length ? `${found} ${missingToolsMessage(missing)}` : found;
+          status.classList.toggle("warning", !path || missing.length > 0);
+        });
       });
       return status;
     }

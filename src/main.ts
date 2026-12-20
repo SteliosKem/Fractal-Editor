@@ -134,11 +134,28 @@ document.documentElement.classList.toggle("mac", isMac);
 /** Windows: no window frame or native menu; the page draws the title bar and menus. */
 const isWindows = navigator.userAgent.includes("Windows");
 document.documentElement.classList.toggle("windows", isWindows);
-// Windows 11: the window has a translucent backdrop (src-tauri/src/backdrop.rs);
-// let it show through as macOS's vibrancy does. Off where it couldn't be applied.
-if (isWindows) {
-  void invoke<boolean>("window_backdrop")
-    .then((on) => document.documentElement.classList.toggle("backdrop", on))
+// A 1x display (most Windows monitors at 100%): icons drawn for Retina blur
+// there unless they sit on whole pixels (see html.lowdpi in styles.css).
+const lowDpi = matchMedia("(resolution < 1.5dppx)");
+const syncDpi = () => document.documentElement.classList.toggle("lowdpi", lowDpi.matches);
+syncDpi();
+lowDpi.addEventListener("change", syncDpi);
+/**
+ * Windows 11: put the chosen backdrop (Mica / acrylic / none) behind the window
+ * (src-tauri/src/backdrop.rs) and let it show through as macOS's vibrancy
+ * does; acrylic also gets a darkening tint. Stays solid where it can't be applied.
+ */
+let appliedBackdrop: Settings["windowBackdrop"] | null = null;
+function applyBackdrop(kind: Settings["windowBackdrop"]) {
+  if (!isWindows || kind === appliedBackdrop) return;
+  appliedBackdrop = kind;
+  void invoke<boolean>("set_window_backdrop", { kind })
+    .then((on) => {
+      if (appliedBackdrop !== kind) return; // changed again meanwhile
+      const root = document.documentElement.classList;
+      root.toggle("backdrop", on);
+      root.toggle("acrylic", on && kind === "acrylic");
+    })
     .catch(() => {});
 }
 /** Windows' title bar: the menu bar and window buttons (null elsewhere: the native ones are used). */
@@ -1266,6 +1283,7 @@ function applySettings(next: Settings) {
     next.fractalStdForFiles !== settings.fractalStdForFiles;
   settings = next;
   applyAppearance(next);
+  applyBackdrop(next.windowBackdrop);
   editor.applySettings(next);
   if (gitReady && split.isOpen) split.reconfigure();
   const font = next.fontFamily ? `${next.fontFamily}, monospace` : undefined;

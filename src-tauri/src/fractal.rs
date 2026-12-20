@@ -89,6 +89,25 @@ pub struct CheckResult {
 pub struct CompilerInfo {
     path: Option<PathBuf>,
     problem: Option<String>,
+    /// Programs a build runs that aren't on the search path (BUILD_TOOLS).
+    missing: Vec<&'static str>,
+}
+
+/// What the compiler runs to make an executable (Sequence.cpp): `nasm` to
+/// assemble its output, then `gcc` to link it with the C runtime. Checking
+/// works without them; building doesn't.
+const BUILD_TOOLS: [&str; 2] = ["nasm", "gcc"];
+
+/// The BUILD_TOOLS not found in `dirs`.
+fn missing_tools(dirs: &[PathBuf]) -> Vec<&'static str> {
+    BUILD_TOOLS
+        .into_iter()
+        .filter(|tool| {
+            !dirs
+                .iter()
+                .any(|dir| is_executable(&dir.join(exe_name(tool))))
+        })
+        .collect()
 }
 
 // ---------- Finding the compiler ----------
@@ -108,7 +127,7 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 
 /// Folders to look in (the login shell's PATH and install folders; see env.rs).
 pub(crate) fn search_dirs() -> Vec<PathBuf> {
-    crate::env::path_dirs().to_vec()
+    crate::env::path_dirs()
 }
 
 pub(crate) fn expand_home(path: &str) -> PathBuf {
@@ -876,20 +895,27 @@ pub fn fractal_build_dir<R: tauri::Runtime>(
 /// Which compiler this setting would use, or why none (for the settings window).
 #[tauri::command]
 pub async fn find_fractal_compiler(setting: String) -> CompilerInfo {
-    tauri::async_runtime::spawn_blocking(move || match usable_compiler(&setting, &search_dirs()) {
-        Ok(path) => CompilerInfo {
-            path: Some(path),
-            problem: None,
-        },
-        Err(problem) => CompilerInfo {
-            path: None,
-            problem: Some(problem),
-        },
+    tauri::async_runtime::spawn_blocking(move || {
+        let dirs = search_dirs();
+        let missing = missing_tools(&dirs);
+        match usable_compiler(&setting, &dirs) {
+            Ok(path) => CompilerInfo {
+                path: Some(path),
+                problem: None,
+                missing,
+            },
+            Err(problem) => CompilerInfo {
+                path: None,
+                problem: Some(problem),
+                missing,
+            },
+        }
     })
     .await
     .unwrap_or(CompilerInfo {
         path: None,
         problem: Some("Couldn't look for the compiler.".into()),
+        missing: Vec::new(),
     })
 }
 
@@ -1161,6 +1187,23 @@ mod tests {
         let d = parse_output(output, "let é = 1;\nlast");
         assert_eq!((d[0].line, d[0].col, d[0].len), (1, 5, 2));
         assert_eq!((d[1].line, d[1].col, d[1].len), (2, 4, 0));
+    }
+
+    #[test]
+    fn names_the_build_tools_that_are_missing() {
+        let dir = std::env::temp_dir().join(format!("fractal-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dirs = [dir.clone()];
+        assert_eq!(missing_tools(&dirs), vec!["nasm", "gcc"]);
+        let nasm = dir.join(exe_name("nasm"));
+        std::fs::write(&nasm, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&nasm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(missing_tools(&dirs), vec!["gcc"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

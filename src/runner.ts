@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { type CompilerInfo, missingToolsMessage } from "./build-tools";
 import type { TabbedEditor } from "./editor/tabbed";
 import { baseName } from "./editor/buffer";
 import { isFractalFile } from "./checker";
@@ -135,11 +136,11 @@ export class Runner {
     const target = debug ? { ...found, args: [...found.args, "-g"] } : found;
     this.target = target;
 
-    const { path: compiler, problem } = await invoke<{ path: string | null; problem: string | null }>(
-      "find_fractal_compiler",
-      { setting: this.deps.settings().fractalCompiler },
-    );
+    const { path: compiler, problem, missing } = await invoke<CompilerInfo>("find_fractal_compiler", {
+      setting: this.deps.settings().fractalCompiler,
+    });
     if (!compiler) return this.fail(problem ?? "The Fractal compiler wasn't found.");
+    if (missing.length) return this.fail(missingToolsMessage(missing));
 
     // Like Xcode: save edited files before building.
     if (!(await this.saveFiles(target))) return this.fail("Build cancelled: a file couldn't be saved.");

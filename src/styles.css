@@ -24,19 +24,38 @@ html, body {
 
 /* On macOS the window itself is translucent (vibrancy); let it show through. */
 html.mac, html.mac body { background: transparent; }
-/* Windows 11 has the same, as an acrylic backdrop (src-tauri/src/backdrop.rs), tinted darker. */
-html.windows.backdrop { background: transparent; }
-html.windows.backdrop body { background: var(--backdrop-tint); }
+/* Windows 11 has the same, as Mica or acrylic (src-tauri/src/backdrop.rs);
+   acrylic is lighter, so it gets a darkening tint. */
+html.windows.backdrop, html.windows.backdrop body { background: transparent; }
+html.windows.backdrop.acrylic body { background: var(--backdrop-tint); }
 /* WebView2 draws text without ClearType on a transparent layer, which is soft
    at 100% scaling. The editor column is opaque: give it a layer of its own so
    its text gets ClearType back. (opacity, not transform: a transform would
-   become the containing block of the editor's position: fixed tooltips.) */
-html.windows.backdrop #main { will-change: opacity; }
+   become the containing block of the editor's position: fixed tooltips.)
+   The layer must be opaque to its edges, so the dividing line is a solid
+   border inside it rather than a shadow outside. */
+html.windows.backdrop #main {
+  will-change: opacity;
+  box-shadow: none;
+  border-left: 1px solid color-mix(in srgb, var(--editor-bg), #000 var(--separator-strength));
+}
 
 #app {
   display: flex;
   height: 100vh;
 }
+
+/* On a 1x display (html.lowdpi, set in main.ts) an icon is sharp only when
+   its 16-unit grid maps onto whole pixels: draw the 16-unit icons at 16px
+   (not 15px, or 15px centred in 18px, which lands on half pixels), and their
+   outlines 1px wide (1.2–1.6 smear over two pixels). Retina keeps the rest. */
+html.lowdpi .tool-button svg { width: 20px; height: 16px; }
+html.lowdpi .run-buttons .tool-button svg,
+html.lowdpi #agent-header .tool-button svg,
+html.lowdpi .nav-tab .icon,
+html.lowdpi .find-file-header .icon { width: 16px; height: 16px; }
+html.lowdpi svg[viewBox^="0 0 "][viewBox$=" 16"][stroke="currentColor"],
+html.lowdpi svg[viewBox^="0 0 "][viewBox$=" 16"] [stroke="currentColor"] { stroke-width: 1px; }
 
 /* ---------- Sidebar (navigator) ---------- */
 #sidebar {
@@ -2246,13 +2265,15 @@ html.windows {
   --menu-hover: rgba(0, 0, 0, 0.06);
   /* Lines between panels: fainter than macOS's, as Windows 11 draws them. */
   --separator: rgba(0, 0, 0, 0.06);
-  /* Laid over the acrylic backdrop, to darken it. */
+  --separator-strength: 6%; /* the same, mixed into a solid colour */
+  /* Laid over the Mica backdrop, to darken it. */
   --backdrop-tint: rgba(0, 0, 0, 0.04);
 }
 html.windows[data-theme="dark"] {
   --menu-bg: #2c2c2c;
   --menu-hover: rgba(255, 255, 255, 0.08);
   --separator: rgba(0, 0, 0, 0.22);
+  --separator-strength: 22%;
   --backdrop-tint: rgba(16, 16, 18, 0.5);
 }
 #titlebar[hidden] { display: none; }

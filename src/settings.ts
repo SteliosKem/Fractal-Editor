@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 /** Mirrors `Settings` in src-tauri/src/settings.rs (settings.json). */
 export interface Settings {
   theme: "system" | "light" | "dark";
+  /** Windows 11: what shows behind the navigator and agent panel (src-tauri/src/backdrop.rs). */
+  windowBackdrop: "mica" | "acrylic" | "none";
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
@@ -40,6 +42,7 @@ export interface Settings {
 
 export const defaultSettings: Settings = {
   theme: "system",
+  windowBackdrop: "mica",
   fontFamily: "",
   fontSize: 13,
   lineHeight: 1.55,

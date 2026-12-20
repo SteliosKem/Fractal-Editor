@@ -4,21 +4,26 @@
 //! tools installed with Homebrew etc. — the compiler, and the `nasm` / `gcc`
 //! it calls — wouldn't be found. Like VS Code, we ask the user's login shell
 //! for its PATH once and use that, plus the usual install folders.
+//!
+//! On Windows the counterpart is the PATH in the registry (see registry_path).
 
-use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+#[cfg(not(windows))]
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
+#[cfg(not(windows))]
 const MARKER: &str = "__FRACTAL_EDITOR_PATH__";
+#[cfg(not(windows))]
 const SHELL_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// PATH from `$SHELL -ilc`, or `None` if it can't be read in time.
+#[cfg(not(windows))]
 fn login_shell_path() -> Option<String> {
-    if cfg!(windows) {
-        return None;
-    }
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty())?;
     let mut child = Command::new(shell)
         .args(["-ilc", &format!("printf '{MARKER}%s{MARKER}' \"$PATH\"")])
@@ -57,30 +62,87 @@ fn extra_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Search folders in order: login shell PATH, our own PATH, install folders.
-pub fn path_dirs() -> &'static [PathBuf] {
-    static DIRS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        let login = login_shell_path();
-        let own = std::env::var_os("PATH");
-        let lists = login
-            .as_deref()
-            .map(std::env::split_paths)
-            .into_iter()
-            .flatten();
-        let own_dirs = own
-            .as_deref()
-            .map(std::env::split_paths)
-            .into_iter()
-            .flatten();
-        for dir in lists.chain(own_dirs).chain(extra_dirs()) {
-            if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
-                dirs.push(dir);
+/// Windows: PATH as it is set now (machine, then user), from the registry.
+/// Our own PATH is a copy from when the app started (or from the terminal
+/// that started `tauri dev`), so a tool installed since — nasm, gcc — would
+/// be missing from it until every parent process restarted. Installers write
+/// the registry, so reading it each time sees them at once.
+#[cfg(windows)]
+fn registry_path() -> Option<String> {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    /// A string value; REG_EXPAND_SZ comes back with its %VARIABLES% expanded.
+    fn read(root: HKEY, key: PCWSTR) -> Option<String> {
+        let mut buf: Vec<u16> = Vec::new();
+        // The size can change between asking and reading: try again then.
+        for _ in 0..3 {
+            let mut size = (buf.len() * 2) as u32;
+            let data = (!buf.is_empty()).then(|| buf.as_mut_ptr().cast());
+            // SAFETY: `data` points to `size` writable bytes (or is None).
+            let result = unsafe {
+                RegGetValueW(root, key, w!("Path"), RRF_RT_REG_SZ, None, data, Some(&mut size))
+            };
+            if result.is_ok() && data.is_some() {
+                // The string ends at its NUL: when %VARIABLES% were expanded
+                // the size reported can be past it.
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                return Some(String::from_utf16_lossy(&buf[..end]));
             }
+            if result.is_err() && data.is_none() {
+                return None; // no such value
+            }
+            buf.resize(size as usize / 2 + 64, 0);
         }
-        dirs
-    });
-    &DIRS
+        None
+    }
+
+    let machine = read(
+        HKEY_LOCAL_MACHINE,
+        w!(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    );
+    let user = read(HKEY_CURRENT_USER, w!("Environment"));
+    let parts: Vec<String> = machine.into_iter().chain(user).collect();
+    (!parts.is_empty()).then(|| parts.join(";"))
+}
+
+/// The user's PATH as their system has it: the login shell's (read once, it
+/// is slow) or, on Windows, the registry's (read each time, it is quick).
+fn system_path() -> Option<String> {
+    #[cfg(windows)]
+    {
+        registry_path()
+    }
+    #[cfg(not(windows))]
+    {
+        static LOGIN: LazyLock<Option<String>> = LazyLock::new(login_shell_path);
+        LOGIN.clone()
+    }
+}
+
+/// Search folders in order: the system's PATH, our own PATH, install folders.
+pub fn path_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let system = system_path();
+    let own = std::env::var_os("PATH");
+    let lists = system
+        .as_deref()
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten();
+    let own_dirs = own
+        .as_deref()
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten();
+    for dir in lists.chain(own_dirs).chain(extra_dirs()) {
+        if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
 }
 
 /// The PATH value for programs we start.
@@ -91,7 +153,7 @@ pub fn path_var() -> std::ffi::OsString {
 /// Resolve it early (it runs the login shell) so the first build doesn't wait.
 pub fn warm_up() {
     std::thread::spawn(|| {
-        path_dirs();
+        system_path();
     });
 }
 
@@ -99,6 +161,18 @@ pub fn warm_up() {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_registry_path() {
+        let path = registry_path().expect("registry PATH");
+        // Expanded: %SystemRoot% → C:\Windows.
+        assert!(!path.contains("%SystemRoot%"), "{path}");
+        assert!(path.to_lowercase().contains(r"\windows\system32"), "{path}");
+        // A NUL would stop every program we start (Command refuses it).
+        assert!(!path.contains('\0'));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn path_includes_our_own_path_and_install_folders() {
         let dirs = path_dirs();

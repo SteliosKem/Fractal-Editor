@@ -88,7 +88,7 @@ fn candidates(setting: &str, dirs: &[PathBuf], home: Option<&Path>) -> Vec<PathB
 
 fn find_claude(setting: &str) -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let list = candidates(setting, crate::env::path_dirs(), home.as_deref());
+    let list = candidates(setting, &crate::env::path_dirs(), home.as_deref());
     if let Some(found) = list.iter().find(|p| is_executable(p)) {
         return Ok(found.clone());
     }

@@ -87,14 +87,15 @@ pub fn run() {
             app.manage(menu::DetachedMenu(menu::build(app.handle())?));
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
-                backdrop::apply(&window);
+                let kind = app.state::<settings::SettingsStore>().current().window_backdrop;
+                backdrop::apply(&window, kind);
             }
             env::warm_up();
             open::queue(app.handle(), open::paths_from_args());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            backdrop::window_backdrop,
+            backdrop::set_window_backdrop,
             commands::fs::read_file,
             commands::fs::write_file,
             commands::fs::watch_files,

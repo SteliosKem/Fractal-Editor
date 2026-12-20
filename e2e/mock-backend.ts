@@ -489,7 +489,7 @@ mockIPC(
       case "list_recovered":
         return [];
       case "find_fractal_compiler":
-        return { path: "/fake/Fractal", problem: null };
+        return { path: "/fake/Fractal", problem: null, missing: [] };
       case "debug_permission":
         return true;
       case "debug_start":

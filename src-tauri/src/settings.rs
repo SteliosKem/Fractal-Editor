@@ -27,6 +27,19 @@ pub enum Theme {
     Dark,
 }
 
+/// What shows behind the navigator and agent panel on Windows 11 (see backdrop.rs).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowBackdrop {
+    /// Tinted by the desktop wallpaper; costs next to nothing.
+    #[default]
+    Mica,
+    /// The windows behind, blurred live; heavier on the GPU.
+    Acrylic,
+    /// A solid colour.
+    None,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum DiagnosticsMode {
@@ -42,6 +55,8 @@ pub enum DiagnosticsMode {
 pub struct Settings {
     /// "system", "light" or "dark".
     pub theme: Theme,
+    /// Windows 11: "mica", "acrylic" or "none" behind the side panels.
+    pub window_backdrop: WindowBackdrop,
     /// Editor font; empty uses the system monospace font (SF Mono on macOS).
     pub font_family: String,
     pub font_size: f64,
@@ -93,6 +108,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::System,
+            window_backdrop: WindowBackdrop::Mica,
             font_family: String::new(),
             font_size: 13.0,
             line_height: 1.55,
