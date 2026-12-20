@@ -1166,15 +1166,15 @@ try {
     try {
       await fresh.goto("http://localhost:5199/e2e/app.html");
       await fresh.waitForSelector("#editor .cm-breakpoint-gutter");
-      // Click the breakpoint gutter on line 3 (`let x`) and line 1 (unverified: no code there).
+      // Click the breakpoint gutter on line 4 (`return …`, after `let x`) and line 1 (unverified: no code there).
       const gutterRow = (n) => fresh.locator("#editor .cm-breakpoint-gutter .cm-gutterElement").nth(n);
-      await gutterRow(3).click(); // the first element is the spacer
+      await gutterRow(4).click(); // the first element is the spacer
       await gutterRow(1).click();
       assert.equal(await fresh.locator("#editor .cm-breakpoint").count(), 2);
       await fresh.evaluate(() => window.__test.emit("menu", "debug"));
       await fresh.waitForFunction(() => /Paused \(breakpoint\) in main/.test(document.querySelector("#debug-status")?.textContent ?? ""), null, { timeout: 8000 });
       const sent = await fresh.evaluate(() => window.__test.debugRequests.map(([c, a]) => (c === "setBreakpoints" ? `${c} ${a.breakpoints.map((b) => b.line).join(",")}` : c)));
-      assert.deepEqual(sent.slice(0, 3), ["launch", "setBreakpoints 1,3", "configurationDone"]);
+      assert.deepEqual(sent.slice(0, 3), ["launch", "setBreakpoints 1,4", "configurationDone"]);
       const launch = await fresh.evaluate(() => window.__test.debugRequests[0][1]);
       assert.equal(launch.program, "/cache/builds/main/main");
       assert.ok((await fresh.evaluate(() => window.__test.commands.map((c) => c.join(" ")))).some((c) => c.includes(" -g")), "a -g build");
@@ -1182,7 +1182,7 @@ try {
       assert.equal(await fresh.locator("#editor .cm-breakpoint.unverified").count(), 1);
       // The execution point, the stack, the variables.
       await fresh.waitForSelector("#editor .cm-execution-line");
-      assert.match(await fresh.locator("#editor .cm-execution-line").textContent(), /let x: i32 = 5;/);
+      assert.match(await fresh.locator("#editor .cm-execution-line").textContent(), /return undefinedName;/);
       assert.deepEqual(await fresh.locator(".debug-frame .debug-frame-name").allTextContents(), ["main", "start"]);
       await fresh.waitForSelector(".debug-var");
       assert.deepEqual(await fresh.locator(".debug-var").allTextContents(), ["x5i32"]);
@@ -1190,14 +1190,14 @@ try {
       // Step over: the next line.
       await fresh.evaluate(() => window.__test.emit("menu", "debug-step-over"));
       await fresh.waitForFunction(() => /Paused \(step\)/.test(document.querySelector("#debug-status")?.textContent ?? ""));
-      await fresh.waitForFunction(() => /return undefinedName/.test(document.querySelector("#editor .cm-execution-line")?.textContent ?? ""));
+      await fresh.waitForFunction(() => /^\s*}\s*$/.test(document.querySelector("#editor .cm-execution-line")?.textContent ?? ""));
       // Continue: the program prints and ends; the execution point goes away.
       await fresh.evaluate(() => window.__test.emit("menu", "debug-continue"));
       await fresh.waitForFunction(() => /Debugging ended/.test(document.querySelector("#debug-status")?.textContent ?? ""));
       assert.equal(await fresh.locator("#editor .cm-execution-line").count(), 0);
       // Breakpoints stay (and are remembered).
       assert.equal(await fresh.locator("#editor .cm-breakpoint").count(), 2);
-      assert.match(await fresh.evaluate(() => localStorage.getItem("breakpoints")), /main\.frc.*\[1,3\]|main\.frc.*\[3,1\]/);
+      assert.match(await fresh.evaluate(() => localStorage.getItem("breakpoints")), /main\.frc.*\[1,4\]|main\.frc.*\[4,1\]/);
     } finally {
       await fresh.close();
     }

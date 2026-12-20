@@ -24,6 +24,8 @@ export const icons = {
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M1.5 9.5h13"/></svg>',
   play:
     '<svg viewBox="0 0 16 16"><path d="M4.5 2.8v10.4a.6.6 0 0 0 .9.5l8.3-5.2a.6.6 0 0 0 0-1L5.4 2.3a.6.6 0 0 0-.9.5z" fill="currentColor"/></svg>',
+  bug:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M5.5 5.6a2.5 2.5 0 0 1 5 0"/><rect x="4.7" y="5.8" width="6.6" height="8" rx="3.3"/><path d="M8 8v5.6M4.7 8.2 2.4 6.8M4.6 10.2H2M4.9 12.1l-2.2 1.6M11.3 8.2l2.3-1.4M11.4 10.2H14M11.1 12.1l2.2 1.6M6 3.4 4.9 2.2M10 3.4l1.1-1.2"/></svg>',
   stop:
     '<svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor"/></svg>',
   // Debugger controls (Xcode's debug bar).

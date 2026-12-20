@@ -793,8 +793,10 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 .run-buttons { display: flex; gap: 2px; margin-right: 12px; }
 .run-buttons .tool-button svg { width: 15px; height: 15px; }
 #run-button { color: var(--run-green); }
+#debug-button { color: var(--accent); }
 #stop-button { color: var(--syn-invalid); }
 #run-button:hover { color: var(--run-green); background: color-mix(in srgb, var(--run-green) 16%, transparent); }
+#debug-button:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 #stop-button:hover { color: var(--syn-invalid); background: color-mix(in srgb, var(--syn-invalid) 14%, transparent); }
 #run-button:disabled, #stop-button:disabled { color: var(--label-2); opacity: 0.35; }
 .run-buttons .tool-button:disabled:hover { background: none; }

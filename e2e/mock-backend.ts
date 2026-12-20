@@ -89,7 +89,7 @@ function debugRequest(command: string, args: any): unknown {
     case "stackTrace":
       return {
         stackFrames: [
-          { id: 1, name: "main", line: debugLine, source: { path: "/p/main.frc" } },
+          { id: 1, name: "main.While1", line: debugLine, source: { path: "/p/main.frc" } },
           { id: 2, name: "start", line: 0 },
         ],
       };

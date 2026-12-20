@@ -45,6 +45,21 @@ export interface DebugDeps {
 
 const LEVELS = 64;
 
+
+/**
+ * The debug map's function for a frame. LLDB names a frame after the
+ * nearest symbol, and a loop's label is one: `main.While1` is in `main`,
+ * `Counter.add.EndIf3` in `Counter.add`. The longest matching name wins.
+ */
+export function functionOf(map: DebugMap, frameName: string) {
+  const name = frameName.replace(/^_/, "");
+  let best: DebugMap["functions"][number] | undefined;
+  for (const f of map.functions) {
+    if ((name === f.name || name.startsWith(f.name + ".")) && (!best || f.name.length > best.name.length)) best = f;
+  }
+  return best;
+}
+
 export class DebugSession {
   state: DebugState = "idle";
   /** Why it stopped ("breakpoint", "step", …) or how it ended. */
@@ -55,6 +70,7 @@ export class DebugSession {
   private session = 0;
   private threadId = 1;
   private map: DebugMap | null = null;
+
   private unlisten: (() => void) | null = null;
   private initialized: (() => void) | null = null;
   /** Bumped on each stop: older variable reads are dropped. */
@@ -189,7 +205,8 @@ export class DebugSession {
     if (generation !== this.generation) return;
     this.frames = (body.stackFrames ?? []).map((f) => ({
       id: f.id,
-      name: f.name,
+      // `main.While1` (a loop's label) is shown as the function, `main`.
+      name: (this.map && functionOf(this.map, f.name)?.name) ?? f.name,
       path: f.source?.path && /\.frc$/i.test(f.source.path) ? f.source.path : null,
       line: f.line,
     }));
@@ -202,7 +219,7 @@ export class DebugSession {
   private async loadVariables() {
     const generation = this.generation;
     const frame = this.frames[this.selected];
-    const fn = frame && this.map?.functions.find((f) => f.name === frame.name || f.symbol === frame.name || `_${f.name}` === frame.name);
+    const fn = frame && this.map ? functionOf(this.map, frame.name) : undefined;
     if (!frame || !fn) {
       this.variables = [];
       return this.deps.changed();

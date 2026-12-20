@@ -152,6 +152,7 @@ const ui = {
   statusChecker: $("status-checker"),
   activityIssues: $("activity-issues"),
   runButton: $("run-button") as HTMLButtonElement,
+  debugButton: $("debug-button") as HTMLButtonElement,
   stopButton: $("stop-button") as HTMLButtonElement,
   statusEncoding: $("status-encoding"),
   statusLineEnding: $("status-line-ending"),
@@ -2291,8 +2292,10 @@ ui.statusLineEnding.addEventListener("click", () => editor.active?.toggleLineEnd
 ui.statusChecker.addEventListener("click", () => void invoke("open_settings_window"));
 ui.activityIssues.addEventListener("click", () => focusPane("issues"));
 ui.runButton.append(icon("play"));
+ui.debugButton.append(icon("bug"));
 ui.stopButton.append(icon("stop"));
 ui.runButton.addEventListener("click", () => void guard(() => runner.build(true)));
+ui.debugButton.addEventListener("click", () => void guard(() => runner.debug()));
 ui.stopButton.addEventListener("click", () => void guard(() => (debugSession.active ? debugSession.terminate() : runner.stop())));
 
 const togglePanelButton = $("toggle-panel");

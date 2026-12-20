@@ -249,7 +249,7 @@ export async function decode(
 
 /**
  * The variables of a stopped frame: the debug map's for its function that
- * are declared by `line` (later declarations, and shadowed ones, left out),
+ * are declared before `line` (later declarations, and shadowed ones, left out),
  * read through `rbp`.
  */
 export async function frameVariables(
@@ -263,7 +263,8 @@ export async function frameVariables(
   const visible = new Map<string, DebugMapVariable>();
   for (const v of fn.variables) {
     if (v.name.endsWith(".size")) continue; // shown with its array
-    if (v.line > line && v.line !== fn.line) continue;
+    // Stopped *before* `line` runs: a variable declared there isn't set yet.
+    if (v.line >= line && v.line !== fn.line) continue;
     const seen = visible.get(v.name);
     if (!seen || v.line >= seen.line) visible.set(v.name, v);
   }

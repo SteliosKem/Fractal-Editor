@@ -120,7 +120,7 @@ describe("debugger values", () => {
     m.write(RBP - 80n, 8, 0x9000n);
     m.write(0x9000n, 4, 9n);
     const one: DebugMapFunction = { ...fn, variables: [fn.variables[9]] };
-    const [next] = await frameVariables(one, 9, RBP, types, m.read);
+    const [next] = await frameVariables(one, 10, RBP, types, m.read);
     expect(next.value).toBe("0x000000009000");
     const [target] = await next.children!();
     expect(target.name).toBe("@next");
@@ -142,7 +142,7 @@ describe("debugger values", () => {
         { name: "d", type: "f64", line: 3, offset: -16, size: 8, indirect: false },
       ],
     };
-    expect(await flatten(await frameVariables(small, 3, RBP, types, m.read))).toEqual([
+    expect(await flatten(await frameVariables(small, 4, RBP, types, m.read))).toEqual([
       "c: u8 = 65 'A'",
       "b: i8 = -1",
       "f: f32 = 1.5",

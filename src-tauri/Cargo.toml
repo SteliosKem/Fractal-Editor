@@ -40,6 +40,7 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+base64 = "0.23.1"
 tauri = { version = "2", features = ["macos-private-api", "test"] }
 
 # Not needed on macOS, where the OS routes opened files to the running app.

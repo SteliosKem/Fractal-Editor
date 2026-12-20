@@ -553,7 +553,7 @@ compiler-hardening) and `init()` / `destroy()`.
 - **Constructors and destructors:** `init` / `destroy` snippets; `P(args)`
   resolves to the class (compiler symbols too).
 
-## Debugger 🚧
+## Debugger ✅
 - **Compiler (`-g`):** NASM `%line` directives after each line marker (so
   `nasm -g -F dwarf` writes a DWARF line table), no register allocation and
   every parameter stored, and `<name>.debug.json`: each function's variables
@@ -569,10 +569,20 @@ compiler-hardening) and `init()` / `destroy()`.
   compiler's class / enum layouts (objects, arrays, array parameters,
   strings, enums, value-carrying variants, pointers expand). Program output
   goes to Output.
-- **Not yet tried against the real LLDB:** macOS needs Developer Tools
-  access (`sudo DevToolsSecurity -enable`), or an administrator's approval
-  each time. The adapter handshake is tested; the rest is tested with a
-  fake adapter.
+- **Tested against the real LLDB** (with FRACTAL_COMPILER set and Developer
+  Tools access on): a Rust test drives lldb-dap through a session (breakpoint
+  by line, stack, rbp, memory, step, exit code), and a vitest runs the
+  editor's own DebugSession and value decoding on a real program (objects,
+  floats, characters, enums with values, strings, arrays, stepping into a
+  function and its pointer parameter, the caller's frame).
+- **Line tables come from the compiler**, not NASM: NASM's Mach-O DWARF
+  records every file in the .asm's folder and, past a few hundred lines,
+  leaves the table unterminated (LLDB then places no breakpoint at all). With
+  `-g` on macOS the compiler writes `__debug_line` / `__debug_info` /
+  `__debug_abbrev` itself, so breakpoints use the real source paths.
+- Frames named after a loop's label (`main.While1`) are shown as their
+  function; variables declared on the line being stopped at are hidden
+  (not set yet).
 - Next: run it against LLDB; watch expressions; conditional breakpoints;
   globals in the variables view.
 

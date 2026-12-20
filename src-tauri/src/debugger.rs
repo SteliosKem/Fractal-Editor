@@ -332,3 +332,176 @@ mod tests {
         let _ = session.request("disconnect", json!({}));
     }
 }
+
+#[cfg(test)]
+mod real {
+    use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+    use tauri::Listener;
+
+    fn wait_for(events: &Receiver<(String, Value)>, name: &str) -> Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match events.recv_timeout(left) {
+                Ok((event, body)) if event == name => return body,
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        panic!("no '{name}' event from lldb-dap");
+    }
+
+    /// With the real compiler (FRACTAL_COMPILER) and LLDB (Developer Tools
+    /// access on): a -g program stops at a breakpoint by source line, and
+    /// the frame, rbp and memory can be read as the editor does.
+    #[test]
+    fn debugs_a_fractal_program() {
+        let (Ok(compiler), Some(adapter)) = (std::env::var("FRACTAL_COMPILER"), find_adapter())
+        else {
+            return;
+        };
+        if debug_permission() != Some(true) {
+            return;
+        }
+        let dir = std::env::temp_dir().join("fe-debug-real");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("prog.frc");
+        std::fs::write(
+            &source,
+            "let total: i32 = 40;\nlet more: i32 = 2;\ntotal = total + more;\nreturn total;\n",
+        )
+        .unwrap();
+        let status = Command::new(&compiler)
+            .args([
+                "-f",
+                source.to_str().unwrap(),
+                "-o",
+                dir.join("out").to_str().unwrap(),
+                "-g",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let map: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("out/prog.debug.json")).unwrap(),
+        )
+        .unwrap();
+        let total = map["functions"][0]["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "total")
+            .unwrap()["offset"]
+            .as_i64()
+            .unwrap();
+
+        let app = tauri::test::mock_app();
+        let (tx, events) = channel();
+        let tx = Mutex::new(tx);
+        app.listen_any("debug-event", move |e| {
+            let event: Value = serde_json::from_str(e.payload()).unwrap();
+            let _ = tx.lock().unwrap().send((
+                event["event"].as_str().unwrap_or("").to_string(),
+                event["body"].clone(),
+            ));
+        });
+        let debugger = Debugger::default();
+        start(app.handle().clone(), &debugger, &adapter).unwrap();
+        let session = debugger.current().unwrap();
+
+        // As the editor does: launch, then breakpoints and configurationDone after `initialized`.
+        let launcher = session.clone();
+        let program = dir.join("out/prog");
+        let cwd = dir.clone();
+        let launch = std::thread::spawn(move || {
+            launcher.request(
+                "launch",
+                json!({"program": program, "cwd": cwd, "args": [], "stopOnEntry": false}),
+            )
+        });
+        wait_for(&events, "initialized");
+        let set = session
+            .request(
+                "setBreakpoints",
+                json!({"source": {"path": source}, "breakpoints": [{"line": 3}]}),
+            )
+            .unwrap();
+        assert_eq!(set["body"]["breakpoints"][0]["verified"], true, "{set}");
+        session.request("configurationDone", json!({})).unwrap();
+        launch.join().unwrap().unwrap();
+
+        let stopped = wait_for(&events, "stopped");
+        let thread = stopped["threadId"].as_i64().unwrap();
+        let stack = session
+            .request("stackTrace", json!({"threadId": thread, "levels": 5}))
+            .unwrap();
+        let frame = &stack["body"]["stackFrames"][0];
+        assert_eq!(frame["line"], 3, "{stack}");
+        assert!(
+            frame["source"]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("prog.frc")
+        );
+        assert!(frame["name"].as_str().unwrap().starts_with("main"));
+
+        let rbp = session
+            .request(
+                "evaluate",
+                json!({"expression": "$rbp", "frameId": frame["id"], "context": "watch"}),
+            )
+            .unwrap();
+        let rbp = rbp["body"]["result"].as_str().unwrap().to_string();
+        let at = i64::from_str_radix(
+            rbp.trim_start_matches("0x")
+                .split_whitespace()
+                .next()
+                .unwrap(),
+            16,
+        )
+        .unwrap()
+            + total;
+        let memory = session
+            .request(
+                "readMemory",
+                json!({"memoryReference": format!("0x{at:x}"), "offset": 0, "count": 4}),
+            )
+            .unwrap();
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(memory["body"]["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            i32::from_le_bytes(bytes[..4].try_into().unwrap()),
+            40,
+            "total before line 3 runs"
+        );
+
+        session
+            .request("next", json!({"threadId": thread}))
+            .unwrap();
+        let _ = wait_for(&events, "stopped");
+        let memory = session
+            .request(
+                "readMemory",
+                json!({"memoryReference": format!("0x{at:x}"), "offset": 0, "count": 4}),
+            )
+            .unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(memory["body"]["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            i32::from_le_bytes(bytes[..4].try_into().unwrap()),
+            42,
+            "total after line 3"
+        );
+
+        session
+            .request("continue", json!({"threadId": thread}))
+            .unwrap();
+        let exited = wait_for(&events, "exited");
+        assert_eq!(exited["exitCode"], 42);
+        let _ = session.request("disconnect", json!({}));
+    }
+}
