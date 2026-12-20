@@ -87,7 +87,10 @@ pub fn run() {
             app.manage(menu::DetachedMenu(menu::build(app.handle())?));
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
-                let kind = app.state::<settings::SettingsStore>().current().window_backdrop;
+                let kind = app
+                    .state::<settings::SettingsStore>()
+                    .current()
+                    .window_backdrop;
                 backdrop::apply(&window, kind);
             }
             env::warm_up();

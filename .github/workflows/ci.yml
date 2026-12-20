@@ -55,9 +55,7 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
 
-      # Several backend tests drive real shells and files the Unix way.
       - name: Rust tests
-        if: runner.os != 'Windows'
         working-directory: src-tauri
         run: cargo test
 

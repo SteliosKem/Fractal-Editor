@@ -83,7 +83,15 @@ fn registry_path() -> Option<String> {
             let data = (!buf.is_empty()).then(|| buf.as_mut_ptr().cast());
             // SAFETY: `data` points to `size` writable bytes (or is None).
             let result = unsafe {
-                RegGetValueW(root, key, w!("Path"), RRF_RT_REG_SZ, None, data, Some(&mut size))
+                RegGetValueW(
+                    root,
+                    key,
+                    w!("Path"),
+                    RRF_RT_REG_SZ,
+                    None,
+                    data,
+                    Some(&mut size),
+                )
             };
             if result.is_ok() && data.is_some() {
                 // The string ends at its NUL: when %VARIABLES% were expanded

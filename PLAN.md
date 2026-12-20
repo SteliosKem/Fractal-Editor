@@ -65,8 +65,8 @@ services) in Rust, and keep the webview thin.
 - New File / New Folder buttons at the bottom of the navigator: inline name
   field in the selected folder, live validation (exists, slashes), never
   overwrites; new files open in a tab.
-- Not done: Windows/Linux chrome (Mica, custom window controls) — needs those
-  platforms to test; moved to Step 9.
+- Windows chrome (custom title bar, Mica / acrylic): done, see "Windows"
+  below. Linux keeps the native title bar.
 - Rename (F2 or right-click; inline, selects the name without extension,
   case-only renames work, never replaces another file) and Move to Trash
   (⌘⌫ / Delete or right-click; confirms; unsaved tabs inside stay open marked
@@ -620,9 +620,34 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
   the browser's (and the terminal's).
 - **Context menus** (the navigator's) use the same dropdowns.
 - Segoe UI Variable / Cascadia Mono, thin scrollbars.
-- Not checked on a real Windows machine yet: the Windows-only Rust is
-  compiled by CI (windows-latest), the page by an e2e test with a Windows
-  user agent.
+- **Checked on a real Windows 11 machine** (1440p at 100%): the frame stays
+  off (the window-state plugin no longer restores it), menus and window
+  buttons work.
+- **Window background** (Settings › General, `windowBackdrop`): Mica (the
+  default: tinted by the wallpaper, sampled once, nearly free), Acrylic (the
+  windows behind blurred live, with a darkening tint; it keeps the GPU busy,
+  games notice) or None. Applied by `backdrop.rs` through DWM, at startup
+  and on change; the page goes transparent only if Windows accepted it
+  (before 11 22H2 it stays solid). The navigator, agent panel and title bar
+  show it, as vibrancy does on macOS.
+- **Sharp at 100% scaling:** WebView2 draws text over a transparent page
+  without ClearType, so the editor column is its own opaque layer (its
+  divider a solid border inside it, not a shadow outside); the navigator's
+  text stays greyscale. On 1x displays (`html.lowdpi`) icons are drawn at
+  16px with 1px strokes, on whole pixels. Separators are fainter on Windows.
+- **Building:** the compiler runs `nasm -f win64` then `gcc` (MinGW-w64,
+  e.g. WinLibs) to link. Before building, the editor checks both are on
+  PATH and says how to install what's missing (also in Settings › Fractal).
+  PATH comes from the registry each time, so tools installed while the app
+  runs are found without restarting it.
+- **Build and run verified** on Windows: a project, a single file with
+  `--std`, a CRLF source, `-g`, paths with spaces; the compiler's own suite
+  (411 tests, e2e programs included) passes. Fixed on the way, in the
+  compiler: CRLF sources failed to lex; `-g` with the standard library
+  failed in `nasm -F cv8` (library files were named as if beside the
+  program).
+- Git: paths from `git status` / commit lists use `\` on Windows (files in
+  subfolders had no status in the tree); the Rust tests pass on Windows.
 
 ## Next (beyond Git)
 - Editing: user snippets and key bindings.
@@ -654,5 +679,7 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
 - Waiting on accounts / keys: macOS signing + notarization (Apple Developer
   ID), auto-update (`tauri-plugin-updater` needs a signing key pair and an
   update URL), Windows code signing.
-- Not done (needs a Windows machine to tune): Mica / custom title bar on
-  Windows; Windows and Linux use the native title bar for now.
+- ✅ Windows: custom title bar and Mica / acrylic, tuned on a real machine
+  (see "Windows"). Linux uses the native title bar.
+- Not tried yet: installing a Windows release build (`pnpm tauri build`):
+  the `.frc` association, a second launch handing over its file.

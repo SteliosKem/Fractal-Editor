@@ -1251,7 +1251,9 @@ mod tests {
             .map(|f| (f.path.to_string_lossy().into_owned(), f.index, f.worktree))
             .collect();
         let at = |parts: &[&str]| {
-            let path = parts.iter().fold(root.to_path_buf(), |p, part| p.join(part));
+            let path = parts
+                .iter()
+                .fold(root.to_path_buf(), |p, part| p.join(part));
             path.to_string_lossy().into_owned()
         };
         assert_eq!(
@@ -1275,7 +1277,10 @@ mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(text(&files[0].path), format!("/r{sep}src{sep}a.frc"));
         assert_eq!(text(&files[1].path), format!("/r{sep}new{sep}b.frc"));
-        assert_eq!(text(files[1].orig.as_ref().unwrap()), format!("/r{sep}old{sep}b.frc"));
+        assert_eq!(
+            text(files[1].orig.as_ref().unwrap()),
+            format!("/r{sep}old{sep}b.frc")
+        );
     }
 
     #[test]
