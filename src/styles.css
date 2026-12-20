@@ -1116,6 +1116,8 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 #agent-mentions[hidden] { display: none; }
 #agent-mentions .row { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 6px; cursor: default; white-space: nowrap; }
 #agent-mentions .row.selected { background: var(--accent); color: #fff; }
+#agent-mentions .row .icon { flex: none; width: 16px; height: 16px; color: var(--label-2); }
+#agent-mentions .row.selected .file-icon { --file-icon-tint: #fff; }
 #agent-mentions .row .name { flex: none; }
 #agent-mentions .row .dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--label-3); font-size: 11px; }
 #agent-mentions .row.selected .dir { color: rgba(255, 255, 255, 0.75); }
