@@ -603,6 +603,27 @@ compiler-hardening) and `init()` / `destroy()`.
 - Next: run it against LLDB; watch expressions; conditional breakpoints;
   globals in the variables view.
 
+## Windows: title bar and menus ✅
+The window has no frame on Windows (`tauri.windows.conf.json`:
+`decorations: false`, with the system shadow), so the page draws it
+(`src/ui/titlebar.ts`):
+- **Title bar** (32px): the app icon, a menu bar, the window's title, and
+  minimize / maximize-restore / close (close goes through close requested,
+  so unsaved changes are asked about). Double-clicking empty space
+  maximizes; it's a drag region.
+- **Menus** are the native menu's, drawn by the page: Rust builds the same
+  menu but doesn't attach it (`DetachedMenu`), and `menu_tree` describes
+  it. Submenus (Open Recent), disabled items, shortcuts written the Windows
+  way (Ctrl+Shift+F); ↑ ↓ → ← Enter Escape, Alt+letter and F10 / Alt alone.
+- **Shortcuts** are bound by the page (no native menu): by key position, so
+  Ctrl+Shift+] works on any layout. Cut / Copy / Paste / Select All stay
+  the browser's (and the terminal's).
+- **Context menus** (the navigator's) use the same dropdowns.
+- Segoe UI Variable / Cascadia Mono, thin scrollbars.
+- Not checked on a real Windows machine yet: the Windows-only Rust is
+  compiled by CI (windows-latest), the page by an e2e test with a Windows
+  user agent.
+
 ## Next (beyond Git)
 - Editing: user snippets and key bindings.
 - Files: image viewer, Markdown preview, preview tabs, auto-save, local

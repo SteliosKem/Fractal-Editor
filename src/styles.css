@@ -2228,3 +2228,123 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .debug-control:disabled { opacity: 0.35; }
 /* A green dot while paused (not the red count badge). */
 #debug-badge.badge { background: #34c759; color: transparent; min-width: 7px; width: 7px; height: 7px; padding: 0; border-radius: 50%; margin-left: 5px; vertical-align: 1px; font-size: 0; }
+
+/* ---------- Windows: the page's own title bar and menus (src/ui/titlebar.ts) ---------- */
+html.windows {
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --titlebar-height: 32px;
+  --menu-bg: #f9f9f9;
+  --menu-hover: rgba(0, 0, 0, 0.06);
+}
+html.windows[data-theme="dark"] {
+  --menu-bg: #2c2c2c;
+  --menu-hover: rgba(255, 255, 255, 0.08);
+}
+#titlebar[hidden] { display: none; }
+#titlebar {
+  position: relative;
+  z-index: 300; /* over sheets and the welcome screen: the window buttons stay reachable */
+  display: flex;
+  align-items: center;
+  height: var(--titlebar-height);
+  background: var(--sidebar-solid);
+  border-bottom: 1px solid var(--separator);
+  user-select: none;
+}
+html.custom-titlebar #app { height: calc(100vh - var(--titlebar-height)); }
+/* Things placed against the window's top edge move down by the title bar. */
+html.custom-titlebar #toggle-sidebar { top: calc(var(--titlebar-height) + (var(--toolbar-height) - 26px) / 2); }
+
+#titlebar-icon { flex: none; width: 16px; height: 16px; margin: 0 6px 0 12px; pointer-events: none; }
+#titlebar-icon svg { display: block; width: 16px; height: 16px; }
+#menubar { flex: none; display: flex; align-items: center; gap: 1px; height: 100%; }
+.menubar-item {
+  height: 24px;
+  padding: 0 8px;
+  font: 12px var(--font-ui);
+  color: var(--label);
+  background: none;
+  border: none;
+  border-radius: 4px;
+}
+.menubar-item:hover, .menubar-item.open { background: var(--menu-hover); }
+#titlebar-title {
+  flex: 1;
+  min-width: 0;
+  padding: 0 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--label-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#window-controls { flex: none; display: flex; height: 100%; }
+#window-controls button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  color: var(--label);
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+#window-controls button svg { width: 10px; height: 10px; }
+#window-controls button:hover { background: var(--menu-hover); }
+#window-controls button:active { background: var(--fill-strong); }
+#window-controls #win-close:hover { background: #c42b1c; color: #fff; }
+#window-controls #win-close:active { background: #c9483c; color: #fff; }
+
+/* Menus the page draws: the menu bar's dropdowns and context menus. */
+.menu-dropdown {
+  position: fixed;
+  z-index: 1000;
+  min-width: 220px;
+  max-width: 420px;
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  padding: 4px;
+  font: 12px var(--font-ui);
+  color: var(--label);
+  background: var(--menu-bg);
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
+  animation: menu-in 0.12s ease-out;
+}
+.menu-dropdown.context { min-width: 180px; }
+@keyframes menu-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 28px;
+  height: 28px;
+  padding: 0 10px 0 12px;
+  border-radius: 4px;
+  white-space: nowrap;
+  cursor: default;
+}
+.menu-row.active { background: var(--menu-hover); }
+.menu-row.disabled { color: var(--label-3); }
+.menu-row.disabled.active { background: none; }
+.menu-title { overflow: hidden; text-overflow: ellipsis; }
+.menu-shortcut { flex: none; display: flex; color: var(--label-2); font-size: 11.5px; }
+.menu-row.disabled .menu-shortcut { color: var(--label-3); }
+.menu-separator { height: 1px; margin: 4px 8px; background: var(--separator); }
+
+/* Thin scrollbars, like the system's own, instead of the classic ones. */
+html.windows ::-webkit-scrollbar { width: 12px; height: 12px; }
+html.windows ::-webkit-scrollbar-track { background: transparent; }
+html.windows ::-webkit-scrollbar-thumb {
+  background: var(--label-3);
+  border: 4px solid transparent;
+  border-radius: 6px;
+  background-clip: padding-box;
+  min-height: 32px;
+}
+html.windows ::-webkit-scrollbar-thumb:hover { background-color: var(--label-2); border-width: 3px; }
+html.windows ::-webkit-scrollbar-corner { background: transparent; }

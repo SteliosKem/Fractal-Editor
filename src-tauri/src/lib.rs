@@ -43,8 +43,11 @@ pub fn run() {
         .manage(workspace::Workspace::default())
         .manage(terminal::Terminals::default())
         .manage(agent::Agents::default())
-        .manage(debugger::Debugger::default())
-        .menu(menu::build)
+        .manage(debugger::Debugger::default());
+    // Windows draws its menu in the page's title bar (see menu_tree).
+    #[cfg(not(windows))]
+    let app = app.menu(menu::build);
+    let app = app
         .on_menu_event(menu::forward)
         .on_window_event(|window, event| {
             // The settings window must not outlive the editor (it would keep the app running).
@@ -69,6 +72,8 @@ pub fn run() {
                 app.handle().clone(),
                 app.path().app_config_dir()?,
             )?);
+            #[cfg(windows)]
+            app.manage(menu::DetachedMenu(menu::build(app.handle())?));
             env::warm_up();
             open::queue(app.handle(), open::paths_from_args());
             Ok(())
@@ -158,6 +163,7 @@ pub fn run() {
             open::open_dropped,
             menu::set_recent_files,
             menu::menu_commands,
+            menu::menu_tree,
             recovery::write_snapshot,
             recovery::delete_snapshot,
             recovery::list_recovered,

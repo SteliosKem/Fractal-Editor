@@ -30,6 +30,8 @@ interface TestHooks {
   debugRequests: [string, any][];
   /** The project's "Std" as the editor set it (fractal_project_set_std). */
   stdSet: boolean[];
+  /** Window buttons pressed (minimize, toggle_maximize, close). */
+  windowCalls: string[];
 }
 const hooks: TestHooks = {
   terminalWrites: [],
@@ -46,7 +48,40 @@ const hooks: TestHooks = {
   projectChecks: [],
   debugRequests: [],
   stdSet: [],
+  windowCalls: [],
 };
+
+/** The menu as menu_tree describes it on Windows (a part of the real one). */
+const MENU_TREE = [
+  {
+    kind: "submenu",
+    title: "File",
+    items: [
+      { kind: "item", id: "new", title: "New File", shortcut: "CmdOrCtrl+N", enabled: true },
+      { kind: "separator" },
+      { kind: "submenu", title: "Open Recent", items: [{ kind: "item", id: "clear-recent", title: "Clear Menu", shortcut: null, enabled: true }] },
+      { kind: "item", id: "close-window", title: "Close Window", shortcut: "CmdOrCtrl+Shift+W", enabled: true },
+    ],
+  },
+  {
+    kind: "submenu",
+    title: "Edit",
+    items: [
+      { kind: "item", id: "undo", title: "Undo", shortcut: "CmdOrCtrl+Z", enabled: true },
+      { kind: "separator" },
+      { kind: "item", id: "copy", title: "Copy", shortcut: "CmdOrCtrl+C", enabled: true },
+      { kind: "item", id: "find-in-workspace", title: "Find in Workspace…", shortcut: "CmdOrCtrl+Shift+F", enabled: true },
+    ],
+  },
+  {
+    kind: "submenu",
+    title: "View",
+    items: [
+      { kind: "item", id: "toggle-console", title: "Show Console", shortcut: "CmdOrCtrl+Shift+Y", enabled: true },
+      { kind: "item", id: "zoom-in", title: "Zoom In", shortcut: "CmdOrCtrl+=", enabled: false },
+    ],
+  },
+];
 
 // ---------- A fake debugger (lldb-dap) for main.frc ----------
 // main.frc (SOURCE): line 3 `let x: i32 = 5;`, line 4 `return undefinedName;`.
@@ -610,6 +645,15 @@ mockIPC(
           return ["/p/main.frc", "/p/math.frc", "/p/src/util.frc"];
         }
         return Object.keys(files).filter((f) => f.endsWith(".frc"));
+      case "menu_tree":
+        return MENU_TREE;
+      case "plugin:window|minimize":
+      case "plugin:window|toggle_maximize":
+      case "plugin:window|close":
+        hooks.windowCalls.push(cmd.slice("plugin:window|".length));
+        return null;
+      case "plugin:window|is_maximized":
+        return false;
       case "menu_commands":
         return [
           { id: "find-in-workspace", title: "Find in Workspace", path: ["Edit"], shortcut: "CmdOrCtrl+Shift+F", enabled: true },

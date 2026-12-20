@@ -1203,6 +1203,82 @@ try {
     }
   });
 
+  await check("Windows: the page's title bar, menu bar, shortcuts, window buttons and context menu", async () => {
+    const fresh = await browser.newPage({
+      viewport: { width: 1200, height: 700 },
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+    });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eProject = true; // a folder is open: the navigator has rows
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForSelector("#titlebar:not([hidden]) .menubar-item");
+      assert.deepEqual(await fresh.locator(".menubar-item").allTextContents(), ["File", "Edit", "View"]);
+      assert.equal(await fresh.evaluate(() => document.documentElement.classList.contains("windows")), true);
+
+      // A menu opens on click; moving to another menu of the bar switches to it.
+      await fresh.click(".menubar-item >> text=Edit");
+      await fresh.waitForSelector(".menu-dropdown");
+      const rows = await fresh.locator(".menu-dropdown .menu-row").allTextContents();
+      assert.deepEqual(rows, ["UndoCtrl+Z", "CopyCtrl+C", "Find in Workspace…Ctrl+Shift+F"]);
+      await fresh.hover(".menubar-item >> text=View");
+      await fresh.waitForFunction(() => /Show Console/.test(document.querySelector(".menu-dropdown")?.textContent ?? ""));
+      assert.equal(await fresh.locator(".menu-row.disabled", { hasText: "Zoom In" }).count(), 1);
+      if (process.env.E2E_SHOTS) {
+        await fresh.waitForTimeout(300); // the menu's fade-in
+        await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/windows-menu.png` });
+      }
+      // Choosing an item runs its command and closes the menu.
+      await fresh.click(".menu-row >> text=Show Console");
+      await fresh.waitForSelector("#bottom-panel:not([hidden])");
+      assert.equal(await fresh.locator(".menu-dropdown").count(), 0);
+
+      // A submenu opens on hover.
+      await fresh.click(".menubar-item >> text=File");
+      await fresh.hover(".menu-row >> text=Open Recent");
+      await fresh.waitForFunction(() => document.querySelectorAll(".menu-dropdown").length === 2);
+      assert.match(await fresh.locator(".menu-dropdown").nth(1).textContent(), /Clear Menu/);
+      await fresh.keyboard.press("Escape"); // the submenu
+      await fresh.keyboard.press("Escape"); // the menu
+      await fresh.waitForFunction(() => !document.querySelector(".menu-dropdown"));
+
+      // Keyboard: Alt+E opens Edit; the menu's shortcuts work without a native menu.
+      await fresh.keyboard.press("Alt+KeyE");
+      await fresh.waitForFunction(() => /Undo/.test(document.querySelector(".menu-dropdown")?.textContent ?? ""));
+      assert.equal(await fresh.locator(".menu-row.active").textContent(), "UndoCtrl+Z");
+      await fresh.keyboard.press("ArrowRight"); // the next menu of the bar
+      await fresh.waitForFunction(() => /Show Console/.test(document.querySelector(".menu-dropdown")?.textContent ?? ""));
+      await fresh.keyboard.press("Escape");
+      await fresh.keyboard.press("Control+Shift+KeyF");
+      await fresh.waitForSelector("#find-navigator:not([hidden])");
+
+      // Window buttons.
+      await fresh.click("#win-minimize");
+      await fresh.click("#win-maximize");
+      await fresh.click("#win-close");
+      await fresh.waitForFunction(() => window.__test.windowCalls.length === 3);
+      assert.deepEqual(await fresh.evaluate(() => window.__test.windowCalls), ["minimize", "toggle_maximize", "close"]);
+
+      // The navigator's right-click menu is drawn the same way.
+      await fresh.click('.nav-tab[data-pane="project"]');
+      await fresh.waitForSelector('.tree-row[data-path="/q/src"]');
+      await fresh.locator('.tree-row[data-path="/q/src"]').click({ button: "right" });
+      await fresh.waitForSelector(".menu-dropdown.context");
+      if (process.env.E2E_SHOTS) {
+        await fresh.waitForTimeout(300);
+        await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/windows-context.png` });
+      }
+      const context = await fresh.locator(".menu-dropdown.context .menu-row").allTextContents();
+      assert.ok(context.includes("New File…") && context.includes("Show in File Manager"), context.join(" | "));
+      await fresh.keyboard.press("Escape");
+      await fresh.waitForFunction(() => !document.querySelector(".menu-dropdown"));
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("the standard library: completion with its types, and adding it to a project", async () => {
     const fresh = await browser.newPage({ viewport: { width: 1200, height: 700 } });
     fresh.on("pageerror", (e) => pageErrors.push(e.message));

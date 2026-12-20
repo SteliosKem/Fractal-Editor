@@ -57,6 +57,7 @@ src/                 frontend (TypeScript, Vite)
   ui/console.ts      dev console: errors and warnings by file:line:col
   ui/xterm.ts        xterm.js panes backed by Rust PTYs
   ui/terminal.ts     Terminal (shell) and Output (build / run) panes
+  ui/titlebar.ts     Windows: the page's title bar, menu bar and menus
   runner.ts          Build / Run / Stop for Fractal projects and files
   agent/             Claude Code protocol: transcript model, session, Markdown
   ui/agent-panel.ts  the agent panel (chat, tool calls, permission prompts)

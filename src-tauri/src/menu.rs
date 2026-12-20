@@ -99,14 +99,75 @@ fn collect<R: Runtime>(
     }
 }
 
+/// The menu, when it isn't the window's: on Windows the page draws it (a
+/// custom title bar), so it's built but not attached.
+pub struct DetachedMenu<R: Runtime>(pub Menu<R>);
+
+/// The app's menu: the native one, or the one the page draws.
+fn app_menu<R: Runtime>(app: &AppHandle<R>) -> Option<Menu<R>> {
+    app.menu()
+        .or_else(|| app.try_state::<DetachedMenu<R>>().map(|m| m.0.clone()))
+}
+
 /// Every command in the app menu (the command palette lists these).
 #[tauri::command]
 pub fn menu_commands<R: Runtime>(app: AppHandle<R>) -> Vec<MenuCommand> {
     let mut out = Vec::new();
-    if let Some(menu) = app.menu() {
+    if let Some(menu) = app_menu(&app) {
         collect(menu.items().unwrap_or_default(), &mut Vec::new(), &mut out);
     }
     out
+}
+
+/// A menu, item or separator, for the page to draw.
+#[derive(serde::Serialize, Debug)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MenuNode {
+    Submenu {
+        title: String,
+        items: Vec<MenuNode>,
+    },
+    Item {
+        id: String,
+        title: String,
+        shortcut: Option<String>,
+        enabled: bool,
+    },
+    Separator,
+}
+
+fn tree<R: Runtime>(items: Vec<tauri::menu::MenuItemKind<R>>) -> Vec<MenuNode> {
+    use tauri::menu::MenuItemKind;
+    items
+        .into_iter()
+        .filter_map(|item| match item {
+            MenuItemKind::Submenu(sub) => Some(MenuNode::Submenu {
+                title: sub.text().unwrap_or_default(),
+                items: tree(sub.items().unwrap_or_default()),
+            }),
+            MenuItemKind::MenuItem(m) => {
+                let id = m.id().0.clone();
+                Some(MenuNode::Item {
+                    title: m.text().unwrap_or_default(),
+                    shortcut: SHORTCUTS.lock().unwrap().get(&id).cloned(),
+                    enabled: m.is_enabled().unwrap_or(true),
+                    id,
+                })
+            }
+            MenuItemKind::Predefined(p) if p.text().unwrap_or_default().is_empty() => {
+                Some(MenuNode::Separator)
+            }
+            _ => None, // system items: none in the drawn (Windows) menu
+        })
+        .collect()
+}
+
+/// The whole menu, for a page that draws its own menu bar (Windows).
+#[tauri::command]
+pub fn menu_tree<R: Runtime>(app: AppHandle<R>) -> Vec<MenuNode> {
+    app_menu(&app)
+        .map(|menu| tree(menu.items().unwrap_or_default()))
+        .unwrap_or_default()
 }
 
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -160,11 +221,18 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let edit = SubmenuBuilder::new(app, "Edit")
         .item(&item(app, "undo", "Undo", "CmdOrCtrl+Z")?)
         .item(&item(app, "redo", "Redo", "CmdOrCtrl+Shift+Z")?)
-        .separator()
-        .cut()
-        .copy()
-        .paste()
-        .select_all()
+        .separator();
+    // On Windows the menu is drawn by the page (menu_tree), which can't run
+    // the system's clipboard items: these ids are handled there instead.
+    #[cfg(not(windows))]
+    let edit = edit.cut().copy().paste().select_all();
+    #[cfg(windows)]
+    let edit = edit
+        .item(&item(app, "cut", "Cut", "CmdOrCtrl+X")?)
+        .item(&item(app, "copy", "Copy", "CmdOrCtrl+C")?)
+        .item(&item(app, "paste", "Paste", "CmdOrCtrl+V")?)
+        .item(&item(app, "select-all", "Select All", "CmdOrCtrl+A")?);
+    let edit = edit
         .separator()
         .item(&item(app, "find", "Find…", "CmdOrCtrl+F")?)
         .item(&item(app, "find-next", "Find Next", "CmdOrCtrl+G")?)
@@ -421,9 +489,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Alt+Shift+CmdOrCtrl+Enter",
         )?);
 
-    let window = SubmenuBuilder::new(app, "Window")
-        .minimize()
-        .maximize()
+    let window = SubmenuBuilder::new(app, "Window");
+    #[cfg(not(windows))]
+    let window = window.minimize().maximize();
+    #[cfg(windows)]
+    let window = window
+        .item(&MenuItemBuilder::with_id("minimize", "Minimize").build(app)?)
+        .item(&MenuItemBuilder::with_id("maximize", "Maximize").build(app)?);
+    let window = window
         .separator()
         .item(&item(
             app,

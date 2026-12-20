@@ -9,6 +9,17 @@
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
+    <!-- Windows: the window has no frame; this is its title bar (src/ui/titlebar.ts). -->
+    <header id="titlebar" data-tauri-drag-region hidden>
+      <span id="titlebar-icon" aria-hidden="true"></span>
+      <nav id="menubar" role="menubar" aria-label="Menu"></nav>
+      <div id="titlebar-title" data-tauri-drag-region></div>
+      <div id="window-controls">
+        <button id="win-minimize" title="Minimize" tabindex="-1"></button>
+        <button id="win-maximize" title="Maximize" tabindex="-1"></button>
+        <button id="win-close" title="Close" tabindex="-1"></button>
+      </div>
+    </header>
     <div id="app">
       <aside id="sidebar">
         <div class="sidebar-top" data-tauri-drag-region>

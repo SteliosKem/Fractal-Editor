@@ -4,6 +4,7 @@ import {
   moveLineDown,
   moveLineUp,
   redo,
+  selectAll,
   toggleComment,
   undo,
 } from "@codemirror/commands";
@@ -79,6 +80,7 @@ import {
   type WorkspaceChange,
 } from "./fs";
 import { Menu } from "@tauri-apps/api/menu";
+import { TitleBar, showMenu, type MenuEntry } from "./ui/titlebar";
 import { discardRecovered, listRecovered, startSnapshots } from "./recovery";
 import {
   addRecent,
@@ -129,6 +131,11 @@ import {
 
 const isMac = navigator.userAgent.includes("Mac");
 document.documentElement.classList.toggle("mac", isMac);
+/** Windows: no window frame or native menu; the page draws the title bar and menus. */
+const isWindows = navigator.userAgent.includes("Windows");
+document.documentElement.classList.toggle("windows", isWindows);
+/** Windows' title bar: the menu bar and window buttons (null elsewhere: the native ones are used). */
+let titleBar: TitleBar | null = null;
 
 const $ = (id: string) => document.getElementById(id)!;
 const appWindow = getCurrentWindow();
@@ -960,6 +967,7 @@ function refresh() {
   if (title !== lastTitle) {
     lastTitle = title;
     void appWindow.setTitle(title); // used by Mission Control / Window menu
+    titleBar?.setTitle(title === "Fractal Editor" ? title : `${title} — Fractal Editor`);
   }
 
   ui.projectName.textContent = workspace ? baseName(workspace) : "Fractal Editor";
@@ -1423,9 +1431,26 @@ async function showTreeMenu(entry: DirEntry | null) {
           { text: "Move to Trash", action: () => void guard(() => tree.deletePath(path)) },
         ]),
   ];
+  if (isWindows) {
+    // The page's own menu, like the menu bar's (a native one would look like Windows 95 here).
+    const entries: MenuEntry[] = items.map((i) => ("item" in i ? { kind: "separator" } : { kind: "item", title: i.text, run: i.action }));
+    showMenu(entries, lastContextMenu.x, lastContextMenu.y);
+    return;
+  }
   const menu = await Menu.new({ items });
   await menu.popup();
 }
+
+/** Where the last right-click was (a page-drawn context menu opens there). */
+const lastContextMenu = { x: 0, y: 0 };
+document.addEventListener(
+  "contextmenu",
+  (e) => {
+    lastContextMenu.x = e.clientX;
+    lastContextMenu.y = e.clientY;
+  },
+  true,
+);
 
 /** Open a Find in Workspace result and select the match. */
 /**
@@ -1699,7 +1724,31 @@ const menuActions: Record<string, () => unknown> = {
   "toggle-agent": () => agent.toggle(),
   "new-project": () => newProject.show(),
   welcome: () => welcome.show(),
+  // Windows' page-drawn menu: what the system's Edit and Window items do elsewhere.
+  cut: () => document.execCommand("cut"),
+  copy: () => document.execCommand("copy"),
+  paste: () => pasteText(),
+  "select-all": () => {
+    if (editor.view.hasFocus) selectAll(editor.view);
+    else document.execCommand("selectAll");
+  },
+  minimize: () => appWindow.minimize(),
+  maximize: () => appWindow.toggleMaximize(),
 };
+
+/** Edit › Paste from the page's menu: the clipboard's text where the focus is. */
+async function pasteText() {
+  const text = await navigator.clipboard.readText();
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    active.setRangeText(text, active.selectionStart ?? 0, active.selectionEnd ?? 0, "end");
+    active.dispatchEvent(new Event("input", { bubbles: true }));
+    return;
+  }
+  const view = editor.view;
+  view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" });
+  view.focus();
+}
 
 /** Menu commands that act on the editor's text. */
 const EDITOR_COMMANDS = new Set([
@@ -1709,8 +1758,10 @@ const EDITOR_COMMANDS = new Set([
   "format-document",
 ]);
 
-void listen<string>("menu", (e) => {
-  const id = e.payload;
+void listen<string>("menu", (e) => runMenuCommand(e.payload));
+
+/** A menu choice: from the native menu (`menu` event) or the page's (Windows' title bar). */
+function runMenuCommand(id: string) {
   // ⌘Z etc. while typing in the terminal belong to the terminal, not the editor.
   if (EDITOR_COMMANDS.has(id) && $("bottom-panel").contains(document.activeElement)) return;
   // …and in the agent's message field, to the field.
@@ -1720,7 +1771,9 @@ void listen<string>("menu", (e) => {
   }
   if (id.startsWith("recent:")) return void guard(() => openRecent(id.slice("recent:".length)));
   void guard(() => menuActions[id]?.());
-});
+}
+
+if (isWindows) titleBar = new TitleBar($("titlebar"), runMenuCommand);
 
 // ---------- Command palette (⇧⌘P) ----------
 
