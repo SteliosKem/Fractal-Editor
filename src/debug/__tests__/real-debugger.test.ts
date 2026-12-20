@@ -1,9 +1,10 @@
 /**
  * The editor's debug session against the real thing: the Fractal compiler
- * (FRACTAL_COMPILER) builds a -g program, and Xcode's lldb-dap runs it. The
+ * (FRACTAL_COMPILER) builds a -g program, and the debug adapter the app uses
+ * runs it: Xcode's lldb-dap on macOS, gdb (-i=dap) on Windows. The
  * session class, the path translation and the variable decoding are the
  * ones the app uses; only the transport (Tauri there) is replaced by a
- * small client here. Skipped without the compiler, lldb-dap, or macOS
+ * small client here. Skipped without the compiler, the adapter, or macOS
  * Developer Tools access.
  */
 import { describe, expect, it } from "vitest";
@@ -15,21 +16,28 @@ import { DebugSession, type DebugDeps, type DebugEvent } from "../session";
 import type { DebugMap, Layout, TypeSource, ValueNode } from "../values";
 
 const compiler = process.env.FRACTAL_COMPILER ?? "";
+const windows = process.platform === "win32";
+/** The adapter and its arguments, as debugger.rs starts it. */
 const adapter = (() => {
   try {
-    return execFileSync("xcrun", ["-f", "lldb-dap"], { encoding: "utf8" }).trim();
+    if (windows) {
+      const gdb = execFileSync("where", ["gdb"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
+      return { program: gdb, args: ["-q", "-i=dap", "-iex", "set print thread-events off"] };
+    }
+    return { program: execFileSync("xcrun", ["-f", "lldb-dap"], { encoding: "utf8" }).trim(), args: [] };
   } catch {
-    return "";
+    return null;
   }
 })();
 const allowed = (() => {
+  if (windows) return true;
   try {
     return /enabled/.test(execFileSync("/usr/sbin/DevToolsSecurity", ["-status"], { encoding: "utf8" }));
   } catch {
     return false;
   }
 })();
-const ready = !!compiler && existsSync(compiler) && !!adapter && allowed;
+const ready = !!compiler && existsSync(compiler) && !!adapter?.program && allowed;
 
 const SOURCE = `<define>
 class Point {
@@ -51,9 +59,9 @@ let total = scale(&p, 2);
 return total;
 `;
 
-/** A minimal Debug Adapter Protocol client over lldb-dap's stdio. */
+/** A minimal Debug Adapter Protocol client over the adapter's stdio. */
 function adapterClient() {
-  const child = spawn(adapter, [], { stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(adapter!.program, adapter!.args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   let seq = 1;
   let buffer = Buffer.alloc(0);
   const pending = new Map<number, (m: Record<string, unknown>) => void>();
@@ -112,20 +120,21 @@ async function flatten(nodes: ValueNode[], depth = 1): Promise<string[]> {
   return out;
 }
 
-describe.skipIf(!ready)("the debugger with the real LLDB", () => {
+describe.skipIf(!ready)("the debugger with the real adapter", () => {
   it("stops at a breakpoint, shows the variables, steps into a function and finishes", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fe-lldb-"));
     const source = join(dir, "prog.frc");
     writeFileSync(source, SOURCE);
     execFileSync(compiler, ["-f", source, "-o", join(dir, "out"), "-g"], { stdio: "ignore" });
-    const program = join(dir, "out", "prog");
-    const map = JSON.parse(readFileSync(program + ".debug.json", "utf8")) as DebugMap;
+    const program = join(dir, "out", windows ? "prog.exe" : "prog");
+    const map = JSON.parse(readFileSync(join(dir, "out", "prog.debug.json"), "utf8")) as DebugMap;
 
     const client = adapterClient();
     const output: string[] = [];
     const shown: (string | null)[] = [];
+    const unverified = new Map<string, number[]>();
     const deps: DebugDeps = {
-      start: async () => ({ session: 1, capabilities: await client.request("initialize", { adapterID: "lldb", clientID: "test", pathFormat: "path", linesStartAt1: true, columnsStartAt1: true }) }),
+      start: async () => ({ session: 1, capabilities: await client.request("initialize", { adapterID: windows ? "gdb" : "lldb", clientID: "test", pathFormat: "path", linesStartAt1: true, columnsStartAt1: true }) }),
       request: (command, args) => client.request(command, args),
       stop: async () => void (await client.request("disconnect", { terminateDebuggee: true }).catch(() => undefined)),
       listen: async (handler) => {
@@ -133,8 +142,8 @@ describe.skipIf(!ready)("the debugger with the real LLDB", () => {
         return () => void client.listeners.splice(client.listeners.indexOf(handler), 1);
       },
       breakpoints: () => new Map([[source, [17]]]), // let total = scale(&p, 2);
-      setUnverified: () => {},
-      showExecution: (path, line) => shown.push(path ? `${path.slice(path.lastIndexOf("/") + 1)}:${line}` : null),
+      setUnverified: (path, lines) => unverified.set(path, lines),
+      showExecution: (path, line) => shown.push(path ? `${path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1)}:${line}` : null),
       output: (text) => output.push(text),
       types: () => typesFrom(source),
       changed: () => {},
@@ -153,6 +162,7 @@ describe.skipIf(!ready)("the debugger with the real LLDB", () => {
       await until(() => session.state === "stopped" && session.variables.length > 0);
       expect(session.frames[0]).toMatchObject({ name: "main", path: source, line: 17 });
       expect(shown[shown.length - 1]).toBe("prog.frc:17");
+      expect(unverified.get(source) ?? []).toEqual([]);
       expect(await flatten(session.variables)).toEqual([
         "p = Point { … }",
         "  x = 4",
@@ -182,6 +192,8 @@ describe.skipIf(!ready)("the debugger with the real LLDB", () => {
       await session.continue();
       await ended;
       expect(output.join("")).toContain("exited with code 8");
+      // Only the program's output and the editor's own message: no gdb chatter.
+      expect(output.join("").trim()).toBe("Program exited with code 8");
     } finally {
       await session.terminate();
       client.child.kill();

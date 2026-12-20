@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -546,8 +546,7 @@ pub(crate) fn run_in(
     args: &[&std::ffi::OsStr],
     timeout: Duration,
 ) -> Result<CompileOutput, String> {
-    let mut child = Command::new(compiler)
-        .env("PATH", crate::env::path_var())
+    let mut child = crate::env::command(compiler)
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -930,7 +929,7 @@ pub struct LibraryFile {
 /// (`--std-files`), or, for a compiler without that option, the `std/`
 /// folder of the source tree it was built in.
 pub fn std_library_files(compiler: &Path) -> Vec<LibraryFile> {
-    let listed = Command::new(compiler)
+    let listed = crate::env::command(compiler)
         .arg("--std-files")
         .stdin(Stdio::null())
         .stderr(Stdio::null())

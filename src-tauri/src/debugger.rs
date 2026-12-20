@@ -1,15 +1,16 @@
-//! The debugger: a client for the Debug Adapter Protocol, talking to LLDB's
-//! adapter (`lldb-dap`, which comes with Xcode's command line tools).
+﻿//! The debugger: a client for the Debug Adapter Protocol, talking to LLDB's
+//! adapter (`lldb-dap`, which comes with Xcode's command line tools) on
+//! macOS, and to gdb's (`gdb -i=dap`, gdb 14 or later) on Windows.
 //!
 //! Rust only carries messages: it starts the adapter, frames requests
 //! (`Content-Length` headers over stdin/stdout), matches responses to their
-//! requests, and forwards events (stopped, output, exited…) to the window as
+//! requests, and forwards events (stopped, output, exitedâ€¦) to the window as
 //! `debug-event`. What to ask and how to show it is in the frontend
 //! (src/debug/).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -111,8 +112,29 @@ fn read_message(input: &mut impl BufRead) -> Option<Value> {
     serde_json::from_slice(&body).ok()
 }
 
-/// Where `lldb-dap` is: next to Xcode's (or the command line tools') lldb.
-pub fn find_adapter() -> Option<PathBuf> {
+/// The debug adapter to start: a program and its arguments.
+#[derive(Debug, Clone)]
+pub struct Adapter {
+    pub program: PathBuf,
+    pub args: Vec<&'static str>,
+}
+
+/// The debug adapter. macOS: LLDB's `lldb-dap`, next to Xcode's (or the
+/// command line tools') lldb. Windows: gdb (MinGW-w64's, which comes with
+/// the gcc that links Fractal programs) in its Debug Adapter Protocol mode
+/// (gdb 14 or later); it reads the DWARF the compiler writes with `-g`.
+pub fn find_adapter() -> Option<Adapter> {
+    if cfg!(windows) {
+        return which_in_path("gdb.exe").map(|program| Adapter {
+            program,
+            // Quiet: no "[New Thread â€¦]" lines among the program's output.
+            args: vec!["-q", "-i=dap", "-iex", "set print thread-events off"],
+        });
+    }
+    let lldb = |program| Adapter {
+        program,
+        args: Vec::new(),
+    };
     for tool in ["lldb-dap", "lldb-vscode"] {
         let found = Command::new("xcrun")
             .args(["-f", tool])
@@ -121,16 +143,25 @@ pub fn find_adapter() -> Option<PathBuf> {
             .filter(|o| o.status.success())
             .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
         if let Some(path) = found.filter(|p| p.is_file()) {
-            return Some(path);
+            return Some(lldb(path));
         }
     }
-    which_in_path("lldb-dap")
+    which_in_path("lldb-dap").map(lldb)
 }
 
+/// Why there's no adapter, and how to get one.
+fn missing_adapter() -> &'static str {
+    if cfg!(windows) {
+        "gdb wasn't found. It comes with MinGW-w64, as gcc does (e.g. winget install BrechtSanders.WinLibs.POSIX.UCRT); debugging needs gdb 14 or later."
+    } else {
+        "LLDB's debug adapter (lldb-dap) wasn't found. Install Xcode or its command line tools (xcode-select --install)."
+    }
+}
+
+/// `name` in the folders programs are looked up in (see env.rs).
 fn which_in_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")
+    crate::env::path_dirs()
         .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .map(|d| d.join(name))
         .find(|p| p.is_file())
 }
@@ -138,7 +169,7 @@ fn which_in_path(name: &str) -> Option<PathBuf> {
 #[derive(Serialize, Clone)]
 struct DebugEvent {
     session: u64,
-    /// The protocol event (`stopped`, `output`, …), or `ended` when the
+    /// The protocol event (`stopped`, `output`, â€¦), or `ended` when the
     /// adapter exits.
     event: String,
     body: Value,
@@ -150,14 +181,18 @@ struct DebugEvent {
 pub fn start<R: Runtime>(
     app: AppHandle<R>,
     debugger: &Debugger,
-    adapter: &Path,
+    adapter: &Adapter,
 ) -> Result<(u64, Value), String> {
-    let mut child = Command::new(adapter)
+    // Without a console of its own (env::command): the program being
+    // debugged gets none either, and its output comes as `output` events.
+    let mut child = crate::env::command(&adapter.program)
+        .args(&adapter.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Couldn't start {}: {e}", adapter.display()))?;
+        .map_err(|e| format!("Couldn't start {}: {e}", adapter.program.display()))?;
+    let adapter_id = if cfg!(windows) { "gdb" } else { "lldb" };
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let id = {
@@ -213,7 +248,7 @@ pub fn start<R: Runtime>(
         json!({
             "clientID": "fractal-editor",
             "clientName": "Fractal Editor",
-            "adapterID": "lldb",
+            "adapterID": adapter_id,
             "pathFormat": "path",
             "linesStartAt1": true,
             "columnsStartAt1": true,
@@ -238,9 +273,7 @@ pub async fn debug_start<R: Runtime>(
     app: AppHandle<R>,
     debugger: State<'_, Debugger>,
 ) -> Result<Started, String> {
-    let adapter = find_adapter().ok_or(
-        "LLDB's debug adapter (lldb-dap) wasn't found. Install Xcode or its command line tools (xcode-select --install).",
-    )?;
+    let adapter = find_adapter().ok_or(missing_adapter())?;
     // An async command runs off the main thread, so waiting for `initialize` is fine.
     let (session, capabilities) = start(app, debugger.inner(), &adapter)?;
     Ok(Started {
@@ -317,10 +350,10 @@ mod tests {
         assert!(read_message(&mut reader).is_none());
     }
 
-    /// With Xcode's lldb-dap: the session starts, answers `initialize` with
+    /// With the adapter (lldb-dap, or gdb on Windows): the session starts, answers `initialize` with
     /// its capabilities, and stops cleanly.
     #[test]
-    fn talks_to_lldb_dap() {
+    fn talks_to_the_adapter() {
         let Some(adapter) = find_adapter() else {
             return;
         };
@@ -348,19 +381,20 @@ mod real {
                 Err(_) => break,
             }
         }
-        panic!("no '{name}' event from lldb-dap");
+        panic!("no '{name}' event from the debug adapter");
     }
 
-    /// With the real compiler (FRACTAL_COMPILER) and LLDB (Developer Tools
-    /// access on): a -g program stops at a breakpoint by source line, and
-    /// the frame, rbp and memory can be read as the editor does.
+    /// With the real compiler (FRACTAL_COMPILER) and the adapter (LLDB with
+    /// Developer Tools access on macOS, gdb on Windows): a -g program stops
+    /// at a breakpoint by source line, and the frame, rbp and memory can be
+    /// read as the editor does.
     #[test]
     fn debugs_a_fractal_program() {
         let (Ok(compiler), Some(adapter)) = (std::env::var("FRACTAL_COMPILER"), find_adapter())
         else {
             return;
         };
-        if debug_permission() != Some(true) {
+        if debug_permission() == Some(false) {
             return;
         }
         let dir = std::env::temp_dir().join("fe-debug-real");
@@ -372,7 +406,7 @@ mod real {
             "let total: i32 = 40;\nlet more: i32 = 2;\ntotal = total + more;\nreturn total;\n",
         )
         .unwrap();
-        let status = Command::new(&compiler)
+        let status = crate::env::command(&compiler)
             .args([
                 "-f",
                 source.to_str().unwrap(),
@@ -412,7 +446,11 @@ mod real {
 
         // As the editor does: launch, then breakpoints and configurationDone after `initialized`.
         let launcher = session.clone();
-        let program = dir.join("out/prog");
+        let program = dir.join(if cfg!(windows) {
+            "out/prog.exe"
+        } else {
+            "out/prog"
+        });
         let cwd = dir.clone();
         let launch = std::thread::spawn(move || {
             launcher.request(
@@ -427,7 +465,13 @@ mod real {
                 json!({"source": {"path": source}, "breakpoints": [{"line": 3}]}),
             )
             .unwrap();
-        assert_eq!(set["body"]["breakpoints"][0]["verified"], true, "{set}");
+        // gdb sets a breakpoint as pending before the program is loaded,
+        // and sends a `breakpoint` event when it resolves it.
+        let breakpoint = &set["body"]["breakpoints"][0];
+        assert!(
+            breakpoint["verified"] == true || breakpoint["reason"] == "pending",
+            "{set}"
+        );
         session.request("configurationDone", json!({})).unwrap();
         launch.join().unwrap().unwrap();
 

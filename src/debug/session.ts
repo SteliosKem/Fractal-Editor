@@ -1,8 +1,8 @@
 import { frameVariables, type DebugMap, type ReadMemory, type TypeSource, type ValueNode } from "./values";
 
 /**
- * A debugging session, over the Debug Adapter Protocol (lldb-dap, through
- * the Rust side). It launches the `-g` build, sends the breakpoints, follows
+ * A debugging session, over the Debug Adapter Protocol (lldb-dap on macOS,
+ * gdb on Windows, through the Rust side). It launches the `-g` build, sends the breakpoints, follows
  * stops, and reads the call stack and the variables (through the compiler's
  * debug map, as the program has no DWARF variable information).
  */
@@ -45,6 +45,34 @@ export interface DebugDeps {
 
 const LEVELS = 64;
 
+/**
+ * A source path as the editor writes it: gdb gives Windows paths with
+ * forward slashes (`C:/src/main.frc`).
+ */
+export function localPath(path: string) {
+  return /^[A-Za-z]:\//.test(path) ? path.replace(/\//g, "\\") : path;
+}
+
+/**
+ * gdb's own messages, which its adapter sends as the program's output:
+ * not shown.
+ */
+const ADAPTER_CHATTER = [
+  /^No source file named .*\.$/,
+  /^Breakpoint \d+ \(.*\) pending\.$/,
+  /^\[(New )?Thread .*\]$/,
+  /^\[Thread .* exited with code \d+\]$/,
+  /^\[Inferior \d+ \(process \d+\) exited.*\]$/,
+];
+
+/** `text` without gdb's own messages (whole lines only). */
+export function withoutChatter(text: string) {
+  return text
+    .split(/(?<=\n)/)
+    .filter((line) => !ADAPTER_CHATTER.some((re) => re.test(line.replace(/\r?\n$/, ""))))
+    .join("");
+}
+
 
 /**
  * The debug map's function for a frame. LLDB names a frame after the
@@ -69,6 +97,12 @@ export class DebugSession {
   variables: ValueNode[] = [];
   private session = 0;
   private threadId = 1;
+  /** Breakpoints the adapter has given an id: where they are. */
+  private placed = new Map<number, { path: string; line: number }>();
+  /** Ids of breakpoints gdb set as pending (before the program loaded). */
+  private pending = new Set<number>();
+  /** Per file, the lines the adapter couldn't place a breakpoint on. */
+  private unverified = new Map<string, Set<number>>();
   private map: DebugMap | null = null;
 
   private unlisten: (() => void) | null = null;
@@ -94,21 +128,34 @@ export class DebugSession {
     this.map = map;
     this.frames = [];
     this.variables = [];
+    this.placed.clear();
+    this.pending.clear();
+    this.unverified.clear();
     this.set("starting", "");
     this.unlisten?.();
+    // Events that come before start() returns (gdb sends `initialized`
+    // right after answering `initialize`) wait until the session's id is known.
+    let early: DebugEvent[] | null = [];
     this.unlisten = await this.deps.listen((e) => {
-      if (e.session === this.session) void this.onEvent(e);
+      if (early) early.push(e);
+      else if (e.session === this.session) void this.onEvent(e);
     });
+    const ready = new Promise<void>((resolve) => (this.initialized = resolve));
     try {
       const started = await this.deps.start();
       this.session = started.session;
-      const ready = new Promise<void>((resolve) => (this.initialized = resolve));
+      const waiting = early;
+      early = null;
+      for (const e of waiting) if (e.session === this.session) void this.onEvent(e);
       // The adapter answers `launch` only after configurationDone.
       const launched = this.deps.request("launch", { program, cwd, args: [], stopOnEntry: false });
       await ready;
       for (const [path, lines] of this.deps.breakpoints()) await this.sendBreakpoints(path, lines);
       await this.deps.request("configurationDone", {});
       await launched;
+      // The program has loaded: a breakpoint still pending isn't in it.
+      for (const id of this.pending) this.resolved(id, false);
+      this.pending.clear();
       if (this.state === "starting") this.set("running", "");
     } catch (err) {
       this.deps.output(`${String(err)}\n`, "stderr");
@@ -122,12 +169,42 @@ export class DebugSession {
   }
 
   private async sendBreakpoints(path: string, lines: number[]) {
-    const body = await this.deps.request<{ breakpoints?: { verified?: boolean; line?: number }[] }>("setBreakpoints", {
+    const body = await this.deps.request<{ breakpoints?: { id?: number; verified?: boolean; reason?: string }[] }>("setBreakpoints", {
       source: { path },
       breakpoints: lines.map((line) => ({ line })),
     });
-    const unverified = lines.filter((_line, i) => body.breakpoints?.[i] && !body.breakpoints[i].verified);
-    this.deps.setUnverified(path, unverified);
+    for (const [id, at] of this.placed) {
+      if (at.path === path) {
+        this.placed.delete(id);
+        this.pending.delete(id);
+      }
+    }
+    const unverified = new Set<number>();
+    lines.forEach((line, i) => {
+      const placed = body.breakpoints?.[i];
+      if (!placed || placed.verified) return;
+      // gdb sets a breakpoint as pending until the program has loaded,
+      // then sends a `breakpoint` event; once it has, pending is final.
+      if (placed.reason === "pending" && placed.id !== undefined && this.state === "starting") this.pending.add(placed.id);
+      else unverified.add(line);
+    });
+    body.breakpoints?.forEach((placed, i) => {
+      if (placed.id !== undefined && i < lines.length) this.placed.set(placed.id, { path, line: lines[i] });
+    });
+    this.unverified.set(path, unverified);
+    this.deps.setUnverified(path, [...unverified]);
+  }
+
+  /** A breakpoint the adapter resolved later (or, pending, never did). */
+  private resolved(id: number, verified: boolean) {
+    const at = this.placed.get(id);
+    if (!at) return;
+    this.pending.delete(id);
+    const lines = this.unverified.get(at.path) ?? new Set<number>();
+    if (verified) lines.delete(at.line);
+    else lines.add(at.line);
+    this.unverified.set(at.path, lines);
+    this.deps.setUnverified(at.path, [...lines]);
   }
 
   continue = () => this.resume("continue");
@@ -172,7 +249,16 @@ export class DebugSession {
       case "output": {
         const category = String(body.category ?? "console");
         const text = String(body.output ?? "");
-        if (category === "stdout" || category === "stderr") this.deps.output(text, category);
+        if (category !== "stdout" && category !== "stderr") return;
+        const shown = withoutChatter(text);
+        if (shown) this.deps.output(shown, category);
+        return;
+      }
+      case "breakpoint": {
+        const placed = (body.breakpoint ?? {}) as { id?: number; verified?: boolean; reason?: string };
+        if (placed.id === undefined || body.reason === "removed") return;
+        if (placed.verified) this.resolved(placed.id, true);
+        else if (placed.reason !== "pending") this.resolved(placed.id, false);
         return;
       }
       case "stopped":
@@ -207,7 +293,7 @@ export class DebugSession {
       id: f.id,
       // `main.While1` (a loop's label) is shown as the function, `main`.
       name: (this.map && functionOf(this.map, f.name)?.name) ?? f.name,
-      path: f.source?.path && /\.frc$/i.test(f.source.path) ? f.source.path : null,
+      path: f.source?.path && /\.frc$/i.test(f.source.path) ? localPath(f.source.path) : null,
       line: f.line,
     }));
     // Show the first frame in Fractal code (a stop inside C shows its caller).

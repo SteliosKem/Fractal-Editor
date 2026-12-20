@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 /// Same as the compiler's `defaultArchitecture()`.
-fn default_architecture() -> &'static str {
+pub(crate) fn default_architecture() -> &'static str {
     if cfg!(windows) {
         "x86_64-intel-win"
     } else {

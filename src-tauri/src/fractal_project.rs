@@ -532,7 +532,14 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("build_config.json"),
-            r#"{"Name":"app","SourcePath":"src","BuildPath":"build","Architecture":"x86_64-intel-mac"}"#,
+            serde_json::json!({
+                "Name": "app",
+                "SourcePath": "src",
+                "BuildPath": "build",
+                // The host's: the real-compiler tests link the program.
+                "Architecture": crate::project::default_architecture(),
+            })
+            .to_string(),
         )
         .unwrap();
         for (path, text) in files {
@@ -554,7 +561,10 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.join("build_config.json")).unwrap())
                 .unwrap();
         assert_eq!(saved["Std"], true);
-        assert_eq!(saved["Architecture"], "x86_64-intel-mac");
+        assert_eq!(
+            saved["Architecture"],
+            crate::project::default_architecture()
+        );
         assert_eq!(saved["BuildPath"], "build");
         assert!(!set_project_std(&dir, false).unwrap().std);
         assert!(set_project_std(&std::env::temp_dir().join("fe-no-such-project"), true).is_err());
@@ -714,7 +724,7 @@ mod tests {
         assert_eq!(square.diagnostics[0].message, "Undefined name 'y'");
         assert_eq!(square.diagnostics[0].line, 2);
         let explored = explore(&compiler, &p, &[], &dir.join("src/square.frc"), &[]).unwrap();
-        assert!(explored.success);
+        assert!(explored.success, "{:?}", explored.elsewhere);
         assert!(explored.asm.unwrap().contains("; line 2 square.frc"));
         assert_eq!(explored.marker_file, "square.frc");
         assert!(
@@ -745,7 +755,14 @@ mod std_tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("build_config.json"),
-            r#"{"Name":"app","SourcePath":"src","BuildPath":"build","Architecture":"x86_64-intel-mac","Std":true}"#,
+            serde_json::json!({
+                "Name": "app",
+                "SourcePath": "src",
+                "BuildPath": "build",
+                "Architecture": crate::project::default_architecture(),
+                "Std": true,
+            })
+            .to_string(),
         )
         .unwrap();
         std::fs::write(dir.join("src/app.frc"), "println(\"hi\");\n").unwrap();
@@ -763,7 +780,10 @@ mod std_tests {
         let path = println["place"]["path"]
             .as_str()
             .expect("println has a place");
-        assert!(path.ends_with("std/std.frc"), "{path}");
+        assert!(
+            Path::new(path).ends_with(Path::new("std").join("std.frc")),
+            "{path}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

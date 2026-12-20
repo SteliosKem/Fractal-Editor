@@ -158,6 +158,22 @@ pub fn path_var() -> std::ffi::OsString {
     std::env::join_paths(path_dirs()).unwrap_or_default()
 }
 
+/// A program we start (compiler, git, gdb, Claude Code): with our PATH, and
+/// on Windows without a console window. The release app has none of its own
+/// (`windows_subsystem = "windows"`), so each console program would flash one
+/// up: the compiler, for one, runs as you type.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env("PATH", path_var());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Resolve it early (it runs the login shell) so the first build doesn't wait.
 pub fn warm_up() {
     std::thread::spawn(|| {

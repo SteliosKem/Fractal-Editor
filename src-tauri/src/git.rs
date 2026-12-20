@@ -3,7 +3,7 @@
 //! version of a file, stage / unstage / discard, commit, init, pull, push.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde::Serialize;
 
@@ -11,10 +11,9 @@ use crate::text;
 
 /// Run git in `dir`. Never prompts (a credential prompt would hang).
 fn git(dir: &Path, args: &[&str]) -> Result<Output, String> {
-    Command::new("git")
+    crate::env::command("git")
         .args(args)
         .current_dir(dir)
-        .env("PATH", crate::env::path_var())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
@@ -654,10 +653,9 @@ pub struct Integration {
 /// Run a merge / rebase. Stopping on conflicts is an outcome, not an error;
 /// anything else git refuses (e.g. local changes in the way) is an error.
 fn integrate(root: &Path, args: &[&str], kind: &str) -> Result<Integration, String> {
-    let out = Command::new("git")
+    let out = crate::env::command("git")
         .args(args)
         .current_dir(root)
-        .env("PATH", crate::env::path_var())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true") // never stop for a message
         .output()
@@ -1069,10 +1067,9 @@ pub async fn git_blame(path: PathBuf, contents: Option<String>) -> Result<Vec<Bl
             .strip_prefix(&root_real)
             .map_err(|_| "Outside the repository.")?;
         let rel = rel.to_string_lossy().into_owned();
-        let mut cmd = Command::new("git");
+        let mut cmd = crate::env::command("git");
         cmd.args(["blame", "--porcelain"])
             .current_dir(&root)
-            .env("PATH", crate::env::path_var())
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -1183,10 +1180,9 @@ pub async fn git_operation_action(
             return Err("Unknown operation".into());
         }
         let flag = format!("--{action}");
-        let out = Command::new("git")
+        let out = crate::env::command("git")
             .args([kind.as_str(), flag.as_str()])
             .current_dir(&root)
-            .env("PATH", crate::env::path_var())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", "true")
             .output()

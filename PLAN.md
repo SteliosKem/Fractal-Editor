@@ -586,8 +586,8 @@ compiler-hardening) and `init()` / `destroy()`.
   compiler's class / enum layouts (objects, arrays, array parameters,
   strings, enums, value-carrying variants, pointers expand). Program output
   goes to Output.
-- **Tested against the real LLDB** (with FRACTAL_COMPILER set and Developer
-  Tools access on): a Rust test drives lldb-dap through a session (breakpoint
+- **Tested against the real adapter** (with FRACTAL_COMPILER set; on macOS, Developer
+  Tools access on): a Rust test drives the adapter through a session (breakpoint
   by line, stack, rbp, memory, step, exit code), and a vitest runs the
   editor's own DebugSession and value decoding on a real program (objects,
   floats, characters, enums with values, strings, arrays, stepping into a
@@ -600,8 +600,22 @@ compiler-hardening) and `init()` / `destroy()`.
 - Frames named after a loop's label (`main.While1`) are shown as their
   function; variables declared on the line being stopped at are hidden
   (not set yet).
-- Next: run it against LLDB; watch expressions; conditional breakpoints;
-  globals in the variables view.
+- **Windows: gdb** (MinGW-w64's, which comes with the gcc that links
+  programs; gdb 14+ for `gdb -i=dap`), started without a console like every
+  tool the editor runs (`env::command`, `CREATE_NO_WINDOW`), with thread
+  messages off. NASM's win64 output only has CodeView and no `secrel`
+  relocations, so with `-g` the compiler writes the DWARF as GNU assembler
+  (`<stem>.debug.s`, `.secrel32` against exported `..@fractal_line_N`
+  labels) and gcc links it in; plus `.pdata` / `.xdata` unwind info, without
+  which gdb can't walk the stack. The unit says C (gdb skips no prologue in
+  assembly) and marks `prologue_end`, so stepping into a function stops
+  after its parameters are stored. The session takes gdb's ways: events
+  before `launch` (`initialized` comes early), breakpoints `pending` until
+  the program loads then resolved by `breakpoint` events (still pending
+  then: shown faded), `C:/` paths, and its own messages kept out of Output.
+  The same Rust test and vitest pass against gdb 18 on Windows.
+- Next: watch expressions; conditional breakpoints; globals in the
+  variables view.
 
 ## Windows: title bar and menus ✅
 The window has no frame on Windows (`tauri.windows.conf.json`:
