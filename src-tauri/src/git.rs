@@ -72,6 +72,17 @@ pub struct GitStatus {
     pub files: Vec<GitFile>,
 }
 
+/// A path git printed (relative to `root`, always with `/`) as a path on disk.
+/// On Windows the `/`s become `\`: `C:\repo\src/a.frc` would match none of
+/// the paths the tree and the tabs hold (`C:\repo\src\a.frc`).
+fn git_path(root: &Path, relative: &str) -> PathBuf {
+    if std::path::MAIN_SEPARATOR == '/' {
+        root.join(relative)
+    } else {
+        root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR))
+    }
+}
+
 /// Parse `git status --porcelain=v2 --branch -z` output.
 pub fn parse_status(root: &Path, out: &str) -> GitStatus {
     let mut status = GitStatus {
@@ -79,7 +90,7 @@ pub fn parse_status(root: &Path, out: &str) -> GitStatus {
         ..Default::default()
     };
     let mut fields = out.split('\0').peekable();
-    let abs = |p: &str| root.join(p);
+    let abs = |p: &str| git_path(root, p);
     while let Some(entry) = fields.next() {
         if entry.is_empty() {
             continue;
@@ -932,13 +943,13 @@ pub fn parse_name_status(root: &Path, out: &str) -> Vec<CommitFile> {
                 break;
             };
             files.push(CommitFile {
-                path: root.join(to),
-                orig: Some(root.join(from)),
+                path: git_path(root, to),
+                orig: Some(git_path(root, from)),
                 status,
             });
         } else if let Some(path) = fields.next() {
             files.push(CommitFile {
-                path: root.join(path),
+                path: git_path(root, path),
                 orig: None,
                 status,
             });
@@ -1212,6 +1223,9 @@ mod tests {
         git_ok(&dir, &["config", "user.email", "test@example.com"]).unwrap();
         git_ok(&dir, &["config", "user.name", "Test"]).unwrap();
         git_ok(&dir, &["config", "commit.gpgsign", "false"]).unwrap();
+        // Git for Windows turns this on system-wide: checkouts would write
+        // CRLF, and the tests check the exact bytes git restores.
+        git_ok(&dir, &["config", "core.autocrlf", "false"]).unwrap();
         dir
     }
 
@@ -1229,22 +1243,39 @@ mod tests {
         assert_eq!(s.commit.as_deref(), Some("abcdef1"));
         assert_eq!((s.ahead, s.behind), (2, 1));
         assert_eq!(s.upstream.as_deref(), Some("origin/main"));
+        // As strings: Path equality would accept `/r\src/a.frc` on Windows,
+        // where the tree, holding `/r\src\a.frc`, compares text.
         let short: Vec<_> = s
             .files
             .iter()
             .map(|f| (f.path.to_string_lossy().into_owned(), f.index, f.worktree))
             .collect();
+        let at = |parts: &[&str]| {
+            let path = parts.iter().fold(root.to_path_buf(), |p, part| p.join(part));
+            path.to_string_lossy().into_owned()
+        };
         assert_eq!(
             short,
             [
-                ("/r/src/a.frc".to_string(), '.', 'M'),
-                ("/r/new file.frc".to_string(), 'A', '.'),
-                ("/r/b.frc".to_string(), 'R', '.'),
-                ("/r/conflict.frc".to_string(), 'U', 'U'),
-                ("/r/notes.txt".to_string(), '?', '?'),
+                (at(&["src", "a.frc"]), '.', 'M'),
+                (at(&["new file.frc"]), 'A', '.'),
+                (at(&["b.frc"]), 'R', '.'),
+                (at(&["conflict.frc"]), 'U', 'U'),
+                (at(&["notes.txt"]), '?', '?'),
             ]
         );
-        assert_eq!(s.files[2].orig, Some(PathBuf::from("/r/old b.frc")));
+        assert_eq!(s.files[2].orig, Some(root.join("old b.frc")));
+    }
+
+    #[test]
+    fn commit_files_use_the_platform_separator() {
+        let root = Path::new("/r");
+        let files = parse_name_status(root, "M\0src/a.frc\0R100\0old/b.frc\0new/b.frc\0");
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(text(&files[0].path), format!("/r{sep}src{sep}a.frc"));
+        assert_eq!(text(&files[1].path), format!("/r{sep}new{sep}b.frc"));
+        assert_eq!(text(files[1].orig.as_ref().unwrap()), format!("/r{sep}old{sep}b.frc"));
     }
 
     #[test]
