@@ -50,7 +50,8 @@ src/                 frontend (TypeScript, Vite)
   language/          languages by file type (languageFor)
   language/nasm.ts   NASM assembly highlighting (others load lazily)
   language/fractal/  Fractal: Lezer grammar, highlighting, indentation,
-                     folding, completion, snippets, symbols, hover, jump
+                     folding, completion, snippets, symbols, hover, jump;
+                     std-library.ts: the compiler's standard library
   checker.ts         runs the Fractal compiler and shows its issues
   ui/panel.ts        bottom panel (Console / Terminal tabs)
   ui/console.ts      dev console: errors and warnings by file:line:col

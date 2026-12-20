@@ -893,6 +893,74 @@ pub async fn find_fractal_compiler(setting: String) -> CompilerInfo {
     })
 }
 
+/// One file of the standard library.
+#[derive(Serialize, Debug)]
+pub struct LibraryFile {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// The standard library's files: as the compiler lists them
+/// (`--std-files`), or, for a compiler without that option, the `std/`
+/// folder of the source tree it was built in.
+pub fn std_library_files(compiler: &Path) -> Vec<LibraryFile> {
+    let listed = Command::new(compiler)
+        .arg("--std-files")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| l.ends_with(".frc"))
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let paths = if listed.is_empty() {
+        let real = std::fs::canonicalize(compiler).unwrap_or_else(|_| compiler.to_path_buf());
+        real.ancestors()
+            .skip(1)
+            .take(5)
+            .map(|dir| dir.join("std"))
+            .find(|dir| dir.join("c.frc").is_file() && dir.join("std.frc").is_file())
+            .map(|dir| {
+                let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "frc"))
+                    .collect();
+                files.sort();
+                files
+            })
+            .unwrap_or_default()
+    } else {
+        listed
+    };
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            Some(LibraryFile { path, text })
+        })
+        .collect()
+}
+
+/// The standard library of the compiler this setting uses (empty without one).
+#[tauri::command]
+pub async fn fractal_std_library(setting: String) -> Vec<LibraryFile> {
+    tauri::async_runtime::spawn_blocking(move || match usable_compiler(&setting, &search_dirs()) {
+        Ok(compiler) => std_library_files(&compiler),
+        Err(_) => Vec::new(),
+    })
+    .await
+    .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

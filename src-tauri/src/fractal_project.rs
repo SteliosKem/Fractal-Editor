@@ -393,6 +393,30 @@ pub fn fractal_project(path: PathBuf) -> Option<ProjectInfo> {
     project_for(&path)
 }
 
+/// Turns the standard library on or off for a project (`"Std"` in
+/// build_config.json; every other setting is kept).
+pub fn set_project_std(root: &Path, enabled: bool) -> Result<ProjectInfo, String> {
+    let config = root.join("build_config.json");
+    let text = std::fs::read_to_string(&config)
+        .map_err(|e| format!("Couldn't read {}: {e}", config.display()))?;
+    let mut raw: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} isn't valid JSON: {e}", config.display()))?;
+    let object = raw
+        .as_object_mut()
+        .ok_or_else(|| format!("{} isn't a JSON object", config.display()))?;
+    object.insert("Std".into(), serde_json::Value::Bool(enabled));
+    let mut out = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
+    out.push('\n');
+    std::fs::write(&config, out)
+        .map_err(|e| format!("Couldn't write {}: {e}", config.display()))?;
+    project_for(root).ok_or_else(|| format!("{} is no longer a project", root.display()))
+}
+
+#[tauri::command]
+pub fn fractal_project_set_std(root: PathBuf, enabled: bool) -> Result<ProjectInfo, String> {
+    set_project_std(&root, enabled)
+}
+
 /// Check a whole project with the compiler, using `overlays` (the editor's
 /// unsaved text) in place of the files on disk.
 #[tauri::command]
@@ -517,6 +541,24 @@ mod tests {
             std::fs::write(p, text).unwrap();
         }
         project_for(&dir.join("src/app.frc")).unwrap()
+    }
+
+    #[test]
+    fn turns_the_standard_library_on_keeping_other_settings() {
+        let dir = std::env::temp_dir().join("fe-project-set-std");
+        let p = project(&dir, &[("app.frc", "")]);
+        assert!(!p.std);
+        let on = set_project_std(&dir, true).unwrap();
+        assert!(on.std);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("build_config.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["Std"], true);
+        assert_eq!(saved["Architecture"], "x86_64-intel-mac");
+        assert_eq!(saved["BuildPath"], "build");
+        assert!(!set_project_std(&dir, false).unwrap().std);
+        assert!(set_project_std(&std::env::temp_dir().join("fe-no-such-project"), true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -723,5 +765,17 @@ mod std_tests {
             .expect("println has a place");
         assert!(path.ends_with("std/std.frc"), "{path}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the real compiler: the standard library's files, c.frc first.
+    #[test]
+    fn reads_the_standard_library() {
+        let Ok(compiler) = std::env::var("FRACTAL_COMPILER") else {
+            return;
+        };
+        let files = crate::fractal::std_library_files(&PathBuf::from(compiler));
+        assert!(files.len() >= 2, "{files:?}");
+        assert!(files[0].path.ends_with("c.frc"));
+        assert!(files.iter().any(|f| f.text.contains("fn println(")));
     }
 }

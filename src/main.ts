@@ -113,6 +113,7 @@ import { CompareView } from "./editor/compare";
 import { BranchPicker, branchNameFrom, type PickerMode } from "./ui/branches";
 import { prompt } from "./ui/prompt";
 import { CommandPalette } from "./ui/palette";
+import { StdLibrary, missingLibraryNames, setLibraryHooks } from "./language/fractal/std-library";
 import type { Commit, CommitFile } from "./ui/history";
 import { isBlameShown, setBlame, type BlameLine } from "./editor/blame";
 import {
@@ -195,14 +196,28 @@ const editor = new TabbedEditor($("editor"), {
     if (event === "opened") restoreBreakpoints(buffer);
   },
 });
-const checker = new FractalChecker(editor, () => settings, refresh, (project, result) => {
-  projectIssues.projectChecked(project, result);
-  refreshProjectSymbols();
-});
+/** The compiler's std/: completion, Quick Help and member lists for its definitions. */
+const stdLibrary = new StdLibrary();
+/** Projects of files outside the open folder, as far as looked up. */
+const knownProjects = new Map<string, ProjectInfo | null>();
+const checker = new FractalChecker(
+  editor,
+  () => settings,
+  refresh,
+  (project, result) => {
+    projectIssues.projectChecked(project, result);
+    refreshProjectSymbols();
+  },
+  (messages, project) => {
+    const names = missingLibraryNames(messages, stdLibrary);
+    if (names.length && !(project ? project.std : settings.fractalStdForFiles)) offerLibrary(names, project);
+  },
+);
 /** The Fractal project the open folder is (build_config.json), if it is one. */
 let workspaceProject: ProjectInfo | null = null;
 async function lookUpWorkspaceProject() {
   checker.forgetProjects();
+  knownProjects.clear();
   const root = tree.rootPath;
   const found = root ? await checker.projectOf(root) : null;
   if (root === tree.rootPath) workspaceProject = found;
@@ -409,10 +424,12 @@ const workspaceSymbols = new WorkspaceSymbols(
   (path) => editor.find(path)?.state.doc.toString() ?? null,
   (path) => path === workspaceProject?.mainFile,
 );
-// A project's files see each other's definitions (jump, hover, completion).
+// A project's files see each other's definitions (jump, hover, completion),
+// and every file sees the standard library's (marked as the library's).
 setProjectSymbols(() => {
   const project = workspaceProject;
-  return project ? workspaceSymbols.snapshot().filter((s) => inProject(project, s.path)) : [];
+  const own = project ? workspaceSymbols.snapshot().filter((s) => inProject(project, s.path)) : [];
+  return [...own, ...stdLibrary.all()];
 });
 let symbolsTimer: number | undefined;
 /** Re-read the project's definitions soon (after checks and changes on disk). */
@@ -1094,12 +1111,140 @@ function renderJumpbar(workspace: string | null, buffer: Buffer | null) {
   }
 }
 
+// ---------- The standard library ----------
+
+/** The project `path` belongs to, if known yet (looked up in the background otherwise). */
+function projectNow(path: string | null): ProjectInfo | null {
+  if (!path) return null;
+  if (workspaceProject && inProject(workspaceProject, path)) return workspaceProject;
+  if (!knownProjects.has(path)) {
+    knownProjects.set(path, null);
+    void checker.projectOf(path).then((p) => knownProjects.set(path, p));
+  }
+  return knownProjects.get(path) ?? null;
+}
+
+/** Whether `path` is built with the standard library (its project's "Std", or the single-file setting). */
+function libraryOn(path: string | null): boolean {
+  const project = projectNow(path);
+  return project ? project.std : settings.fractalStdForFiles;
+}
+
+setLibraryHooks({
+  active: () => libraryOn(editor.active?.path ?? null),
+  used: (name) => offerLibrary([name], projectNow(editor.active?.path ?? null)),
+});
+
+/** Where "don't ask again" is kept: per project root, or "files" for single files. */
+const NEVER_ASK_KEY = "stdLibrary.neverAsk";
+const dismissedLibraryOffers = new Set<string>();
+const neverAsk = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(NEVER_ASK_KEY) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+};
+
+const noticeBar = {
+  el: $("notice-bar"),
+  text: $("notice-text"),
+  primary: $("notice-primary") as HTMLButtonElement,
+  later: $("notice-later") as HTMLButtonElement,
+  never: $("notice-never") as HTMLButtonElement,
+  key: null as string | null,
+};
+
+const listNames = (names: string[]) => {
+  const shown = names.slice(0, 3).map((n) => `‘${n}’`);
+  const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
+  return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}${more}`;
+};
+
+/**
+ * The code uses names from the standard library, which isn't on for it: a
+ * bar above the editor offers to add the library to the project (or turn it
+ * on for single files). Asked once per project and session unless chosen.
+ */
+function offerLibrary(names: string[], project: ProjectInfo | null) {
+  const key = project?.root ?? "files";
+  if (dismissedLibraryOffers.has(key) || neverAsk().includes(key)) return;
+  if (noticeBar.key === key && !noticeBar.el.hidden) return;
+  noticeBar.key = key;
+  const these = names.length === 1 ? "is" : "are";
+  noticeBar.text.textContent = project
+    ? `${listNames(names)} ${these} in the standard library, which ${project.name} isn't built with.`
+    : `${listNames(names)} ${these} in the standard library, which single files aren't built with.`;
+  noticeBar.primary.textContent = project ? "Add to Project" : "Use for Single Files";
+  noticeBar.el.hidden = false;
+}
+
+function hideLibraryOffer() {
+  noticeBar.el.hidden = true;
+  noticeBar.key = null;
+}
+
+/** Turn the standard library on or off: in build_config.json for a project, else the single-file setting. */
+async function setLibrary(project: ProjectInfo | null, enabled: boolean) {
+  if (project) {
+    const updated = await invoke<ProjectInfo>("fractal_project_set_std", { root: project.root, enabled });
+    if (workspaceProject?.root === updated.root) workspaceProject = updated;
+    checker.forgetProjects();
+    knownProjects.clear();
+    output.line(`${enabled ? "Added the standard library to" : "Removed the standard library from"} ${updated.name} (build_config.json).`);
+    checker.recheckAll();
+    if (gitReady) projectIssues.scanSoon(0);
+  } else {
+    await updateSettings({ fractalStdForFiles: enabled }); // rechecks when applied
+  }
+  refresh();
+}
+
+noticeBar.primary.addEventListener("click", () => {
+  const key = noticeBar.key;
+  hideLibraryOffer();
+  const project = key && key !== "files" ? (workspaceProject?.root === key ? workspaceProject : [...knownProjects.values()].find((p) => p?.root === key) ?? null) : null;
+  if (key !== "files" && !project) return;
+  void guard(() => setLibrary(project, true));
+});
+noticeBar.later.addEventListener("click", () => {
+  if (noticeBar.key) dismissedLibraryOffers.add(noticeBar.key);
+  hideLibraryOffer();
+});
+noticeBar.never.addEventListener("click", () => {
+  if (noticeBar.key) localStorage.setItem(NEVER_ASK_KEY, JSON.stringify([...new Set([...neverAsk(), noticeBar.key])]));
+  hideLibraryOffer();
+});
+
+/** Product › Standard Library…: add it to (or remove it from) the active file's project. */
+async function chooseLibrary() {
+  const path = editor.active?.path ?? tree.rootPath;
+  const project = path ? await checker.projectOf(path) : null;
+  const on = project ? project.std : settings.fractalStdForFiles;
+  const what = project ? project.name : "Single files (outside a project)";
+  const choice = await message(
+    on
+      ? `${what} ${project ? "is" : "are"} built with the standard library: println, List, Map, StringBuilder and the rest of std/.`
+      : `${what} ${project ? "isn't" : "aren't"} built with the standard library. With it, println, List, Map, StringBuilder and the rest of std/ can be used${project ? " (\"Std\": true in build_config.json)" : ""}.`,
+    {
+      title: "Standard Library",
+      kind: "info",
+      buttons: { ok: on ? (project ? "Remove from Project" : "Turn Off") : project ? "Add to Project" : "Turn On", cancel: "Cancel" },
+    },
+  );
+  if (choice === "Cancel" || choice === "No") return;
+  hideLibraryOffer();
+  dismissedLibraryOffers.delete(project?.root ?? "files");
+  await setLibrary(project, !on);
+}
+
 // ---------- Settings ----------
 
 let settings: Settings = defaultSettings;
 let previousClaudePath = "";
 
 function applySettings(next: Settings) {
+  const compilerChanged = next.fractalCompiler !== settings.fractalCompiler;
   const recheck =
     next.fractalCompiler !== settings.fractalCompiler ||
     next.fractalDiagnostics !== settings.fractalDiagnostics ||
@@ -1115,6 +1260,10 @@ function applySettings(next: Settings) {
     previousClaudePath = next.claudePath;
     agent.recheck();
   }
+  if (compilerChanged || !stdLibrary.all().length) {
+    void stdLibrary.load(next.fractalCompiler).then(refreshProjectSymbols);
+  }
+  if (next.fractalStdForFiles && noticeBar.key === "files") hideLibraryOffer();
   if (recheck) {
     if (gitReady) projectIssues.scanSoon(0);
     checker.status = { compiler: undefined, failure: null, problem: null, checkedAt: null };
@@ -1512,6 +1661,7 @@ const menuActions: Record<string, () => unknown> = {
   build: () => runner.build(false),
   run: () => runner.build(true),
   debug: () => runner.debug(),
+  "standard-library": () => chooseLibrary(),
   stop: () => (debugSession.active ? debugSession.terminate() : runner.stop()),
   "debug-continue": () => (debugSession.state === "running" ? debugSession.pause() : debugSession.continue()),
   "debug-step-over": () => debugSession.stepOver(),

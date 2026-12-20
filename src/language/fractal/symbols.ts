@@ -289,6 +289,12 @@ export interface ProjectSymbol {
   private?: boolean;
   /** A variable of the file's code: local to that file, not visible to others. */
   fileLocal?: boolean;
+  /** The `//` comment lines above it. */
+  doc?: string;
+  /** A generic class's, enum's or function's type parameters (`T`, `K`…). */
+  typeParams?: string[];
+  /** Part of the standard library (std/), not of the project. */
+  library?: boolean;
 }
 
 let projectSource: () => ProjectSymbol[] = () => [];
@@ -306,9 +312,27 @@ export function setProjectSymbols(source: () => ProjectSymbol[]) {
   projectSource = source;
 }
 
-/** A top-level definition named `name` in another file. */
+/** A top-level definition named `name` in another file (the project's own before the library's). */
 function projectGlobal(name: string): ProjectSymbol | undefined {
-  return projectSymbols().find((s) => s.container === null && s.name === name && !s.fileLocal);
+  const all = projectSymbols().filter((s) => s.container === null && s.name === name && !s.fileLocal);
+  return all.find((s) => !s.library) ?? all[0];
+}
+
+/** A class or enum named `name` in another file (the project's own before the library's). */
+function projectType(name: string): ProjectSymbol | undefined {
+  const all = projectSymbols().filter((s) => (s.kind === "class" || s.kind === "enum") && s.name === name);
+  return all.find((s) => !s.library) ?? all[0];
+}
+
+/**
+ * The members (or variants) of type `name` from other files: the project's
+ * own class when it has one by that name, otherwise the library's.
+ */
+function projectMembersOf(name: string, kinds: SymbolKind[]): ProjectSymbol[] {
+  const owner = projectType(name);
+  return projectSymbols().filter(
+    (s) => s.container === name && kinds.includes(s.kind) && (!owner || !!s.library === !!owner.library),
+  );
 }
 
 /** The definition in another file that the name at `pos` refers to, when it isn't in this file. */
@@ -322,7 +346,7 @@ export function projectSymbolAt(state: EditorState, pos: number): { symbol: Proj
       symbol = projectGlobal(name) ?? variantAt(state, nameNode)?.external;
       break;
     case "TypeName":
-      symbol = projectSymbols().find((s) => (s.kind === "class" || s.kind === "enum") && s.name === name);
+      symbol = projectType(name);
       break;
     case "PropertyName":
       symbol = variantAt(state, nameNode)?.external ?? memberAt(state, nameNode)?.external;
@@ -478,9 +502,7 @@ export function variantsOf(state: EditorState, name: string): VariantInfo[] {
       return [{ name: symbol.name, carries: carried ? state.sliceDoc(carried.from, carried.to) : null, detail: signature(state, symbol), local: symbol }];
     });
   }
-  return projectSymbols()
-    .filter((s) => s.container === name && s.kind === "enumerator")
-    .map((s) => ({ name: s.name, carries: s.type, detail: s.detail, external: s }));
+  return projectMembersOf(name, ["enumerator"]).map((s) => ({ name: s.name, carries: s.type, detail: s.detail, external: s }));
 }
 
 /** `Color` in `Color.Red` when it names an enum (and no variable hides it). */
@@ -616,8 +638,7 @@ export function membersOf(state: EditorState, name: string): MemberInfo[] {
       };
     });
   }
-  return projectSymbols()
-    .filter((s) => s.container === name && (s.kind === "field" || s.kind === "method"))
+  return projectMembersOf(name, ["field", "method"])
     .map((s) => ({
       name: s.name,
       kind: s.kind as "field" | "method",
@@ -720,9 +741,9 @@ export function typeOf(state: EditorState, node: SyntaxNode, depth = 0): TypeInf
       if (named?.name === "VariableName") {
         const name = state.sliceDoc(named.from, named.to);
         const symbol = visibleSymbols(state, named.from).find((s) => s.name === name);
-        if (symbol?.kind === "enum") return { kind: "class", name }; // `Color(2)`
+        if (symbol?.kind === "enum" || symbol?.kind === "class") return { kind: "class", name }; // `Color(2)`, `Point(1, 2)`
         if (symbol) return typeOfSymbol(state, symbol, depth);
-        if (projectSymbols().some((s) => s.kind === "enum" && s.name === name)) return { kind: "class", name };
+        if (projectType(name)) return { kind: "class", name };
         const other = projectGlobal(name);
         return other?.type ? parseType(other.type) : null;
       }

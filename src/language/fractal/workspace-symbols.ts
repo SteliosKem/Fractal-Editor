@@ -14,12 +14,19 @@ const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
  * a project's main file also defines a function named after it (its code).
  */
 export function symbolsIn(path: string, text: string, isMain = false): WorkspaceSymbol[] {
-  const state = EditorState.create({ doc: text, extensions: fractalLanguage });
-  ensureSyntaxTree(state, state.doc.length, 2000);
+  const created = EditorState.create({ doc: text, extensions: fractalLanguage });
+  ensureSyntaxTree(created, created.doc.length, 2000);
+  // The state keeps the tree it was made with (parsed only so far); an empty
+  // update takes the finished one, or a long file's later definitions are lost.
+  const state = created.update({}).state;
   const out: WorkspaceSymbol[] = [];
   const add = (item: OutlineItem, container: string | null) => {
     const line = state.doc.lineAt(item.from);
+    const doc = docAbove(state, item.start);
+    const params = typeParamsOf(state.sliceDoc(item.start, Math.min(item.end, item.to + 200)), item.name);
     out.push({
+      ...(doc ? { doc } : {}),
+      ...(params ? { typeParams: params } : {}),
       name: item.name,
       kind: item.kind,
       path,
@@ -37,6 +44,25 @@ export function symbolsIn(path: string, text: string, isMain = false): Workspace
   const code = isMain ? null : fileFunction(state, baseName(path));
   if (code) out.push({ ...code, kind: "function", path, container: null, private: false });
   return out;
+}
+
+/** The `//` comment lines directly above position `start`. */
+function docAbove(state: EditorState, start: number): string {
+  const lines: string[] = [];
+  for (let n = state.doc.lineAt(start).number - 1; n >= 1; n--) {
+    const text = state.doc.line(n).text.trim();
+    if (!text.startsWith("//")) break;
+    lines.unshift(text.replace(/^\/\/\s?/, ""));
+  }
+  return lines.join("\n");
+}
+
+/** `["K", "V"]` for `class Map<K, V>` / `fn largest<T>(…)` (null if not generic). */
+function typeParamsOf(definition: string, name: string): string[] | null {
+  const m = new RegExp(`\\b${name}\\s*<([^>]*)>`).exec(definition);
+  if (!m) return null;
+  const params = m[1].split(",").map((p) => p.trim());
+  return params.every((p) => /^[A-Za-z_]\w*$/.test(p)) ? params : null;
 }
 
 const MAX_FILES = 500;

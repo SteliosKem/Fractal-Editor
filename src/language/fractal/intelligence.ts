@@ -11,7 +11,9 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { docComment, layoutOf, projectSymbolAt, references, signature, symbolAt, type ClassLayout } from "./symbols";
+import { docComment, layoutOf, projectSymbolAt, projectSymbols, references, signature, symbolAt, type ClassLayout, type ProjectSymbol } from "./symbols";
+import { librarySource } from "./std-library";
+import type { CompilerDefinition } from "./compiler-symbols";
 import {
   compilerDefinitionIn,
   compilerNameAt,
@@ -217,6 +219,15 @@ function layoutTable(layout: ClassLayout): HTMLElement {
   return box;
 }
 
+/** The other file's (or the library's) symbol for a compiler definition, for its doc comment. */
+function projectSymbolFor(d: CompilerDefinition): ProjectSymbol | undefined {
+  const container = d.container?.replace(/<.*$/, "") ?? null; // `List<i64>.push` is List's push
+  const name = d.name.replace(/<.*$/, "");
+  return projectSymbols().find(
+    (s) => s.name === name && s.container === container && (!d.place?.path || s.path === d.place.path),
+  );
+}
+
 /** Quick Help from the compiler: the definition, its place, a class's layout, or just the name's type. */
 function compilerHelp(view: EditorView, name: NameEntry) {
   const d = name.definition;
@@ -228,7 +239,8 @@ function compilerHelp(view: EditorView, name: NameEntry) {
   if (d) {
     // Documentation comments come from the source when it's this file.
     const local = symbolAt(view.state, name.from);
-    const doc = local && local.symbol.name === d.name ? docComment(view.state, local.symbol) : "";
+    const other = local ? undefined : projectSymbolFor(d);
+    const doc = local && local.symbol.name === d.name ? docComment(view.state, local.symbol) : (other?.doc ?? "");
     if (doc) {
       const text = document.createElement("div");
       text.className = "cm-quick-help-doc";
@@ -244,7 +256,7 @@ function compilerHelp(view: EditorView, name: NameEntry) {
     }
     const where = document.createElement("div");
     where.className = "cm-quick-help-where";
-    where.textContent = describePlace(d, compilerRun(view.state).path);
+    where.textContent = other?.library ? librarySource(other) : describePlace(d, compilerRun(view.state).path);
     dom.append(where);
   }
   return dom;
@@ -269,7 +281,7 @@ const quickHelp = hoverTooltip(
         const code = document.createElement("code");
         code.textContent = found ? signature(view.state, found.symbol) : other!.symbol.detail;
         dom.append(code);
-        const doc = found ? docComment(view.state, found.symbol) : "";
+        const doc = found ? docComment(view.state, found.symbol) : (other!.symbol.doc ?? "");
         if (doc) {
           const text = document.createElement("div");
           text.className = "cm-quick-help-doc";
@@ -286,7 +298,9 @@ const quickHelp = hoverTooltip(
         where.className = "cm-quick-help-where";
         where.textContent = found
           ? `${capitalized(kind)} · line ${view.state.doc.lineAt(found.symbol.from).number}`
-          : `${capitalized(kind)} · ${baseName(other!.symbol.path)}, line ${other!.symbol.line}`;
+          : other!.symbol.library
+            ? librarySource(other!.symbol)
+            : `${capitalized(kind)} · ${baseName(other!.symbol.path)}, line ${other!.symbol.line}`;
         dom.append(where);
         return { dom };
       },

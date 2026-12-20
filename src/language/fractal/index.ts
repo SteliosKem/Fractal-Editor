@@ -36,6 +36,8 @@ import {
   type VariantInfo,
 } from "./symbols";
 import { compilerNameAt, compilerRun, compilerSymbolsField, describeDefinition } from "./compiler-symbols";
+import { libraryHooks, librarySource } from "./std-library";
+import type { ProjectSymbol } from "./symbols";
 import { linkedNamesExtension } from "../../editor/linked-names";
 import { breakpoints } from "../../debug/breakpoints";
 
@@ -204,11 +206,14 @@ function visibleNames(context: CompletionContext): Completion[] {
       boost: symbol.kind === "parameter" || symbol.kind === "variable" ? 2 : symbol.kind === "function" ? 1 : 0,
     });
   }
-  // Definitions in the project's other files (visible without imports).
-  for (const symbol of projectSymbols()) {
+  // Definitions in the project's other files (visible without imports),
+  // then the standard library's.
+  const own = projectSymbols().filter((s) => !s.library);
+  const library = projectSymbols().filter((s) => s.library);
+  for (const symbol of [...own, ...library]) {
     if (symbol.container !== null || symbol.fileLocal || seen.has(symbol.name)) continue;
     seen.add(symbol.name);
-    options.push({ label: symbol.name, type: completionType[symbol.kind], detail: symbol.detail, boost: -1 });
+    options.push(symbol.library ? libraryCompletion(symbol) : { label: symbol.name, type: completionType[symbol.kind], detail: symbol.detail, info: symbol.doc || undefined, boost: -1 });
   }
   // The rest the compiler knows: the standard library (println, StringBuilder…) and C functions.
   const LIBRARY_KINDS: Record<string, string> = { function: "function", class: "class", enum: "enum", constant: "variable", global: "variable" };
@@ -219,6 +224,70 @@ function visibleNames(context: CompletionContext): Completion[] {
     options.push({ label: d.name, type, detail: describeDefinition(d), boost: -2 });
   }
   return options;
+}
+
+/**
+ * A completion for a library definition. Where the file isn't built with
+ * the library, it says so, and choosing it asks to add the library.
+ */
+function libraryCompletion(symbol: ProjectSymbol): Completion {
+  const active = libraryHooks().active();
+  const info = [symbol.doc, librarySource(symbol)].filter(Boolean).join("\n\n");
+  return {
+    label: symbol.name,
+    type: completionType[symbol.kind],
+    detail: active ? symbol.detail : `${symbol.detail} · standard library`,
+    info,
+    boost: -2,
+    apply: active
+      ? undefined
+      : (view, completion, from, to) => {
+          view.dispatch({ changes: { from, to, insert: completion.label }, selection: { anchor: from + completion.label.length } });
+          libraryHooks().used(symbol.name);
+        },
+  };
+}
+
+/** `List<i64>` → `["i64"]`: the type arguments in a type's text (top level only). */
+export function typeArguments(text: string): string[] {
+  const open = text.indexOf("<");
+  if (open < 0 || !text.trimEnd().endsWith(">")) return [];
+  const inner = text.slice(open + 1, text.trimEnd().length - 1);
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if ("<([".includes(c)) depth++;
+    else if (">)]".includes(c)) depth--;
+    else if (c === "," && depth === 0) {
+      out.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(inner.slice(start).trim());
+  return out.filter(Boolean);
+}
+
+/** `push(value: T)` with T as `i64`: a generic class's members for one instance. */
+export function substituteTypes(text: string, params: string[], args: string[]): string {
+  if (!params.length || params.length !== args.length) return text;
+  const map = new Map(params.map((p, i) => [p, args[i]]));
+  return text.replace(/\b[A-Za-z_]\w*\b/g, (word) => map.get(word) ?? word);
+}
+
+/** The type written for the name before `.` / `->` (compiler's, else its declaration's), e.g. `List<i64>`. */
+function objectTypeText(context: CompletionContext): string | null {
+  const m = /(\.|->)[A-Za-z0-9_]*$/.exec(context.state.sliceDoc(Math.max(0, context.pos - 200), context.pos));
+  if (!m) return null;
+  const opStart = context.pos - m[0].length;
+  const name = compilerNameAt(context.state, opStart);
+  if (name?.type && name.to === opStart) return name.type.replace(/^\((.*)\)$/, "$1");
+  const word = /[A-Za-z_]\w*$/.exec(context.state.sliceDoc(Math.max(0, opStart - 100), opStart));
+  if (!word) return null;
+  const symbol = visibleSymbols(context.state, opStart).find((s) => s.name === word[0]);
+  const declared = symbol?.node.getChild("GenericType") ?? symbol?.node.getChild("PointerType")?.getChild("GenericType");
+  return declared ? context.state.sliceDoc(declared.from, declared.to) : null;
 }
 
 /**
@@ -266,8 +335,8 @@ function memberNames(context: CompletionContext, from: number): CompletionResult
   const variants = enumVariantsAfterDot(context.state, context.pos);
   if (variants) return { from, options: variantOptions(variants), validFor: /^[A-Za-z0-9_]*$/ };
   const seen = new Map<string, Completion>();
-  const add = (label: string, kind: "field" | "method", detail: string) => {
-    if (!seen.has(label)) seen.set(label, { label, type: kind === "method" ? "method" : "property", detail });
+  const add = (label: string, kind: "field" | "method", detail: string, info?: string) => {
+    if (!seen.has(label)) seen.set(label, { label, type: kind === "method" ? "method" : "property", detail, ...(info ? { info } : {}) });
   };
   const target = compilerMemberClass(context) ?? memberClassAt(context.state, context.pos);
   // A value of an enum whose variants carry values: `x.extract(Variant)`.
@@ -276,9 +345,12 @@ function memberNames(context: CompletionContext, from: number): CompletionResult
     return { from, options: [...seen.values()], validFor: /^[A-Za-z0-9_]*$/ };
   }
   if (target) {
+    // A generic class's members with its type arguments filled in (`List<i64>`: push(value: i64)).
+    const owner = projectSymbols().find((s) => s.kind === "class" && s.name === target.className && s.typeParams);
+    const args = owner ? typeArguments(objectTypeText(context) ?? "") : [];
     for (const m of membersOf(context.state, target.className)) {
       if (m.private && target.insideClass !== target.className) continue;
-      add(m.name, m.kind, m.detail);
+      add(m.name, m.kind, substituteTypes(m.detail, owner?.typeParams ?? [], args), m.external?.doc);
     }
   } else {
     syntaxTree(context.state).iterate({

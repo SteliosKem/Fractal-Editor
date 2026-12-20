@@ -28,6 +28,8 @@ interface TestHooks {
   projectChecks: string[][];
   /** Debug Adapter Protocol requests the editor sent: [command, arguments]. */
   debugRequests: [string, any][];
+  /** The project's "Std" as the editor set it (fractal_project_set_std). */
+  stdSet: boolean[];
 }
 const hooks: TestHooks = {
   terminalWrites: [],
@@ -43,6 +45,7 @@ const hooks: TestHooks = {
   fileChecks: 0,
   projectChecks: [],
   debugRequests: [],
+  stdSet: [],
 };
 
 // ---------- A fake debugger (lldb-dap) for main.frc ----------
@@ -118,7 +121,22 @@ function debugRequest(command: string, args: any): unknown {
 
 /** With __e2eProject: /q is a Fractal project (main file app.frc, plus square.frc). */
 const isProject = () => !!(window as { __e2eProject?: boolean }).__e2eProject;
-const PROJECT = { root: "/q", sourceDir: "/q/src", mainFile: "/q/src/app.frc", name: "app" };
+const PROJECT_BASE = { root: "/q", sourceDir: "/q/src", mainFile: "/q/src/app.frc", name: "app" };
+/** The project's "Std" (build_config.json): off until the editor turns it on. */
+let projectStd = false;
+const project = () => ({ ...PROJECT_BASE, std: projectStd });
+
+/** A small standard library, like the compiler's std/. */
+const STD_FILES = [
+  { path: "/fake/std/c.frc", text: "<external>\nfn printf(format: str, ...): i32;\n<!external>\n" },
+  { path: "/fake/std/std.frc", text: "<define>\n// Prints `text` and a newline.\nfn println(text: str) {\n    printf(\"%s\\n\", text);\n}\n<!define>\n" },
+  {
+    path: "/fake/std/collections.frc",
+    text:
+      "<define>\n// A growable list of any type.\nclass List<T> {\n    private count: i64 = 0;\n\n    // Adds `value` at the end.\n    public push(value: T) {\n        count += 1;\n    }\n\n" +
+      "    public size(): i64 {\n        return count;\n    }\n}\n<!define>\n",
+  },
+];
 const PROJECT_FILES: Record<string, string> = {
   "/q/src/app.frc": "let v = Vec { x: 3 };\nreturn square(v.x);\n",
   "/q/src/square.frc":
@@ -298,7 +316,13 @@ mockIPC(
       case "read_file":
         return { text: files[String(a.path)] ?? SOURCE, encoding: "utf8", line_ending: "lf" };
       case "fractal_project":
-        return isProject() && String(a.path).startsWith("/q") ? PROJECT : null;
+        return isProject() && String(a.path).startsWith("/q") ? project() : null;
+      case "fractal_project_set_std":
+        projectStd = Boolean(a.enabled);
+        hooks.stdSet.push(projectStd);
+        return project();
+      case "fractal_std_library":
+        return STD_FILES;
       case "check_fractal_project": {
         // The whole project: an error in each file that has `undefinedName`.
         const overlays = (a.overlays ?? []) as { path: string; text: string }[];
@@ -307,9 +331,14 @@ mockIPC(
         const result = Object.keys(PROJECT_FILES).map((path) => {
           const lines = textOf(path).split("\n");
           const line = lines.findIndex((l) => l.includes("undefinedName"));
+          // Without the standard library, println is unknown.
+          const printLine = projectStd ? -1 : lines.findIndex((l) => l.includes("println("));
           return {
             path,
-            diagnostics: line < 0 ? [] : [{ severity: "error", message: "Undefined name 'undefinedName'", line: line + 1, col: lines[line].indexOf("undefinedName"), len: 13 }],
+            diagnostics: [
+              ...(line < 0 ? [] : [{ severity: "error", message: "Undefined name 'undefinedName'", line: line + 1, col: lines[line].indexOf("undefinedName"), len: 13 }]),
+              ...(printLine < 0 ? [] : [{ severity: "error", message: "Undefined name 'println'", line: printLine + 1, col: lines[printLine].indexOf("println"), len: 7 }]),
+            ],
           };
         });
         // Symbols like the compiler's --symbols: each known word refers to its definition.

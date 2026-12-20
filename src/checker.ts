@@ -32,6 +32,8 @@ export interface ProjectInfo {
   sourceDir: string;
   mainFile: string;
   name: string;
+  /** Built with the standard library (`"Std": true`). */
+  std: boolean;
 }
 
 export interface ProjectCheckResult {
@@ -160,6 +162,8 @@ export class FractalChecker {
     private onStatus: () => void,
     /** A project check finished (every file's problems, for the navigator). */
     private onProjectChecked: (project: ProjectInfo, result: ProjectCheckResult) => void = () => {},
+    /** A check finished: its error messages, for a file on its own (project null) or a project. */
+    private onMessages: (messages: string[], project: ProjectInfo | null) => void = () => {},
   ) {}
 
   /** The project a file belongs to (remembered; `forgetProjects` after changes on disk). */
@@ -217,7 +221,10 @@ export class FractalChecker {
         buffer.dispatch({ effects: setCompilerSymbols.of({ run: result.symbols ?? null, path: buffer.path }) });
       }
       this.lastSymbols = result.symbols ?? null;
-      if (result.compiler) this.onProjectChecked(project, result);
+      if (result.compiler) {
+        this.onProjectChecked(project, result);
+        this.onMessages(result.files.flatMap((f) => f.diagnostics.map((d) => d.message)), project);
+      }
     } catch (err) {
       this.status = { ...this.status, failure: String(err) };
     } finally {
@@ -284,6 +291,7 @@ export class FractalChecker {
       if (result.failure) return; // keep the previous issues rather than clearing them
       buffer.dispatch(setDiagnostics(buffer.state, [...withFixAction(diagnostics), ...extractHints(buffer.state)]));
       buffer.dispatch({ effects: setCompilerSymbols.of({ run: result.symbols ?? null, path: buffer.path }) });
+      if (result.compiler) this.onMessages(result.diagnostics.map((d) => d.message), null);
     } catch (err) {
       this.status = { ...this.status, failure: String(err) };
       this.onStatus();

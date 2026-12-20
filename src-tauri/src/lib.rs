@@ -97,6 +97,8 @@ pub fn run() {
             debugger::debug_permission,
             fractal_project::check_fractal_project,
             fractal::find_fractal_compiler,
+            fractal::fractal_std_library,
+            fractal_project::fractal_project_set_std,
             fractal::fractal_build_dir,
             terminal::terminal_spawn,
             agent::agent_find,

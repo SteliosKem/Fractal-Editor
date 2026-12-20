@@ -535,6 +535,23 @@ Follows the compiler's `std/` (`--std`, `"Std": true`, `...` for C).
   are offered in completion.
 - **New Project** writes `"Std": true` and a `println` hello world, like
   `Fractal create`.
+- **The library everywhere** (December 2026): the editor reads the
+  compiler's library (`Fractal --std-files`, or the `std/` folder next to an
+  older compiler) and parses it like the project's files (`std-library.ts`).
+  - Completion offers its functions, classes and enums with their doc
+    comments and file; `x.` on a `List<i64>` lists List's public members with
+    `T` filled in (`push(value: i64)`). The project's own definitions win over
+    the library's of the same name.
+  - Quick Help shows a library definition's doc comment and file.
+  - Where the library is off (a project without `"Std": true`, or single
+    files with the setting off), its names are still offered, marked
+    "· standard library". Choosing one, or a check reporting
+    `Undefined name 'println'` / `Unknown type 'List'` for a library name,
+    shows a bar above the editor: Add to Project (writes `"Std": true`,
+    keeping the other settings) / Not Now (this session) / Don't Ask Again
+    (this project). Product › Standard Library… adds or removes it any time.
+  - Fix: long files' definitions past the first parsed part were missing
+    from the project's symbols (the state kept its first, partial tree).
 - Next: open library files read-only.
 
 ## Bytes, floats, generics, constructors ✅

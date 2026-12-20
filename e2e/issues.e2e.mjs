@@ -1203,6 +1203,54 @@ try {
     }
   });
 
+  await check("the standard library: completion with its types, and adding it to a project", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eProject = true;
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForFunction(() => /app\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      const lastLine = fresh.locator("#editor .cm-content .cm-line").last();
+      await lastLine.click();
+      await fresh.keyboard.press("End");
+
+      // A List<i64>'s members, from the library, with T filled in.
+      await fresh.keyboard.type("let l: List<i64>;\nl.");
+      await fresh.waitForSelector(".cm-tooltip-autocomplete li", { timeout: 5000 });
+      const members = await fresh.locator(".cm-tooltip-autocomplete li").allTextContents();
+      assert.ok(members.some((m) => /push.*public push\(value: i64\)/.test(m)), members.join(" | "));
+      assert.ok(!members.some((m) => /count/.test(m)), "private fields aren't offered");
+      await fresh.keyboard.press("Escape");
+
+      // A library function where the project isn't built with the library: marked, and the check offers to add it.
+      await fresh.keyboard.type("size();\nprintl");
+      await fresh.waitForSelector(".cm-tooltip-autocomplete li", { timeout: 5000 });
+      const println = await fresh.locator(".cm-tooltip-autocomplete li", { hasText: "println" }).first().textContent();
+      assert.match(println, /fn println\(text: str\) · standard library/);
+      await fresh.keyboard.press("Escape");
+      await fresh.keyboard.type('n("hi");');
+      await fresh.waitForSelector("#notice-bar:not([hidden])", { timeout: 8000 });
+      assert.match(await fresh.locator("#notice-text").textContent(), /‘println’ is in the standard library, which app isn't built with\./);
+      assert.equal(await fresh.locator("#notice-primary").textContent(), "Add to Project");
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/std-offer.png` });
+
+      // Adding it: build_config.json says so, the bar goes, and println is no longer an error.
+      await fresh.click("#notice-primary");
+      await fresh.waitForFunction(() => window.__test.stdSet.length === 1);
+      assert.deepEqual(await fresh.evaluate(() => window.__test.stdSet), [true]);
+      await fresh.waitForSelector("#notice-bar[hidden]", { state: "attached" });
+      await fresh.waitForFunction(() => !/Undefined name 'println'/.test(document.querySelector("#editor")?.textContent ?? ""), null, { timeout: 8000 });
+      // Now an ordinary completion: no note, and choosing it asks nothing.
+      await fresh.keyboard.type("\nprintl");
+      await fresh.waitForSelector(".cm-tooltip-autocomplete li", { timeout: 5000 });
+      assert.doesNotMatch(await fresh.locator(".cm-tooltip-autocomplete li", { hasText: "println" }).first().textContent(), /standard library/);
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("Compiler Explorer in a project: the whole project compiled, this file's lines", async () => {
     const fresh = await browser.newPage({ viewport: { width: 1300, height: 700 } });
     fresh.on("pageerror", (e) => pageErrors.push(e.message));
