@@ -52,7 +52,12 @@ definition {
 
 // `enum Color { Red, Green = 5, Blue }`; variants may carry a value:
 // `enum Node { Num(i32), Text(str), Empty }`. A trailing comma is allowed.
-EnumDefinition { kw<"enum"> EnumName EnumBody }
+EnumDefinition { kw<"enum"> EnumName TypeParams? EnumBody }
+
+// `<T, U>` after a generic definition's name.
+TypeParams { "<" TypeParamName ("," TypeParamName)* ">" }
+
+TypeParamName { identifier }
 
 EnumBody { "{" (EnumVariant ("," EnumVariant)* ","?)? "}" }
 
@@ -65,10 +70,13 @@ Decorator { "@" DecoratorName }
 DecoratorName { kw<"external"> | kw<"internal"> }
 
 FunctionDefinition {
-  kw<"fn"> FunctionName ParamList? (":" type)? statement
+  kw<"fn"> FunctionName TypeParams? ParamList? (":" type)? statement
 }
 
-ParamList { "(" commaSep<Param> ")" }
+// `...` (last) takes any number of extra arguments: C functions only.
+ParamList { "(" ((Param ("," Param)* ("," Ellipsis)?) | Ellipsis)? ")" }
+
+Ellipsis { "..." }
 
 Param { ParamName ":" type }
 
@@ -76,7 +84,7 @@ VariableDefinition {
   (kw<"let"> | kw<"const">) VariableDefinitionName (":" type)? ("=" expression)? ";"
 }
 
-ClassDefinition { kw<"class"> ClassName ClassBody }
+ClassDefinition { kw<"class"> ClassName TypeParams? ClassBody }
 
 ClassBody { "{" Member* "}" }
 
@@ -90,7 +98,16 @@ MethodDefinition { MethodName ParamList (":" type)? Block }
 
 // ---------- Types ----------
 
-type { PrimitiveType | TypeName | PointerType | ArrayType }
+type { PrimitiveType | TypeName | GenericType | PointerType | ArrayType }
+
+// `Box<i64>`, `Option<(P)>`, `Box<Box<i32>>`
+GenericType { TypeName TypeArgs }
+
+TypeArgs { "<" (type ",")* (type ">" | innerGeneric ">>") }
+
+// `Box<Box<i32>>`: `>>` closes the inner list and this one, as in the compiler.
+innerGeneric[@name=GenericType] { TypeName innerArgs }
+innerArgs[@name=TypeArgs] { "<" (type ",")* type }
 
 // (T) is a pointer to T
 PointerType { "(" type ")" }
@@ -164,6 +181,7 @@ expression {
   ArrayExpression |
   ObjectLiteral |
   CastExpression |
+  GenericExpression |
   CallExpression |
   IndexExpression |
   MemberExpression |
@@ -184,9 +202,12 @@ ArrayExpression { "[" commaSep<expression> "]" }
 
 // `Vec { x: 3, y: 4 }`: fields not given get their initial value or zero.
 // (`match x {` forks here; the match reading wins, see MatchStatement.)
-ObjectLiteral { literalClass ObjectFields }
+ObjectLiteral { literalClass ("::" TypeArgs)? ObjectFields }
 
 literalClass[@name=TypeName] { identifier ~brace }
+
+// `largest::<i64>`, `Option::<str>` (then a call or `.Variant`)
+GenericExpression { VariableName !call "::" TypeArgs }
 
 // `i32(x)`, `bool(n)`: conversions to a built-in type (`Color(2)` is a call).
 CastExpression { castType !call "(" expression ")" }
@@ -285,7 +306,7 @@ AssignOp<expr> { expr }
   Character { "'" (![\\\n'] | "\\" _)* "'"? }
 
   "(" ")" "[" "]" "{" "}"
-  "," ";" ":" "." "->" "=>" "@" "&"
+  "," ";" ":" "::" "." "..." "->" "=>" "@" "&"
 
   @precedence { DefineOpen, DefineClose, ExternalOpen, ExternalClose, "<<=", "<<", "<=", "<" }
   @precedence { BlockComment, LineComment, "/=", "/" }

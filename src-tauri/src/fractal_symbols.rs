@@ -136,6 +136,30 @@ pub fn read_symbols(
 ) -> Option<Symbols> {
     let doc: Document = serde_json::from_str(stdout.trim()).ok()?;
     let json = doc.symbols?;
+    // Definitions in files outside the sources the editor sent (the standard
+    // library): read them from disk, so they have a place to jump to.
+    let mut library: HashMap<String, String> = HashMap::new();
+    for d in &json.definitions {
+        let Some(file) = d.file.as_deref() else {
+            continue;
+        };
+        if which(file).is_some() || library.contains_key(file) || !file.ends_with(".frc") {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(file) {
+            library.insert(file.to_string(), text);
+        }
+    }
+    let library_place = |file: &str, range: &JsonRange| -> Option<Place> {
+        let text = library.get(file)?;
+        let (line, col, len) = locate(text, range);
+        Some(Place {
+            path: Some(PathBuf::from(file)),
+            line,
+            col,
+            len,
+        })
+    };
     let place = |file: &str, range: &JsonRange| -> Option<(usize, Place)> {
         let index = which(file)?;
         let source = &sources[index];
@@ -158,8 +182,7 @@ pub fn read_symbols(
                 .file
                 .as_deref()
                 .zip(d.range.as_ref())
-                .and_then(|(f, r)| place(f, r))
-                .map(|(_, p)| p),
+                .and_then(|(f, r)| place(f, r).map(|(_, p)| p).or_else(|| library_place(f, r))),
             id: d.id,
             kind: d.kind,
             name: d.name,

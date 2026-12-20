@@ -62,6 +62,9 @@ pub struct Settings {
     pub fractal_compiler: String,
     /// When to check Fractal files with the compiler.
     pub fractal_diagnostics: DiagnosticsMode,
+    /// Single .frc files (not in a project) use the standard library
+    /// (`--std`); projects say so in build_config.json ("Std").
+    pub fractal_std_for_files: bool,
     /// Claude Code for the agent panel: a path; empty = look it up.
     pub claude_path: String,
     /// The code overview down the right edge.
@@ -105,6 +108,7 @@ impl Default for Settings {
             large_file_mb: 5.0,
             fractal_compiler: String::new(),
             fractal_diagnostics: DiagnosticsMode::WhileTyping,
+            fractal_std_for_files: true,
             claude_path: String::new(),
             minimap: true,
             indent_guides: true,

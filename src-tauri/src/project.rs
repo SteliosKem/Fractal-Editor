@@ -28,13 +28,10 @@ const MAIN_TEMPLATE: &str = r#"// {name} — a Fractal program.
 // The code outside <define> and <external> is the program: it runs from the
 // top, and `return n;` sets the exit code. Every other .frc file in src/ is
 // part of it too: its definitions are visible here without imports, and its
-// code is a function named after the file.
+// code is a function named after the file. The standard library ("Std": true
+// in build_config.json) provides println, printf and the rest of std/.
 
-<external>
-fn puts(text: str): i32;
-<!external>
-
-puts("Hello, Fractal!");
+println("Hello, Fractal!");
 "#;
 
 /// Project names become a file and a program name: keep them simple.
@@ -85,6 +82,7 @@ pub fn create(parent: &Path, name: &str) -> Result<CreatedProject, String> {
             "BuildPath": "build",
             "Name": name,
             "SourcePath": "src",
+            "Std": true,
         });
         std::fs::write(folder.join("build_config.json"), config.to_string())?;
         std::fs::write(folder.join(".gitignore"), "build/\n")?;
@@ -185,7 +183,7 @@ mod tests {
         assert!(
             std::fs::read_to_string(&made.main_file)
                 .unwrap()
-                .contains("puts(\"Hello, Fractal!\");")
+                .contains("println(\"Hello, Fractal!\");")
         );
         assert!(
             create(&dir, "Hello")

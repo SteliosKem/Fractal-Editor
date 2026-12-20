@@ -366,10 +366,33 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .fullscreen();
 
+    // Xcode's keys: F6 / F7 / F8 step, ⌃⌘Y continue, ⌘\ toggles a breakpoint.
+    let debug = SubmenuBuilder::new(app, "Debug")
+        .item(&item(
+            app,
+            "debug-continue",
+            "Continue",
+            "Ctrl+CmdOrCtrl+Y",
+        )?)
+        .item(&item(app, "debug-step-over", "Step Over", "F6")?)
+        .item(&item(app, "debug-step-into", "Step Into", "F7")?)
+        .item(&item(app, "debug-step-out", "Step Out", "F8")?)
+        .separator()
+        .item(&item(
+            app,
+            "toggle-breakpoint",
+            "Toggle Breakpoint",
+            "CmdOrCtrl+Backslash",
+        )?)
+        .item(&MenuItemBuilder::with_id("clear-breakpoints", "Remove All Breakpoints").build(app)?)
+        .build()?;
     let product = SubmenuBuilder::new(app, "Product")
         .item(&item(app, "run", "Run", "CmdOrCtrl+R")?)
+        .item(&item(app, "debug", "Debug", "Alt+CmdOrCtrl+R")?)
         .item(&item(app, "build", "Build", "CmdOrCtrl+B")?)
-        .item(&item(app, "stop", "Stop", "CmdOrCtrl+.")?);
+        .item(&item(app, "stop", "Stop", "CmdOrCtrl+.")?)
+        .separator()
+        .item(&debug);
 
     // Xcode's Source Control menu.
     let source_control = SubmenuBuilder::new(app, "Source Control")

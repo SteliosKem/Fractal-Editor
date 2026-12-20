@@ -459,10 +459,31 @@ pub fn run_compiler(
     file_name: &str,
     timeout: Duration,
 ) -> Result<CompileOutput, String> {
-    let args = check_flags(compiler);
+    run_compiler_with(compiler, source, file_name, timeout, &[])
+}
+
+/// `run_compiler` with extra flags (e.g. `--std`).
+pub fn run_compiler_with(
+    compiler: &Path,
+    source: &str,
+    file_name: &str,
+    timeout: Duration,
+    extra: &[&str],
+) -> Result<CompileOutput, String> {
+    let mut args = check_flags(compiler);
+    args.extend_from_slice(extra);
     compile_in_temp(compiler, source, file_name, &args, timeout, |output, _| {
         output
     })
+}
+
+/// `--std` for a single file, when the setting asks for it and the compiler has it.
+fn std_flag(compiler: &Path, wanted: bool) -> &'static [&'static str] {
+    if wanted && help_text(compiler).contains("--std") {
+        &["--std"]
+    } else {
+        &[]
+    }
 }
 
 /// Compile `source` (as `file_name`) in a fresh temp folder with `-f <file>
@@ -628,7 +649,8 @@ pub async fn check_fractal(
     path: Option<PathBuf>,
     settings: State<'_, SettingsStore>,
 ) -> Result<CheckResult, String> {
-    let setting = settings.current().fractal_compiler;
+    let current = settings.current();
+    let (setting, with_std) = (current.fractal_compiler, current.fractal_std_for_files);
     tauri::async_runtime::spawn_blocking(move || {
         let compiler = match usable_compiler(&setting, &search_dirs()) {
             Ok(compiler) => compiler,
@@ -643,7 +665,8 @@ pub async fn check_fractal(
             }
         };
         let file_name = check_file_name(path.as_deref());
-        match run_compiler(&compiler, &text, &file_name, CHECK_TIMEOUT) {
+        let std = std_flag(&compiler, with_std);
+        match run_compiler_with(&compiler, &text, &file_name, CHECK_TIMEOUT, std) {
             Ok(output) => CheckResult {
                 diagnostics: diagnostics_from(&output, &text, &file_name),
                 symbols: crate::fractal_symbols::read_symbols(
@@ -723,7 +746,8 @@ pub async fn fractal_explore(
     overlays: Option<Vec<crate::fractal_project::Overlay>>,
     settings: State<'_, SettingsStore>,
 ) -> Result<ExploreResult, String> {
-    let setting = settings.current().fractal_compiler;
+    let current = settings.current();
+    let (setting, with_std) = (current.fractal_compiler, current.fractal_std_for_files);
     tauri::async_runtime::spawn_blocking(move || {
         let compiler = match usable_compiler(&setting, &search_dirs()) {
             Ok(compiler) => compiler,
@@ -776,6 +800,7 @@ pub async fn fractal_explore(
         let file_name = check_file_name(path.as_deref());
         let mut args = vec!["--json", "-v"];
         args.extend(flags);
+        args.extend_from_slice(std_flag(&compiler, with_std));
         let stem = file_name.trim_end_matches(".frc").to_string();
         let result = compile_in_temp(
             &compiler,

@@ -21,6 +21,8 @@ export interface Settings {
   fractalCompiler: string;
   /** When to check Fractal files with the compiler. */
   fractalDiagnostics: "whileTyping" | "onSave" | "off";
+  /** Single .frc files use the standard library (`--std`); projects decide in build_config.json. */
+  fractalStdForFiles: boolean;
   /** Claude Code for the agent panel; empty = look it up. */
   claudePath: string;
   /** The code overview down the right edge. */
@@ -53,6 +55,7 @@ export const defaultSettings: Settings = {
   largeFileMb: 5,
   fractalCompiler: "",
   fractalDiagnostics: "whileTyping",
+  fractalStdForFiles: true,
   claudePath: "",
   minimap: true,
   indentGuides: true,

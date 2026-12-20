@@ -521,6 +521,61 @@ value-carrying variants (December 2026).
   `x.extract(V)` outside an arm for `V` of a match on `x` (exit code 102 if
   it's another variant).
 
+## Standard library ✅
+Follows the compiler's `std/` (`--std`, `"Std": true`, `...` for C).
+- **Grammar:** `...` as the last parameter of a C declaration; `std/c.frc`
+  and `std/std.frc` parse cleanly.
+- **Project checks** keep the whole build_config.json (Std included) in
+  their copy, so library names aren't "undefined".
+- **Single files** check, run and explore with `--std` (Settings › Fractal ›
+  Standard library, on by default; the compiler's default for `-f` is off).
+- **Navigation:** the compiler's symbols for library definitions get their
+  place in std/ (read from disk), so Jump to Definition opens std/std.frc
+  and Quick Help shows its signature; library functions, classes and enums
+  are offered in completion.
+- **New Project** writes `"Std": true` and a `println` hello world, like
+  `Fractal create`.
+- Next: open library files read-only.
+
+## Bytes, floats, generics, constructors ✅
+Follows the compiler's language-types branch (merged into
+compiler-hardening) and `init()` / `destroy()`.
+- **Grammar:** generic definitions (`class Box<T>`, `enum Option<T>`,
+  `fn largest<T>`), generic types (`Box<i64>`, nested `Box<Box<i32>>` with
+  `>>`), `Name::<T>` in expressions and object literals; floats and `'c'`
+  already parsed.
+- **Navigation:** `T` jumps to (and renames with) its type parameter;
+  members of `Box<i64>` come from the template `Box`; `largest::<i64>(…)`
+  and `Option::<str>.None` resolve like their plain forms.
+- **Sizes:** class layouts and the debugger use the compiler's real sizes
+  (i8/u8 1, i16/u16 2, f32/bool 4, f64 8); the debugger shows floats, and a
+  u8 as its character too.
+- **Constructors and destructors:** `init` / `destroy` snippets; `P(args)`
+  resolves to the class (compiler symbols too).
+
+## Debugger 🚧
+- **Compiler (`-g`):** NASM `%line` directives after each line marker (so
+  `nasm -g -F dwarf` writes a DWARF line table), no register allocation and
+  every parameter stored, and `<name>.debug.json`: each function's variables
+  (type, declaration line, `[rbp + offset]`, size, whether the slot holds
+  the value's address) and the globals.
+- **Editor:** Product › Debug (⌥⌘R) builds with `-g` and runs the program
+  under LLDB's debug adapter (`lldb-dap`, Debug Adapter Protocol; Rust only
+  frames messages). Breakpoints in a gutter (click, ⌘\; kept per file,
+  follow edits; shown faded where LLDB couldn't place them); the line
+  stopped on in green; the Debug tab with Continue / Pause (⌃⌘Y), Step
+  Over / Into / Out (F6 / F7 / F8), Stop (⌘.), the call stack (click a frame)
+  and the frame's variables, decoded from memory with the debug map and the
+  compiler's class / enum layouts (objects, arrays, array parameters,
+  strings, enums, value-carrying variants, pointers expand). Program output
+  goes to Output.
+- **Not yet tried against the real LLDB:** macOS needs Developer Tools
+  access (`sudo DevToolsSecurity -enable`), or an administrator's approval
+  each time. The adapter handshake is tested; the rest is tested with a
+  fake adapter.
+- Next: run it against LLDB; watch expressions; conditional breakpoints;
+  globals in the variables view.
+
 ## Next (beyond Git)
 - Editing: user snippets and key bindings.
 - Files: image viewer, Markdown preview, preview tabs, auto-save, local

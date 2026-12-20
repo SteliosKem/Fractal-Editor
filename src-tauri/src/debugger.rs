@@ -1,0 +1,334 @@
+//! The debugger: a client for the Debug Adapter Protocol, talking to LLDB's
+//! adapter (`lldb-dap`, which comes with Xcode's command line tools).
+//!
+//! Rust only carries messages: it starts the adapter, frames requests
+//! (`Content-Length` headers over stdin/stdout), matches responses to their
+//! requests, and forwards events (stopped, output, exited…) to the window as
+//! `debug-event`. What to ask and how to show it is in the frontend
+//! (src/debug/).
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter, Runtime, State};
+
+/// A request gets no answer after this long: the adapter is stuck.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+type Pending = Arc<Mutex<HashMap<i64, Sender<Value>>>>;
+
+/// One debugging session: the adapter process and its pipes.
+pub struct Session {
+    child: Child,
+    stdin: Mutex<ChildStdin>,
+    seq: AtomicI64,
+    pending: Pending,
+}
+
+impl Session {
+    /// Send a request and wait for its response (its full message).
+    pub fn request(&self, command: &str, arguments: Value) -> Result<Value, String> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = channel();
+        self.pending.lock().unwrap().insert(seq, tx);
+        let message =
+            json!({"seq": seq, "type": "request", "command": command, "arguments": arguments});
+        write_message(&mut *self.stdin.lock().unwrap(), &message).map_err(|e| {
+            self.pending.lock().unwrap().remove(&seq);
+            format!("The debugger isn't running: {e}")
+        })?;
+        let response = rx.recv_timeout(REQUEST_TIMEOUT).map_err(|_| {
+            self.pending.lock().unwrap().remove(&seq);
+            format!("The debugger didn't answer '{command}'.")
+        })?;
+        if response["success"].as_bool() == Some(false) {
+            let why = response["body"]["error"]["format"]
+                .as_str()
+                .or(response["message"].as_str())
+                .unwrap_or("failed");
+            return Err(format!("{command}: {why}"));
+        }
+        Ok(response)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Default)]
+pub struct Debugger {
+    session: Mutex<Option<Arc<Session>>>,
+    next_id: Mutex<u64>,
+}
+
+impl Debugger {
+    fn current(&self) -> Result<Arc<Session>, String> {
+        self.session
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "No debugging session.".to_string())
+    }
+}
+
+/// Write one protocol message: a `Content-Length` header, then the JSON.
+fn write_message(out: &mut impl Write, message: &Value) -> std::io::Result<()> {
+    let body = message.to_string();
+    write!(out, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
+    out.flush()
+}
+
+/// Read one protocol message (None at the end of the stream).
+fn read_message(input: &mut impl BufRead) -> Option<Value> {
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(n) = line.strip_prefix("Content-Length:") {
+            length = n.trim().parse::<usize>().ok();
+        }
+    }
+    let mut body = vec![0; length?];
+    input.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+/// Where `lldb-dap` is: next to Xcode's (or the command line tools') lldb.
+pub fn find_adapter() -> Option<PathBuf> {
+    for tool in ["lldb-dap", "lldb-vscode"] {
+        let found = Command::new("xcrun")
+            .args(["-f", tool])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+        if let Some(path) = found.filter(|p| p.is_file()) {
+            return Some(path);
+        }
+    }
+    which_in_path("lldb-dap")
+}
+
+fn which_in_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+#[derive(Serialize, Clone)]
+struct DebugEvent {
+    session: u64,
+    /// The protocol event (`stopped`, `output`, …), or `ended` when the
+    /// adapter exits.
+    event: String,
+    body: Value,
+}
+
+/// Start the adapter and send `initialize`; returns the session id and the
+/// adapter's capabilities. The frontend then sends `launch`, breakpoints and
+/// `configurationDone` with `debug_request`.
+pub fn start<R: Runtime>(
+    app: AppHandle<R>,
+    debugger: &Debugger,
+    adapter: &Path,
+) -> Result<(u64, Value), String> {
+    let mut child = Command::new(adapter)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Couldn't start {}: {e}", adapter.display()))?;
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let id = {
+        let mut next = debugger.next_id.lock().unwrap();
+        *next += 1;
+        *next
+    };
+    let pending: Pending = Arc::default();
+    let session = Arc::new(Session {
+        child,
+        stdin: Mutex::new(stdin),
+        seq: AtomicI64::new(1),
+        pending: pending.clone(),
+    });
+
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        while let Some(message) = read_message(&mut reader) {
+            match message["type"].as_str() {
+                Some("response") => {
+                    let seq = message["request_seq"].as_i64().unwrap_or(-1);
+                    if let Some(tx) = pending.lock().unwrap().remove(&seq) {
+                        let _ = tx.send(message);
+                    }
+                }
+                Some("event") => {
+                    let _ = app.emit(
+                        "debug-event",
+                        DebugEvent {
+                            session: id,
+                            event: message["event"].as_str().unwrap_or("").to_string(),
+                            body: message["body"].clone(),
+                        },
+                    );
+                }
+                // Reverse requests (e.g. runInTerminal) aren't supported.
+                _ => {}
+            }
+        }
+        pending.lock().unwrap().clear();
+        let _ = app.emit(
+            "debug-event",
+            DebugEvent {
+                session: id,
+                event: "ended".into(),
+                body: Value::Null,
+            },
+        );
+    });
+
+    let capabilities = session.request(
+        "initialize",
+        json!({
+            "clientID": "fractal-editor",
+            "clientName": "Fractal Editor",
+            "adapterID": "lldb",
+            "pathFormat": "path",
+            "linesStartAt1": true,
+            "columnsStartAt1": true,
+            "supportsVariableType": true,
+            "supportsMemoryReferences": true,
+        }),
+    )?;
+    let previous = debugger.session.lock().unwrap().replace(session);
+    drop(previous); // a previous session's adapter is stopped
+    Ok((id, capabilities["body"].clone()))
+}
+
+#[derive(Serialize)]
+pub struct Started {
+    session: u64,
+    capabilities: Value,
+}
+
+/// Start a debugging session (the adapter), replacing any current one.
+#[tauri::command]
+pub async fn debug_start<R: Runtime>(
+    app: AppHandle<R>,
+    debugger: State<'_, Debugger>,
+) -> Result<Started, String> {
+    let adapter = find_adapter().ok_or(
+        "LLDB's debug adapter (lldb-dap) wasn't found. Install Xcode or its command line tools (xcode-select --install).",
+    )?;
+    // An async command runs off the main thread, so waiting for `initialize` is fine.
+    let (session, capabilities) = start(app, debugger.inner(), &adapter)?;
+    Ok(Started {
+        session,
+        capabilities,
+    })
+}
+
+/// Send a request to the current session; returns the response's body.
+#[tauri::command]
+pub async fn debug_request(
+    command: String,
+    arguments: Value,
+    debugger: State<'_, Debugger>,
+) -> Result<Value, String> {
+    let session = debugger.current()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        session
+            .request(&command, arguments)
+            .map(|r| r["body"].clone())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// End the session: ask the adapter to stop the program, then stop it.
+#[tauri::command]
+pub async fn debug_stop(debugger: State<'_, Debugger>) -> Result<(), String> {
+    let Some(session) = debugger.session.lock().unwrap().take() else {
+        return Ok(());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = session.request("disconnect", json!({"terminateDebuggee": true}));
+        drop(session);
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Whether macOS lets this user debug programs (Developer Tools access);
+/// without it every launch waits for an administrator's approval.
+#[tauri::command]
+pub fn debug_permission() -> Option<bool> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = Command::new("/usr/sbin/DevToolsSecurity")
+        .arg("-status")
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    Some(text.contains("enabled") && !text.contains("disabled"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_and_reads_messages() {
+        let mut out = Vec::new();
+        write_message(&mut out, &json!({"seq": 1, "type": "request"})).unwrap();
+        write_message(
+            &mut out,
+            &json!({"seq": 2, "type": "event", "event": "stopped"}),
+        )
+        .unwrap();
+        let text = String::from_utf8(out.clone()).unwrap();
+        let first = r#"{"seq":1,"type":"request"}"#;
+        assert!(text.starts_with(&format!("Content-Length: {}\r\n\r\n{first}", first.len())));
+        let mut reader = BufReader::new(&out[..]);
+        assert_eq!(read_message(&mut reader).unwrap()["seq"], 1);
+        assert_eq!(read_message(&mut reader).unwrap()["event"], "stopped");
+        assert!(read_message(&mut reader).is_none());
+    }
+
+    /// With Xcode's lldb-dap: the session starts, answers `initialize` with
+    /// its capabilities, and stops cleanly.
+    #[test]
+    fn talks_to_lldb_dap() {
+        let Some(adapter) = find_adapter() else {
+            return;
+        };
+        let app = tauri::test::mock_app();
+        let debugger = Debugger::default();
+        let (_, capabilities) = start(app.handle().clone(), &debugger, &adapter).unwrap();
+        assert_eq!(capabilities["supportsConfigurationDoneRequest"], true);
+        let session = debugger.current().unwrap();
+        let _ = session.request("disconnect", json!({}));
+    }
+}

@@ -152,6 +152,7 @@
               <button class="panel-tab" data-tab="console">Console<span id="console-badge" class="badge" hidden></span></button>
               <button class="panel-tab" data-tab="output">Output</button>
               <button class="panel-tab" data-tab="terminal">Terminal</button>
+              <button class="panel-tab" data-tab="debug">Debug<span id="debug-badge" class="badge" hidden></span></button>
             </div>
             <div class="panel-actions" data-tab="console">
               <button class="panel-filter" data-severity="error" title="Show Errors">Errors</button>
@@ -163,11 +164,25 @@
             <div class="panel-actions" data-tab="terminal">
               <button id="terminal-restart" class="panel-button" title="Restart the Shell">Restart</button>
             </div>
+            <div class="panel-actions" data-tab="debug">
+              <button id="debug-continue" class="panel-button debug-control" title="Continue (⌃⌘Y)"></button>
+              <button id="debug-step-over" class="panel-button debug-control" title="Step Over (F6)"></button>
+              <button id="debug-step-into" class="panel-button debug-control" title="Step Into (F7)"></button>
+              <button id="debug-step-out" class="panel-button debug-control" title="Step Out (F8)"></button>
+              <button id="debug-stop" class="panel-button debug-control" title="Stop Debugging (⌘.)"></button>
+            </div>
             <button id="panel-close" class="panel-button" title="Hide (⇧⌘Y)">✕</button>
           </header>
           <div id="console" class="panel-body" data-tab="console" tabindex="0"></div>
           <div id="output" class="panel-body" data-tab="output"></div>
           <div id="terminal" class="panel-body" data-tab="terminal"></div>
+          <div id="debug-area" class="panel-body" data-tab="debug">
+            <div id="debug-status"></div>
+            <div id="debug-columns">
+              <ol id="debug-stack" aria-label="Call stack"></ol>
+              <div id="debug-variables" role="tree" aria-label="Variables"></div>
+            </div>
+          </div>
         </section>
         <footer id="statusbar">
           <button id="toggle-panel" class="status-item" title="Show Console (⇧⌘Y)"></button>

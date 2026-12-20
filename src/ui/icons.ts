@@ -26,6 +26,17 @@ export const icons = {
     '<svg viewBox="0 0 16 16"><path d="M4.5 2.8v10.4a.6.6 0 0 0 .9.5l8.3-5.2a.6.6 0 0 0 0-1L5.4 2.3a.6.6 0 0 0-.9.5z" fill="currentColor"/></svg>',
   stop:
     '<svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor"/></svg>',
+  // Debugger controls (Xcode's debug bar).
+  debugContinue:
+    '<svg viewBox="0 0 16 16"><rect x="2.5" y="3" width="2" height="10" rx=".6" fill="currentColor"/><path d="M6.5 3.3v9.4a.5.5 0 0 0 .8.4l6.8-4.7a.5.5 0 0 0 0-.8L7.3 2.9a.5.5 0 0 0-.8.4z" fill="currentColor"/></svg>',
+  debugPause:
+    '<svg viewBox="0 0 16 16"><rect x="4" y="3" width="2.6" height="10" rx=".7" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx=".7" fill="currentColor"/></svg>',
+  stepOver:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5a5.5 5.5 0 0 1 10.6-2"/><path d="M13.6 4.6l-.4 3-3-.4"/><circle cx="8" cy="12.8" r="1.2" fill="currentColor" stroke="none"/></svg>',
+  stepInto:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8v7.4"/><path d="M5 6.4l3 3 3-3"/><circle cx="8" cy="13" r="1.2" fill="currentColor" stroke="none"/></svg>',
+  stepOut:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.2V2.8"/><path d="M5 5.6l3-3 3 3"/><circle cx="8" cy="13" r="1.2" fill="currentColor" stroke="none"/></svg>',
   sparkle:
     '<svg viewBox="0 0 16 16"><path d="M8 1.2c.35 2.9 1.9 4.45 4.8 4.8-2.9.35-4.45 1.9-4.8 4.8-.35-2.9-1.9-4.45-4.8-4.8 2.9-.35 4.45-1.9 4.8-4.8z" fill="currentColor"/><path d="M12.6 9.8c.15 1.25.8 1.9 2.05 2.05-1.25.15-1.9.8-2.05 2.05-.15-1.25-.8-1.9-2.05-2.05 1.25-.15 1.9-.8 2.05-2.05z" fill="currentColor"/></svg>',
   compose:

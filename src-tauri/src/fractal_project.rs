@@ -38,7 +38,11 @@ pub struct ProjectInfo {
     /// `<SourcePath>/<Name>.frc`: its top-level code is the program.
     pub main_file: PathBuf,
     pub name: String,
-    architecture: Option<String>,
+    /// Built with the standard library (`"Std": true`).
+    pub std: bool,
+    /// The whole build_config.json, so a copy keeps every setting (e.g. Std).
+    #[serde(skip)]
+    config: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -47,8 +51,8 @@ struct Config {
     name: String,
     #[serde(rename = "SourcePath", default = "default_source")]
     source: String,
-    #[serde(rename = "Architecture", default)]
-    architecture: Option<String>,
+    #[serde(rename = "Std", default)]
+    std: bool,
 }
 
 fn default_source() -> String {
@@ -64,7 +68,8 @@ pub fn project_for(path: &Path) -> Option<ProjectInfo> {
         let Ok(text) = std::fs::read_to_string(&config) else {
             continue;
         };
-        let config: Config = serde_json::from_str(&text).ok()?;
+        let raw: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let config: Config = serde_json::from_value(raw.clone()).ok()?;
         let source_dir = dir.join(&config.source);
         if path != dir && !path.starts_with(&source_dir) {
             return None; // e.g. a file in build/ or a stray file next to the config
@@ -74,7 +79,8 @@ pub fn project_for(path: &Path) -> Option<ProjectInfo> {
             main_file: source_dir.join(format!("{}.frc", config.name)),
             source_dir,
             name: config.name,
-            architecture: config.architecture,
+            std: config.std,
+            config: raw,
         });
     }
     None
@@ -171,14 +177,13 @@ impl Copy {
             texts: HashMap::new(),
             source_dir: project.source_dir.clone(),
         };
-        let mut config = serde_json::json!({
-            "Name": project.name,
-            "SourcePath": "src",
-            "BuildPath": "build",
-        });
-        if let Some(arch) = &project.architecture {
-            config["Architecture"] = arch.clone().into();
+        // The project's own settings (Std, Architecture, …), with the copy's folders.
+        let mut config = project.config.clone();
+        if !config.is_object() {
+            config = serde_json::json!({ "Name": project.name });
         }
+        config["SourcePath"] = "src".into();
+        config["BuildPath"] = "build".into();
         std::fs::write(copy.dir.join("build_config.json"), config.to_string())
             .map_err(|e| e.to_string())?;
         for rel in files {
@@ -674,6 +679,49 @@ mod tests {
             !dir.join("build").exists(),
             "nothing is written into the project"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod std_tests {
+    use super::*;
+
+    /// With the real compiler (FRACTAL_COMPILER): a project with "Std": true is
+    /// checked with the standard library, and `println` points into std/.
+    #[test]
+    fn checks_a_project_with_the_standard_library() {
+        let Ok(compiler) = std::env::var("FRACTAL_COMPILER") else {
+            return;
+        };
+        let compiler = PathBuf::from(compiler);
+        if !crate::fractal::supports_symbols(&compiler) {
+            return;
+        }
+        let dir = std::env::temp_dir().join("fe-project-std");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("build_config.json"),
+            r#"{"Name":"app","SourcePath":"src","BuildPath":"build","Architecture":"x86_64-intel-mac","Std":true}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/app.frc"), "println(\"hi\");\n").unwrap();
+        let p = project_for(&dir.join("src/app.frc")).unwrap();
+        assert!(p.std);
+        let result = check(&compiler, &p, &[]);
+        assert!(result.success, "{:?} {:?}", result.files, result.general);
+        let symbols = serde_json::to_value(result.symbols.unwrap()).unwrap();
+        let println = symbols["definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == "println" && d["kind"] == "function")
+            .expect("println is defined");
+        let path = println["place"]["path"]
+            .as_str()
+            .expect("println has a place");
+        assert!(path.ends_with("std/std.frc"), "{path}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

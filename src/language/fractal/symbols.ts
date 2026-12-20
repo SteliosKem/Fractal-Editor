@@ -25,7 +25,8 @@ export type SymbolKind =
   | "field"
   | "method"
   | "enum"
-  | "enumerator";
+  | "enumerator"
+  | "typeParameter";
 
 export interface FractalSymbol {
   name: string;
@@ -215,6 +216,11 @@ export function symbolAt(state: EditorState, pos: number): { symbol: FractalSymb
   const name = state.sliceDoc(nameNode.from, nameNode.to);
   const at = { from: nameNode.from, to: nameNode.to };
 
+  // A generic definition's type parameter (`T` in `class Box<T>`): itself.
+  if (nameNode.name === "TypeParamName") {
+    return { symbol: { name, kind: "typeParameter", from: nameNode.from, to: nameNode.to, node: nameNode }, ...at };
+  }
+
   // On a definition's own name: that definition.
   const parent = nameNode.parent;
   if (parent && NAME_NODES[parent.name] === nameNode.name) {
@@ -229,7 +235,7 @@ export function symbolAt(state: EditorState, pos: number): { symbol: FractalSymb
       symbol = visibleSymbols(state, nameNode.from).find((s) => s.name === name) ?? variantAt(state, nameNode)?.local;
       break;
     case "TypeName":
-      symbol = classSymbol(state, name) ?? enumSymbol(state, name) ?? undefined;
+      symbol = typeParameter(nameNode, state, name) ?? classSymbol(state, name) ?? enumSymbol(state, name) ?? undefined;
       break;
     case "PropertyName": {
       const variant = variantAt(state, nameNode);
@@ -250,6 +256,18 @@ export function symbolAt(state: EditorState, pos: number): { symbol: FractalSymb
     }
   }
   return symbol ? { symbol, ...at } : null;
+}
+
+/** `T` inside a generic definition: its type parameter (innermost first). */
+function typeParameter(node: SyntaxNode, state: EditorState, name: string): FractalSymbol | undefined {
+  for (let n: SyntaxNode | null = node.parent; n; n = n.parent) {
+    const params = n.getChild("TypeParams");
+    if (!params) continue;
+    for (const p of params.getChildren("TypeParamName")) {
+      if (state.sliceDoc(p.from, p.to) === name) return { name, kind: "typeParameter", from: p.from, to: p.to, node: p };
+    }
+  }
+  return undefined;
 }
 
 // ---------- Other files of the project ----------
@@ -322,7 +340,7 @@ export type TypeInfo =
   | { kind: "array"; of: TypeInfo; size?: number }
   | { kind: "other"; text: string };
 
-const TYPE_NODES = ["PrimitiveType", "TypeName", "PointerType", "ArrayType"];
+const TYPE_NODES = ["PrimitiveType", "GenericType", "TypeName", "PointerType", "ArrayType"];
 
 /** The type node directly inside `node` (e.g. a definition's declared type). */
 function typeChild(node: SyntaxNode): SyntaxNode | null {
@@ -337,6 +355,11 @@ function typeFromNode(state: EditorState, node: SyntaxNode): TypeInfo {
   switch (node.name) {
     case "TypeName":
       return { kind: "class", name: state.sliceDoc(node.from, node.to) };
+    case "GenericType": {
+      // `Box<i64>`: navigation goes to the template `Box`.
+      const base = node.getChild("TypeName");
+      return base ? { kind: "class", name: state.sliceDoc(base.from, base.to) } : { kind: "other", text: "" };
+    }
     case "PointerType": {
       const inner = typeChild(node);
       return inner ? { kind: "pointer", to: typeFromNode(state, inner) } : { kind: "other", text: "" };
@@ -377,6 +400,9 @@ export function parseType(text: string): TypeInfo | null {
     return of && { kind: "array", of, ...(Number.isInteger(size) ? { size } : {}) };
   }
   if (KEYWORDS.has(t)) return { kind: "other", text: t };
+  // `Box<i64>` (a generic instance): its template.
+  const generic = /^([A-Za-z_]\w*)\s*</.exec(t);
+  if (generic && t.endsWith(">")) return { kind: "class", name: generic[1] };
   return /^[A-Za-z_]\w*$/.test(t) ? { kind: "class", name: t } : null;
 }
 
@@ -459,6 +485,7 @@ export function variantsOf(state: EditorState, name: string): VariantInfo[] {
 
 /** `Color` in `Color.Red` when it names an enum (and no variable hides it). */
 function enumNamedBy(state: EditorState, object: SyntaxNode): string | null {
+  if (object.name === "GenericExpression") object = object.getChild("VariableName") ?? object; // `Option::<str>.None`
   if (object.name !== "VariableName") return null;
   const name = state.sliceDoc(object.from, object.to);
   const symbol = visibleSymbols(state, object.from).find((s) => s.name === name);
@@ -689,9 +716,10 @@ export function typeOf(state: EditorState, node: SyntaxNode, depth = 0): TypeInf
         }
         return memberOf(state, callee, depth)?.type ?? null;
       }
-      if (callee.name === "VariableName") {
-        const name = state.sliceDoc(callee.from, callee.to);
-        const symbol = visibleSymbols(state, callee.from).find((s) => s.name === name);
+      const named = callee.name === "GenericExpression" ? callee.getChild("VariableName") : callee; // `largest::<i64>(…)`
+      if (named?.name === "VariableName") {
+        const name = state.sliceDoc(named.from, named.to);
+        const symbol = visibleSymbols(state, named.from).find((s) => s.name === name);
         if (symbol?.kind === "enum") return { kind: "class", name }; // `Color(2)`
         if (symbol) return typeOfSymbol(state, symbol, depth);
         if (projectSymbols().some((s) => s.kind === "enum" && s.name === name)) return { kind: "class", name };
@@ -848,7 +876,7 @@ export interface Reference {
 }
 
 /** Name nodes that can refer to a symbol (or define one). */
-const REFERENCE_NODES = new Set(["VariableName", "TypeName", "PropertyName", ...Object.values(NAME_NODES)]);
+const REFERENCE_NODES = new Set(["VariableName", "TypeName", "PropertyName", "TypeParamName", ...Object.values(NAME_NODES)]);
 
 /** Is `a` the same definition as `b`? (Symbols are rebuilt on each lookup.) */
 const same = (a: FractalSymbol, b: FractalSymbol) => a.from === b.from && a.to === b.to;
@@ -1008,8 +1036,8 @@ export interface ClassLayout {
   fields: FieldLayout[];
 }
 
-/** 8-byte scalars; every other scalar takes 4 bytes (as in the compiler). */
-const QWORD = new Set(["i64", "u64", "f64", "str"]);
+/** Scalar sizes in the compiler (bool and f32 take 4 bytes, like i32). */
+const SCALAR_SIZES: Record<string, number> = { i8: 1, u8: 1, i16: 2, u16: 2, i64: 8, u64: 8, f64: 8, str: 8 };
 
 /** Size and alignment of a type (null if unknown: an unknown class, a cycle, or `[T]`). */
 function sizeOf(state: EditorState, type: TypeInfo, seen: Set<string>): { size: number; alignment: number } | null {
@@ -1026,7 +1054,7 @@ function sizeOf(state: EditorState, type: TypeInfo, seen: Set<string>): { size: 
       return layout && { size: layout.size, alignment: layout.alignment };
     }
     default:
-      return QWORD.has(type.text) ? { size: 8, alignment: 8 } : { size: 4, alignment: 4 };
+      return { size: SCALAR_SIZES[type.text] ?? 4, alignment: SCALAR_SIZES[type.text] ?? 4 };
   }
 }
 

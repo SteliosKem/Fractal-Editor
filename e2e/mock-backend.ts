@@ -26,6 +26,8 @@ interface TestHooks {
   /** Single-file checks, and whole-project checks (their overlay paths). */
   fileChecks: number;
   projectChecks: string[][];
+  /** Debug Adapter Protocol requests the editor sent: [command, arguments]. */
+  debugRequests: [string, any][];
 }
 const hooks: TestHooks = {
   terminalWrites: [],
@@ -40,7 +42,79 @@ const hooks: TestHooks = {
   explores: [],
   fileChecks: 0,
   projectChecks: [],
+  debugRequests: [],
 };
+
+// ---------- A fake debugger (lldb-dap) for main.frc ----------
+// main.frc (SOURCE): line 3 `let x: i32 = 5;`, line 4 `return undefinedName;`.
+const DEBUG_MAP = {
+  version: 1,
+  functions: [
+    {
+      name: "main",
+      symbol: "_main",
+      file: "/p/main.frc",
+      line: 2,
+      variables: [{ name: "x", type: "i32", line: 3, offset: -4, size: 4, indirect: false }],
+    },
+  ],
+  globals: [],
+};
+const RBP = 0x7000;
+let debugLine = 0;
+let launched: (() => void) | null = null;
+let debugBreakpoints: number[] = [];
+const debugEvent = (event: string, body: object = {}) =>
+  setTimeout(() => void emit("debug-event", { session: 1, event, body }), 10);
+
+function debugRequest(command: string, args: any): unknown {
+  hooks.debugRequests.push([command, args]);
+  switch (command) {
+    case "launch":
+      debugEvent("initialized");
+      return new Promise<object>((resolve) => (launched = () => resolve({})));
+    case "setBreakpoints":
+      if (args.source.path === "/p/main.frc") debugBreakpoints = args.breakpoints.map((b: { line: number }) => b.line);
+      return { breakpoints: args.breakpoints.map((b: { line: number }) => ({ verified: b.line !== 1, line: b.line })) };
+    case "configurationDone":
+      launched?.();
+      if (debugBreakpoints.length) {
+        debugLine = debugBreakpoints.filter((l) => l !== 1)[0] ?? debugBreakpoints[0]; // line 1 isn't placed
+        debugEvent("stopped", { reason: "breakpoint", threadId: 1 });
+      } else {
+        debugEvent("exited", { exitCode: 0 });
+        debugEvent("terminated");
+      }
+      return {};
+    case "stackTrace":
+      return {
+        stackFrames: [
+          { id: 1, name: "main", line: debugLine, source: { path: "/p/main.frc" } },
+          { id: 2, name: "start", line: 0 },
+        ],
+      };
+    case "evaluate":
+      return { result: "0x" + RBP.toString(16) };
+    case "readMemory": {
+      // x = 5 at [rbp - 4]; everything else is 0.
+      const address = Number(args.memoryReference);
+      const bytes = new Uint8Array(args.count);
+      for (let i = 0; i < args.count; i++) if (address + i === RBP - 4) bytes[i] = 5;
+      return { address: args.memoryReference, data: btoa(String.fromCharCode(...bytes)) };
+    }
+    case "next":
+      debugLine++;
+      debugEvent("stopped", { reason: "step", threadId: 1 });
+      return {};
+    case "continue":
+      debugEvent("output", { category: "stdout", output: "Hello from the debugger\n" });
+      debugEvent("exited", { exitCode: 3 });
+      debugEvent("terminated");
+      return {};
+    default:
+      return {};
+  }
+}
 
 /** With __e2eProject: /q is a Fractal project (main file app.frc, plus square.frc). */
 const isProject = () => !!(window as { __e2eProject?: boolean }).__e2eProject;
@@ -352,7 +426,17 @@ mockIPC(
         return [];
       case "find_fractal_compiler":
         return { path: "/fake/Fractal", problem: null };
+      case "debug_permission":
+        return true;
+      case "debug_start":
+        return { session: 1, capabilities: { supportsConfigurationDoneRequest: true } };
+      case "debug_request":
+        return debugRequest(String(a.command), a.arguments);
+      case "debug_stop":
+        debugEvent("terminated");
+        return null;
       case "fractal_build_dir":
+        files["/cache/builds/main/main.debug.json"] = JSON.stringify(DEBUG_MAP); // what `-g` writes
         return "/cache/builds/main";
       case "write_file":
         hooks.saved.push(String(a.path));

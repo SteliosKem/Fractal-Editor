@@ -155,6 +155,11 @@ const panes: Pane[] = [
         ],
         note: "Without a compiler, only syntax errors are shown.",
       },
+      {
+        label: "Standard library:",
+        controls: [{ kind: "checkbox", key: "fractalStdForFiles", label: "Use it for single files" }],
+        note: "println, printf and the rest of std/ for a file outside a project (Fractal --std). A project decides in build_config.json (\"Std\": true).",
+      },
     ],
   },
   {

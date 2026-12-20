@@ -35,8 +35,9 @@ import {
   type SymbolKind,
   type VariantInfo,
 } from "./symbols";
-import { compilerNameAt, compilerSymbolsField } from "./compiler-symbols";
+import { compilerNameAt, compilerRun, compilerSymbolsField, describeDefinition } from "./compiler-symbols";
 import { linkedNamesExtension } from "../../editor/linked-names";
+import { breakpoints } from "../../debug/breakpoints";
 
 export { editAllInScope, jumpToDefinition, setOpenDefinition, syntaxDiagnostics } from "./intelligence";
 export { setProjectSymbols } from "./symbols";
@@ -68,6 +69,7 @@ export const fractalLanguage = LRLanguage.define({
         "FunctionName MethodName": t.definition(t.function(t.variableName)),
         FieldName: t.definition(t.propertyName),
         EnumName: t.definition(t.typeName),
+        TypeParamName: t.definition(t.typeName),
         VariantName: t.definition(t.constant(t.propertyName)),
         "VariableDefinitionName ParamName": t.definition(t.variableName),
         "CallExpression/VariableName": t.function(t.variableName),
@@ -165,6 +167,8 @@ export const snippets: Completion[] = [
   snippetCompletion("loop {\n\t${}\n}", { label: "loop", detail: "infinite loop", type: "keyword" }),
   snippetCompletion("match ${value} {\n\t${arm} => ${};\n\telse => ;\n}", { label: "match", detail: "match arms", type: "keyword" }),
   snippetCompletion("enum ${Name} { ${First}, ${Second} }", { label: "enum", detail: "definition", type: "keyword" }),
+  snippetCompletion("public init(${params}) {\n\t${}\n}", { label: "init", detail: "constructor: runs on Class(…)", type: "keyword" }),
+  snippetCompletion("public destroy() {\n\t${}\n}", { label: "destroy", detail: "destructor: runs at the end of the scope", type: "keyword" }),
   snippetCompletion("class ${Name} {\n\tpublic ${field}: ${i32};\n}", {
     label: "class",
     detail: "definition",
@@ -182,6 +186,7 @@ const completionType: Record<SymbolKind, string> = {
   field: "property",
   enum: "enum",
   enumerator: "enum",
+  typeParameter: "type",
 };
 
 /** Names visible at the cursor (locals, parameters, globals), innermost first. */
@@ -204,6 +209,14 @@ function visibleNames(context: CompletionContext): Completion[] {
     if (symbol.container !== null || symbol.fileLocal || seen.has(symbol.name)) continue;
     seen.add(symbol.name);
     options.push({ label: symbol.name, type: completionType[symbol.kind], detail: symbol.detail, boost: -1 });
+  }
+  // The rest the compiler knows: the standard library (println, StringBuilder…) and C functions.
+  const LIBRARY_KINDS: Record<string, string> = { function: "function", class: "class", enum: "enum", constant: "variable", global: "variable" };
+  for (const d of compilerRun(context.state).run?.definitions ?? []) {
+    const type = LIBRARY_KINDS[d.kind];
+    if (!type || d.container || seen.has(d.name) || d.name.includes(".")) continue;
+    seen.add(d.name);
+    options.push({ label: d.name, type, detail: describeDefinition(d), boost: -2 });
   }
   return options;
 }
@@ -320,5 +333,6 @@ export function fractal() {
     fractalIntelligence(),
     compilerSymbolsField,
     linkedNamesExtension(),
+    breakpoints(),
   ]);
 }

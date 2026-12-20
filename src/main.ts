@@ -17,6 +17,17 @@ import { Runner } from "./runner";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection, type Text } from "@codemirror/state";
 import { linkedNames, setLinkedNames } from "./editor/linked-names";
+import {
+  breakpointLines,
+  onBreakpointsChanged,
+  setBreakpointsEffect,
+  setExecutionLine,
+  setUnverifiedEffect,
+  toggleBreakpoint,
+} from "./debug/breakpoints";
+import { DebugSession, type DebugEvent } from "./debug/session";
+import type { DebugMap, Layout, TypeSource } from "./debug/values";
+import { DebugPanel } from "./ui/debug-panel";
 import { indentSelection } from "@codemirror/commands";
 import { formatChange } from "./editor/format";
 import { SplitPane } from "./editor/split";
@@ -169,6 +180,10 @@ let agentContextChanged = () => {};
 let explorerSync = () => {};
 /** Edit All in Scope across files: follow edits in the buffer being typed in, and notice when it ends. */
 let linkedEdited: (buffer: Buffer) => void = () => {};
+/** Set once the debugger exists: a reopened file gets its breakpoints back. */
+let restoreBreakpoints: (buffer: Buffer) => void = () => {};
+/** Set once the debugger exists (refresh runs before that). */
+let isDebugging = () => false;
 let linkedCheck = () => {};
 const editor = new TabbedEditor($("editor"), {
   changed: refresh,
@@ -176,6 +191,7 @@ const editor = new TabbedEditor($("editor"), {
   bufferEvent: (buffer, event) => {
     checker.handle(buffer, event);
     if (event === "edited") linkedEdited(buffer);
+    if (event === "opened") restoreBreakpoints(buffer);
   },
 });
 const checker = new FractalChecker(editor, () => settings, refresh, (project, result) => {
@@ -213,6 +229,7 @@ const runner = new Runner({
     editor.select(at, at);
   },
   showOutput: () => panel.show("output"),
+  debug: (target, map) => debugProgram(target.executable, target.cwd, map as DebugMap | null),
   changed: () => refresh(),
 });
 $("terminal-restart").addEventListener("click", () => void terminal.restart().then(() => terminal.focus()));
@@ -933,7 +950,7 @@ function refresh() {
   // A build or run in progress (or its result) takes the status, like Xcode.
   ui.activityStatus.className = runner.state === "idle" ? "" : runner.state;
   ui.runButton.disabled = false;
-  ui.stopButton.disabled = !runner.busy;
+  ui.stopButton.disabled = !runner.busy && !isDebugging();
   ui.activityStatus.textContent = runner.state !== "idle"
     ? runner.message
     : !buffer
@@ -1083,7 +1100,9 @@ let previousClaudePath = "";
 
 function applySettings(next: Settings) {
   const recheck =
-    next.fractalCompiler !== settings.fractalCompiler || next.fractalDiagnostics !== settings.fractalDiagnostics;
+    next.fractalCompiler !== settings.fractalCompiler ||
+    next.fractalDiagnostics !== settings.fractalDiagnostics ||
+    next.fractalStdForFiles !== settings.fractalStdForFiles;
   settings = next;
   applyAppearance(next);
   editor.applySettings(next);
@@ -1491,7 +1510,14 @@ const menuActions: Record<string, () => unknown> = {
   "previous-issue": () => runEditor(previousDiagnostic),
   build: () => runner.build(false),
   run: () => runner.build(true),
-  stop: () => runner.stop(),
+  debug: () => runner.debug(),
+  stop: () => (debugSession.active ? debugSession.terminate() : runner.stop()),
+  "debug-continue": () => (debugSession.state === "running" ? debugSession.pause() : debugSession.continue()),
+  "debug-step-over": () => debugSession.stepOver(),
+  "debug-step-into": () => debugSession.stepInto(),
+  "debug-step-out": () => debugSession.stepOut(),
+  "toggle-breakpoint": () => runEditor(toggleBreakpoint),
+  "clear-breakpoints": () => clearBreakpoints(),
   "toggle-console": () => panel.toggle("console"),
   "toggle-terminal": () => panel.toggle("terminal"),
   "toggle-sidebar": toggleSidebar,
@@ -2056,6 +2082,123 @@ function syncGitWithEditor() {
   }
 }
 
+// ---------- Debugger ----------
+
+/** Breakpoints by file (1-based lines), kept for closed files too. */
+const breakpointStore = new Map<string, number[]>(JSON.parse(localStorage.getItem("breakpoints") ?? "[]"));
+const saveBreakpoints = () =>
+  localStorage.setItem("breakpoints", JSON.stringify([...breakpointStore].filter(([, lines]) => lines.length)));
+
+onBreakpointsChanged((state) => {
+  // The listener runs inside the update: find the buffer once it has settled.
+  queueMicrotask(() => {
+    const buffer = editor.buffers.find((b) => b.state === state) ?? (editor.view.state === state ? editor.active : null);
+    if (!buffer?.path) return;
+    const lines = breakpointLines(state);
+    breakpointStore.set(buffer.path, lines);
+    saveBreakpoints();
+    void debugSession.updateBreakpoints(buffer.path, lines);
+  });
+});
+
+restoreBreakpoints = (buffer) => {
+  const lines = buffer.path ? breakpointStore.get(buffer.path) : undefined;
+  if (!lines?.length) return;
+  const doc = buffer.state.doc;
+  buffer.dispatch({ effects: setBreakpointsEffect.of(lines.filter((l) => l <= doc.lines).map((l) => doc.line(l).from)) });
+};
+for (const buffer of editor.buffers) restoreBreakpoints(buffer);
+
+function clearBreakpoints() {
+  for (const buffer of editor.buffers) {
+    if (breakpointLines(buffer.state).length) buffer.dispatch({ effects: setBreakpointsEffect.of([]) });
+  }
+  for (const path of breakpointStore.keys()) void debugSession.updateBreakpoints(path, []);
+  breakpointStore.clear();
+  saveBreakpoints();
+}
+
+/** The program's classes and enums, from the compiler's symbols (last check). */
+function debugTypes(): TypeSource {
+  const run = checker.lastSymbols ?? (editor.active ? compilerRun(editor.active.state).run : null);
+  const definitions = run?.definitions ?? [];
+  const layout = (kind: string, name: string): Layout | null =>
+    (definitions.find((d) => d.kind === kind && d.name === name)?.layout as Layout | undefined) ?? null;
+  return {
+    classLayout: (name) => layout("class", name),
+    enumLayout: (name) => layout("enum", name),
+    enumVariants: (name) => {
+      if (!definitions.some((d) => d.kind === "enum" && d.name === name)) return null;
+      return definitions
+        .filter((d) => d.kind === "enumerator" && d.container === name)
+        .map((d) => {
+          // "Num(i32) = 0" / "Red = 0"
+          const m = /^\w+(?:\((.*)\))?\s*=\s*(-?\d+)$/.exec(d.signature ?? "");
+          return { name: d.name, value: m ? Number(m[2]) : 0, carries: m?.[1] ?? null };
+        });
+    },
+  };
+}
+
+/** Where the execution point is shown now. */
+let executionBuffer: Buffer | null = null;
+
+const debugSession = new DebugSession({
+  start: () => invoke("debug_start"),
+  request: (command, args) => invoke("debug_request", { command, arguments: args }),
+  stop: () => invoke("debug_stop"),
+  listen: (handler) => listen<DebugEvent>("debug-event", (e) => handler(e.payload)),
+  breakpoints: () => {
+    const all = new Map(breakpointStore);
+    for (const b of editor.buffers) if (b.path && isFractalFile(b.path)) all.set(b.path, breakpointLines(b.state));
+    return new Map([...all].filter(([, lines]) => lines.length));
+  },
+  setUnverified: (path, lines) => {
+    const buffer = editor.find(path);
+    if (buffer) buffer.dispatch({ effects: setUnverifiedEffect.of(lines) });
+  },
+  showExecution: (path, line) => {
+    if (executionBuffer && editor.buffers.includes(executionBuffer)) executionBuffer.dispatch({ effects: setExecutionLine.of(null) });
+    executionBuffer = null;
+    if (!path || !line) return;
+    void guard(async () => {
+      await openMatch({ path, line, col: 0, colEnd: 0 });
+      const buffer = editor.find(path);
+      if (!buffer) return;
+      executionBuffer = buffer;
+      buffer.dispatch({ effects: [setExecutionLine.of(line), EditorView.scrollIntoView(buffer.state.doc.line(Math.min(line, buffer.state.doc.lines)).from, { y: "center" })] });
+    });
+  },
+  output: (text, kind) => {
+    const normalized = text.replace(/\r?\n/g, "\r\n");
+    output.write(kind === "stderr" ? `\x1b[31m${normalized}\x1b[0m` : kind === "info" ? `\x1b[2m${normalized}\x1b[0m` : normalized);
+  },
+  types: debugTypes,
+  changed: () => {
+    debugPanel.render();
+    const badge = $("debug-badge");
+    badge.hidden = debugSession.state !== "stopped";
+    badge.textContent = "●";
+    refresh();
+  },
+});
+const debugPanel = new DebugPanel(debugSession);
+isDebugging = () => debugSession.active;
+
+/** Run a debug build in the debugger; resolves when the session ends. */
+async function debugProgram(program: string, cwd: string, map: DebugMap | null) {
+  const allowed = await invoke<boolean | null>("debug_permission").catch(() => null);
+  if (allowed === false) {
+    output.line(
+      "\x1b[33mmacOS asks an administrator to approve debugging each time (Developer Tools access is off). To allow it for your account, run: sudo DevToolsSecurity -enable\x1b[0m",
+    );
+  }
+  panel.show("debug");
+  const ended = debugSession.ended();
+  await debugSession.launch(program, cwd, map);
+  await ended;
+}
+
 // ---------- Errors and warnings per file, in the navigator ----------
 
 const projectIssues = new ProjectIssues({
@@ -2150,7 +2293,7 @@ ui.activityIssues.addEventListener("click", () => focusPane("issues"));
 ui.runButton.append(icon("play"));
 ui.stopButton.append(icon("stop"));
 ui.runButton.addEventListener("click", () => void guard(() => runner.build(true)));
-ui.stopButton.addEventListener("click", () => void guard(() => runner.stop()));
+ui.stopButton.addEventListener("click", () => void guard(() => (debugSession.active ? debugSession.terminate() : runner.stop())));
 
 const togglePanelButton = $("toggle-panel");
 togglePanelButton.append(icon("panel"), "Console");

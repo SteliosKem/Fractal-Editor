@@ -1,0 +1,287 @@
+import { frameVariables, type DebugMap, type ReadMemory, type TypeSource, type ValueNode } from "./values";
+
+/**
+ * A debugging session, over the Debug Adapter Protocol (lldb-dap, through
+ * the Rust side). It launches the `-g` build, sends the breakpoints, follows
+ * stops, and reads the call stack and the variables (through the compiler's
+ * debug map, as the program has no DWARF variable information).
+ */
+
+export type DebugState = "idle" | "starting" | "running" | "stopped" | "ended";
+
+export interface Frame {
+  id: number;
+  name: string;
+  /** The source file (null for code without line information, e.g. C). */
+  path: string | null;
+  line: number;
+}
+
+export interface DebugEvent {
+  session: number;
+  event: string;
+  body: Record<string, unknown> | null;
+}
+
+export interface DebugDeps {
+  start(): Promise<{ session: number; capabilities: Record<string, unknown> }>;
+  request<T = Record<string, unknown>>(command: string, args: Record<string, unknown>): Promise<T>;
+  stop(): Promise<void>;
+  /** Subscribe to the adapter's events; returns the unsubscribe. */
+  listen(handler: (e: DebugEvent) => void): Promise<() => void>;
+  /** Every breakpoint: 1-based lines per .frc file. */
+  breakpoints(): Map<string, number[]>;
+  /** Lines in `path` where the debugger couldn't place a breakpoint. */
+  setUnverified(path: string, lines: number[]): void;
+  /** Show where the program is stopped (null: clear it). */
+  showExecution(path: string | null, line: number | null): void;
+  /** The program's output, and the debugger's messages. */
+  output(text: string, kind: "stdout" | "stderr" | "info"): void;
+  /** The program's classes and enums (for showing values). */
+  types(): TypeSource;
+  /** Anything changed (state, stack, variables). */
+  changed(): void;
+}
+
+const LEVELS = 64;
+
+export class DebugSession {
+  state: DebugState = "idle";
+  /** Why it stopped ("breakpoint", "step", …) or how it ended. */
+  reason = "";
+  frames: Frame[] = [];
+  selected = 0;
+  variables: ValueNode[] = [];
+  private session = 0;
+  private threadId = 1;
+  private map: DebugMap | null = null;
+  private unlisten: (() => void) | null = null;
+  private initialized: (() => void) | null = null;
+  /** Bumped on each stop: older variable reads are dropped. */
+  private generation = 0;
+  private endWaiters: (() => void)[] = [];
+
+  /** Resolves when the current (or next) session ends. */
+  ended(): Promise<void> {
+    return new Promise((resolve) => this.endWaiters.push(resolve));
+  }
+
+  constructor(private deps: DebugDeps) {}
+
+  get active() {
+    return this.state === "starting" || this.state === "running" || this.state === "stopped";
+  }
+
+  /** Debug `program` (a `-g` build), with its debug map. */
+  async launch(program: string, cwd: string, map: DebugMap | null) {
+    if (this.active) await this.terminate();
+    this.map = map;
+    this.frames = [];
+    this.variables = [];
+    this.set("starting", "");
+    this.unlisten?.();
+    this.unlisten = await this.deps.listen((e) => {
+      if (e.session === this.session) void this.onEvent(e);
+    });
+    try {
+      const started = await this.deps.start();
+      this.session = started.session;
+      const ready = new Promise<void>((resolve) => (this.initialized = resolve));
+      // The adapter answers `launch` only after configurationDone.
+      const launched = this.deps.request("launch", { program, cwd, args: [], stopOnEntry: false });
+      await ready;
+      for (const [path, lines] of this.deps.breakpoints()) await this.sendBreakpoints(path, lines);
+      await this.deps.request("configurationDone", {});
+      await launched;
+      if (this.state === "starting") this.set("running", "");
+    } catch (err) {
+      this.deps.output(`${String(err)}\n`, "stderr");
+      await this.end("failed");
+    }
+  }
+
+  /** Breakpoints in `path` changed (during a session). */
+  async updateBreakpoints(path: string, lines: number[]) {
+    if (this.active && this.state !== "starting") await this.sendBreakpoints(path, lines).catch(() => undefined);
+  }
+
+  private async sendBreakpoints(path: string, lines: number[]) {
+    const body = await this.deps.request<{ breakpoints?: { verified?: boolean; line?: number }[] }>("setBreakpoints", {
+      source: { path },
+      breakpoints: lines.map((line) => ({ line })),
+    });
+    const unverified = lines.filter((_line, i) => body.breakpoints?.[i] && !body.breakpoints[i].verified);
+    this.deps.setUnverified(path, unverified);
+  }
+
+  continue = () => this.resume("continue");
+  stepOver = () => this.resume("next");
+  stepInto = () => this.resume("stepIn");
+  stepOut = () => this.resume("stepOut");
+
+  async pause() {
+    if (this.state === "running") await this.deps.request("pause", { threadId: this.threadId }).catch(() => undefined);
+  }
+
+  private async resume(command: string) {
+    if (this.state !== "stopped") return;
+    this.set("running", "");
+    this.deps.showExecution(null, null);
+    await this.deps.request(command, { threadId: this.threadId }).catch((err) => this.deps.output(`${String(err)}\n`, "stderr"));
+  }
+
+  /** Stop debugging (and the program). */
+  async terminate() {
+    if (!this.active) return;
+    await this.deps.stop().catch(() => undefined);
+    await this.end("stopped");
+  }
+
+  /** Show another frame of the call stack. */
+  async selectFrame(index: number) {
+    if (index < 0 || index >= this.frames.length) return;
+    this.selected = index;
+    const frame = this.frames[index];
+    this.deps.showExecution(frame.path, frame.path ? frame.line : null);
+    await this.loadVariables();
+  }
+
+  private async onEvent(e: DebugEvent) {
+    const body = (e.body ?? {}) as Record<string, unknown>;
+    switch (e.event) {
+      case "initialized":
+        this.initialized?.();
+        this.initialized = null;
+        return;
+      case "output": {
+        const category = String(body.category ?? "console");
+        const text = String(body.output ?? "");
+        if (category === "stdout" || category === "stderr") this.deps.output(text, category);
+        return;
+      }
+      case "stopped":
+        this.threadId = Number(body.threadId ?? this.threadId);
+        this.set("stopped", String(body.reason ?? ""));
+        await this.loadStack();
+        return;
+      case "continued":
+        if (this.state === "stopped") this.set("running", "");
+        return;
+      case "exited":
+        this.deps.output(`\nProgram exited with code ${String(body.exitCode ?? "?")}\n`, "info");
+        return;
+      case "terminated":
+      case "ended":
+        await this.end("ended");
+        return;
+    }
+  }
+
+  private async loadStack() {
+    const generation = ++this.generation;
+    const body = await this.deps
+      .request<{ stackFrames?: { id: number; name: string; line: number; source?: { path?: string } }[] }>("stackTrace", {
+        threadId: this.threadId,
+        startFrame: 0,
+        levels: LEVELS,
+      })
+      .catch(() => ({ stackFrames: [] }));
+    if (generation !== this.generation) return;
+    this.frames = (body.stackFrames ?? []).map((f) => ({
+      id: f.id,
+      name: f.name,
+      path: f.source?.path && /\.frc$/i.test(f.source.path) ? f.source.path : null,
+      line: f.line,
+    }));
+    // Show the first frame in Fractal code (a stop inside C shows its caller).
+    const first = Math.max(0, this.frames.findIndex((f) => f.path));
+    await this.selectFrame(first);
+  }
+
+  /** The selected frame's variables, read through the debug map. */
+  private async loadVariables() {
+    const generation = this.generation;
+    const frame = this.frames[this.selected];
+    const fn = frame && this.map?.functions.find((f) => f.name === frame.name || f.symbol === frame.name || `_${f.name}` === frame.name);
+    if (!frame || !fn) {
+      this.variables = [];
+      return this.deps.changed();
+    }
+    const rbp = await this.register(frame.id, "rbp");
+    if (rbp === null || generation !== this.generation) {
+      this.variables = [];
+      return this.deps.changed();
+    }
+    const values = await frameVariables(fn, frame.line, rbp, this.deps.types(), this.reader());
+    if (generation !== this.generation) return;
+    this.variables = values;
+    this.deps.changed();
+  }
+
+  /** A register of a frame (e.g. its rbp). */
+  private async register(frameId: number, name: string): Promise<bigint | null> {
+    const parse = (text: unknown) => {
+      const m = /0x[0-9a-f]+/i.exec(String(text ?? ""));
+      return m ? BigInt(m[0]) : null;
+    };
+    const evaluated = await this.deps
+      .request<{ result?: string }>("evaluate", { expression: `$${name}`, frameId, context: "watch" })
+      .then((b) => parse(b.result))
+      .catch(() => null);
+    if (evaluated !== null) return evaluated;
+    // lldb-dap's "Registers" scope lists them too.
+    const scopes = await this.deps
+      .request<{ scopes?: { name: string; variablesReference: number }[] }>("scopes", { frameId })
+      .catch(() => ({ scopes: [] }));
+    const registers = scopes.scopes?.find((s) => /register/i.test(s.name));
+    if (!registers) return null;
+    const find = async (reference: number, depth: number): Promise<bigint | null> => {
+      const vars = await this.deps
+        .request<{ variables?: { name: string; value: string; variablesReference: number }[] }>("variables", { variablesReference: reference })
+        .catch(() => ({ variables: [] }));
+      for (const v of vars.variables ?? []) {
+        if (v.name === name) return parse(v.value);
+      }
+      for (const v of vars.variables ?? []) {
+        if (depth > 0 && v.variablesReference) {
+          const found = await find(v.variablesReference, depth - 1);
+          if (found !== null) return found;
+        }
+      }
+      return null;
+    };
+    return find(registers.variablesReference, 1);
+  }
+
+  /** Read the stopped program's memory (DAP readMemory). */
+  private reader(): ReadMemory {
+    return async (address, count) => {
+      const body = await this.deps
+        .request<{ data?: string }>("readMemory", { memoryReference: "0x" + address.toString(16), offset: 0, count })
+        .catch(() => null);
+      if (!body?.data) return null;
+      const raw = atob(body.data);
+      const bytes = new Uint8Array(count);
+      for (let i = 0; i < Math.min(count, raw.length); i++) bytes[i] = raw.charCodeAt(i);
+      return bytes;
+    };
+  }
+
+  private async end(reason: string) {
+    if (this.state === "ended" || this.state === "idle") return;
+    this.generation++;
+    this.frames = [];
+    this.variables = [];
+    this.deps.showExecution(null, null);
+    this.unlisten?.();
+    this.unlisten = null;
+    this.set("ended", reason);
+    for (const resolve of this.endWaiters.splice(0)) resolve();
+  }
+
+  private set(state: DebugState, reason: string) {
+    this.state = state;
+    this.reason = reason;
+    this.deps.changed();
+  }
+}

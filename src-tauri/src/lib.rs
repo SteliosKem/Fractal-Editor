@@ -1,6 +1,7 @@
 mod agent;
 mod commands;
 mod conversations;
+mod debugger;
 mod env;
 mod fractal;
 mod fractal_project;
@@ -42,6 +43,7 @@ pub fn run() {
         .manage(workspace::Workspace::default())
         .manage(terminal::Terminals::default())
         .manage(agent::Agents::default())
+        .manage(debugger::Debugger::default())
         .menu(menu::build)
         .on_menu_event(menu::forward)
         .on_window_event(|window, event| {
@@ -89,6 +91,10 @@ pub fn run() {
             fractal::check_fractal,
             fractal::fractal_explore,
             fractal_project::fractal_project,
+            debugger::debug_start,
+            debugger::debug_request,
+            debugger::debug_stop,
+            debugger::debug_permission,
             fractal_project::check_fractal_project,
             fractal::find_fractal_compiler,
             fractal::fractal_build_dir,

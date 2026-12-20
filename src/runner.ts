@@ -51,6 +51,8 @@ export interface RunnerDeps {
   reveal: (path: string, line: number, col: number) => Promise<void>;
   /** Show the Output tab. */
   showOutput: () => void;
+  /** Run a debug build in the debugger (Product › Debug); resolves when the session ends. */
+  debug?: (target: BuildTarget, map: unknown) => Promise<void>;
   /** State changed (toolbar status, buttons). */
   changed: () => void;
 }
@@ -104,7 +106,8 @@ export class Runner {
         kind: "file",
         name: baseName(path),
         cwd: dirOf(path!),
-        args: ["-f", path!, "-o", outDir],
+        // A single file uses the standard library if the setting says so (projects: build_config.json).
+        args: ["-f", path!, "-o", outDir, ...(this.deps.settings().fractalStdForFiles ? ["--std"] : [])],
         executable: join(outDir, stem + (isWindows ? ".exe" : "")),
         sourceDir: dirOf(path!),
       };
@@ -112,8 +115,13 @@ export class Runner {
     return "Open a Fractal (.frc) file, or a project folder with build_config.json, to build it.";
   }
 
-  /** Build, and run the program if `run` and the build succeeds. */
-  async build(run = false) {
+  /** Build with debug information (`-g`) and run the program in the debugger. */
+  async debug() {
+    await this.build(true, true);
+  }
+
+  /** Build, and run the program if `run` and the build succeeds (in the debugger if `debug`). */
+  async build(run = false, debug = false) {
     if (this.busy) await this.stop();
     const generation = ++this.generation;
     const { output } = this.deps;
@@ -121,8 +129,10 @@ export class Runner {
     this.deps.showOutput();
     this.set("building", "Building…");
 
-    const target = await this.findTarget();
-    if (typeof target === "string") return this.fail(target);
+    const found = await this.findTarget();
+    if (typeof found === "string") return this.fail(found);
+    // A debug build: every variable in memory, line information, a variable map.
+    const target = debug ? { ...found, args: [...found.args, "-g"] } : found;
     this.target = target;
 
     const { path: compiler, problem } = await invoke<{ path: string | null; problem: string | null }>(
@@ -155,6 +165,19 @@ export class Runner {
       return this.fail(`The build didn't produce ${target.executable}.`);
     }
     output.line();
+    if (debug && this.deps.debug) {
+      const mapPath = target.executable.replace(/\.exe$/i, "") + ".debug.json";
+      const map = await readFile(mapPath).then(
+        (f) => JSON.parse(f.text) as unknown,
+        () => null,
+      );
+      if (!map) output.line(`${DIM}No variable map (${baseName(mapPath)}): this compiler may not support -g fully.${RESET}`);
+      output.line(`${BOLD}▸ Debugging ${baseName(target.executable)}${RESET}`);
+      this.set("running", `Debugging ${baseName(target.executable)}`);
+      await this.deps.debug(target, map);
+      if (generation !== this.generation) return;
+      return this.set("finished", "Debugging ended");
+    }
     output.line(`${BOLD}▸ Running ${baseName(target.executable)}${RESET}`);
     this.set("running", `Running ${baseName(target.executable)}`);
     this.deps.output.focus(); // so the program can read input
