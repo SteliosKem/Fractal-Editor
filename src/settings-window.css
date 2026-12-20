@@ -161,3 +161,25 @@ button.plain, #footer button, #banner button {
   border-radius: 5px;
 }
 #footer button:hover, #banner button:hover { background: var(--label-3); }
+
+/* ---------- Key Bindings ---------- */
+.keys { display: flex; flex-direction: column; gap: 10px; }
+.keys-top { display: flex; flex-direction: column; gap: 6px; }
+.keys-top input[type="text"] { width: 100%; }
+.keys-top .note { max-width: none; }
+.keys-table { display: flex; flex-direction: column; border: 1px solid var(--separator); border-radius: 6px; background: var(--editor-bg); }
+.keys-table > .note { padding: 8px 10px; }
+.keys-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 2px 8px; }
+.keys-row + .keys-row { border-top: 1px solid var(--separator); }
+.keys-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.keys-path { color: var(--label-3); }
+.keys-shortcut {
+  flex: none; min-width: 96px; padding: 2px 8px;
+  font: 12px var(--font-ui); color: var(--label); text-align: center;
+  background: var(--fill); border: 1px solid transparent; border-radius: 5px;
+}
+.keys-shortcut:hover { border-color: var(--separator); }
+.keys-shortcut.recording { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); outline: none; }
+.keys-shortcut.clash { color: var(--syn-invalid); }
+.keys-reset { flex: none; width: 48px; }
+.keys-reset[hidden] { visibility: hidden; display: block; }

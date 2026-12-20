@@ -57,6 +57,9 @@ pub struct Settings {
     pub theme: Theme,
     /// Windows 11: "mica", "acrylic" or "none" behind the side panels.
     pub window_backdrop: WindowBackdrop,
+    /// Menu commands' shortcuts the user changed: command id → shortcut
+    /// ("CmdOrCtrl+Shift+K"), or "" for none.
+    pub key_bindings: std::collections::BTreeMap<String, String>,
     /// Editor font; empty uses the system monospace font (SF Mono on macOS).
     pub font_family: String,
     pub font_size: f64,
@@ -109,6 +112,7 @@ impl Default for Settings {
         Self {
             theme: Theme::System,
             window_backdrop: WindowBackdrop::Mica,
+            key_bindings: Default::default(),
             font_family: String::new(),
             font_size: 13.0,
             line_height: 1.55,

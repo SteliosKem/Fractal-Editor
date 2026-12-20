@@ -19,7 +19,7 @@ mod text;
 mod watch;
 mod workspace;
 
-use tauri::Manager;
+use tauri::{Listener, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -85,6 +85,25 @@ pub fn run() {
             )?);
             #[cfg(windows)]
             app.manage(menu::DetachedMenu(menu::build(app.handle())?));
+            // The user's key bindings, now and whenever settings change.
+            let bindings = app
+                .state::<settings::SettingsStore>()
+                .current()
+                .key_bindings;
+            menu::apply_key_bindings(app.handle(), &bindings);
+            let handle = app.handle().clone();
+            let applied = std::sync::Mutex::new(bindings);
+            app.listen_any("settings-changed", move |event| {
+                let Ok(settings) = serde_json::from_str::<settings::Settings>(event.payload())
+                else {
+                    return;
+                };
+                let mut applied = applied.lock().unwrap();
+                if *applied != settings.key_bindings {
+                    menu::apply_key_bindings(&handle, &settings.key_bindings);
+                    *applied = settings.key_bindings;
+                }
+            });
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 let kind = app

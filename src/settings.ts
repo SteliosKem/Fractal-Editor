@@ -6,6 +6,8 @@ export interface Settings {
   theme: "system" | "light" | "dark";
   /** Windows 11: what shows behind the navigator and agent panel (src-tauri/src/backdrop.rs). */
   windowBackdrop: "mica" | "acrylic" | "none";
+  /** Menu commands' shortcuts the user changed: command id → accelerator, "" for none (src-tauri/src/menu.rs). */
+  keyBindings: Record<string, string>;
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
@@ -43,6 +45,7 @@ export interface Settings {
 export const defaultSettings: Settings = {
   theme: "system",
   windowBackdrop: "mica",
+  keyBindings: {},
   fontFamily: "",
   fontSize: 13,
   lineHeight: 1.55,

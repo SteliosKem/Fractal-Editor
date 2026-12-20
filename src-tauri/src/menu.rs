@@ -36,6 +36,20 @@ pub struct RecentFile {
 static SHORTCUTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// Each item's own shortcut, before the user's key bindings.
+static DEFAULTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The shortcut in effect for `id`, if it has one.
+fn shortcut_of(id: &str) -> Option<String> {
+    SHORTCUTS
+        .lock()
+        .unwrap()
+        .get(id)
+        .filter(|s| !s.is_empty())
+        .cloned()
+}
+
 fn item<R: Runtime>(
     app: &AppHandle<R>,
     id: &str,
@@ -46,6 +60,10 @@ fn item<R: Runtime>(
         .lock()
         .unwrap()
         .insert(id.to_string(), accelerator.to_string());
+    DEFAULTS
+        .lock()
+        .unwrap()
+        .insert(id.to_string(), accelerator.to_string());
     MenuItemBuilder::with_id(id, text)
         .accelerator(accelerator)
         .build(app)
@@ -53,6 +71,7 @@ fn item<R: Runtime>(
 
 /// A menu command, for the command palette.
 #[derive(serde::Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct MenuCommand {
     id: String,
     title: String,
@@ -60,6 +79,8 @@ pub struct MenuCommand {
     path: Vec<String>,
     /// As written in the menu ("CmdOrCtrl+Shift+F"), if it has one.
     shortcut: Option<String>,
+    /// Its shortcut without the user's key bindings.
+    default_shortcut: Option<String>,
     enabled: bool,
 }
 
@@ -89,7 +110,13 @@ fn collect<R: Runtime>(
                         .trim_end_matches('…')
                         .to_string(),
                     path: path.clone(),
-                    shortcut: SHORTCUTS.lock().unwrap().get(&id).cloned(),
+                    shortcut: shortcut_of(&id),
+                    default_shortcut: DEFAULTS
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .filter(|s| !s.is_empty())
+                        .cloned(),
                     enabled: m.is_enabled().unwrap_or(true),
                     id,
                 });
@@ -107,6 +134,54 @@ pub struct DetachedMenu<R: Runtime>(pub Menu<R>);
 fn app_menu<R: Runtime>(app: &AppHandle<R>) -> Option<Menu<R>> {
     app.menu()
         .or_else(|| app.try_state::<DetachedMenu<R>>().map(|m| m.0.clone()))
+}
+
+/// Every item of the menu (not the Open Recent files).
+fn menu_items<R: Runtime>(items: Vec<tauri::menu::MenuItemKind<R>>, out: &mut Vec<MenuItem<R>>) {
+    use tauri::menu::MenuItemKind;
+    for item in items {
+        match item {
+            MenuItemKind::Submenu(sub) => menu_items(sub.items().unwrap_or_default(), out),
+            MenuItemKind::MenuItem(m) if !m.id().0.starts_with(RECENT_PREFIX) => out.push(m),
+            _ => {}
+        }
+    }
+}
+
+/// Give the menu the user's key bindings (command id → shortcut, empty for
+/// none); every other command keeps its own. A shortcut the menu can't
+/// take (not a valid accelerator) leaves the command's own in place.
+pub fn apply_key_bindings<R: Runtime>(
+    app: &AppHandle<R>,
+    bindings: &std::collections::BTreeMap<String, String>,
+) {
+    let Some(menu) = app_menu(app) else {
+        return;
+    };
+    let mut items = Vec::new();
+    menu_items(menu.items().unwrap_or_default(), &mut items);
+    let defaults = DEFAULTS.lock().unwrap().clone();
+    let accelerator = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    for item in items {
+        let id = item.id().0.clone();
+        let default = defaults.get(&id).cloned().unwrap_or_default();
+        let wanted = bindings
+            .get(&id)
+            .filter(|s| is_accelerator(s))
+            .unwrap_or(&default);
+        let applied = if item.set_accelerator(accelerator(wanted)).is_ok() {
+            wanted.clone()
+        } else {
+            let _ = item.set_accelerator(accelerator(&default));
+            default
+        };
+        SHORTCUTS.lock().unwrap().insert(id, applied);
+    }
+}
+
+/// A shortcut the menu understands ("CmdOrCtrl+Shift+K"), or "" for none.
+pub fn is_accelerator(text: &str) -> bool {
+    text.is_empty() || text.parse::<muda::accelerator::Accelerator>().is_ok()
 }
 
 /// Every command in the app menu (the command palette lists these).
@@ -149,7 +224,7 @@ fn tree<R: Runtime>(items: Vec<tauri::menu::MenuItemKind<R>>) -> Vec<MenuNode> {
                 let id = m.id().0.clone();
                 Some(MenuNode::Item {
                     title: m.text().unwrap_or_default(),
-                    shortcut: SHORTCUTS.lock().unwrap().get(&id).cloned(),
+                    shortcut: shortcut_of(&id),
                     enabled: m.is_enabled().unwrap_or(true),
                     id,
                 })
@@ -635,4 +710,49 @@ pub fn forward<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         }
     }
     let _ = app.emit_to("main", "menu", id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The real menu takes the user's key bindings: changed, removed, added
+    /// to a command without one, and an invalid one ignored.
+    #[test]
+    fn applies_key_bindings() {
+        let app = tauri::test::mock_app();
+        let menu = build(app.handle()).unwrap();
+        app.set_menu(menu).unwrap();
+        let shortcut = |id: &str| {
+            let commands = menu_commands(app.handle().clone());
+            let command = commands.iter().find(|c| c.id == id).unwrap();
+            (command.shortcut.clone(), command.default_shortcut.clone())
+        };
+        let own = |s: &str| Some(s.to_string());
+        assert_eq!(shortcut("new"), (own("CmdOrCtrl+N"), own("CmdOrCtrl+N")));
+
+        let bindings = [
+            ("new", "CmdOrCtrl+Alt+N"),
+            ("quit", ""),
+            ("git-pull", "CmdOrCtrl+Shift+Y"),
+            ("close-tab", "Not+A+Key"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        apply_key_bindings(app.handle(), &bindings);
+        assert_eq!(
+            shortcut("new"),
+            (own("CmdOrCtrl+Alt+N"), own("CmdOrCtrl+N"))
+        );
+        assert_eq!(shortcut("quit"), (None, own("CmdOrCtrl+Q")));
+        assert_eq!(shortcut("git-pull"), (own("CmdOrCtrl+Shift+Y"), None));
+        assert_eq!(shortcut("close-tab").0, shortcut("close-tab").1);
+
+        // Back to the defaults.
+        apply_key_bindings(app.handle(), &Default::default());
+        assert_eq!(shortcut("new").0, own("CmdOrCtrl+N"));
+        assert_eq!(shortcut("quit").0, own("CmdOrCtrl+Q"));
+        assert_eq!(shortcut("git-pull").0, None);
+    }
 }

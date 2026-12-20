@@ -5,6 +5,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { defaultSettings, updateSettings, type Settings } from "./settings";
 import { applyAppearance } from "./theme";
+import { acceleratorFor, sameShortcut } from "./keybindings";
+import { formatShortcut } from "./ui/palette";
 
 // ---------- Pane definitions ----------
 
@@ -34,6 +36,8 @@ interface Pane {
   title: string;
   icon: string;
   rows: Row[];
+  /** A pane that isn't rows of settings (Key Bindings). */
+  render?: () => HTMLElement;
 }
 
 const svg = (body: string) =>
@@ -204,6 +208,13 @@ const panes: Pane[] = [
     ],
   },
   {
+    id: "keys",
+    title: "Key Bindings",
+    icon: svg('<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h1M9.5 9.5h1M13 9.5h1M16.5 9.5h1M6 13h1M17 13h1M9 15h6"/>'),
+    rows: [],
+    render: () => keyBindingsPane(),
+  },
+  {
     id: "files",
     title: "Files",
     icon: svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
@@ -279,6 +290,11 @@ function showPane(id: string) {
   renderPaneBar();
 
   syncers.length = 0;
+  if (pane.render) {
+    paneEl.replaceChildren(pane.render());
+    syncControls();
+    return;
+  }
   paneEl.replaceChildren(
     ...pane.rows.filter((row) => isWindows || !row.windowsOnly).map((row) => {
       const el = document.createElement("div");
@@ -442,6 +458,123 @@ function renderControl(control: Control): Node {
       return pre;
     }
   }
+}
+
+// ---------- Key Bindings ----------
+
+interface MenuCommand {
+  id: string;
+  title: string;
+  path: string[];
+  shortcut: string | null;
+  defaultShortcut: string | null;
+}
+
+// As formatShortcut decides it, so what's recorded and what's shown agree.
+const isMac = /Mac/.test(navigator.platform);
+/** The command whose shortcut is being recorded. */
+let recording: string | null = null;
+
+/** Every menu command with its shortcut: click one to record a new one. */
+function keyBindingsPane(): HTMLElement {
+  const root = document.createElement("div");
+  root.className = "keys";
+  const top = document.createElement("div");
+  top.className = "keys-top";
+  const search = document.createElement("input");
+  search.type = "text";
+  search.placeholder = "Filter commands or shortcuts";
+  search.spellcheck = false;
+  const note = document.createElement("div");
+  note.className = "note";
+  note.textContent = "Click a shortcut, then press the new keys. Backspace removes it, Esc keeps it.";
+  top.append(search, note);
+  const table = document.createElement("div");
+  table.className = "keys-table";
+  table.setAttribute("role", "table");
+  root.append(top, table);
+
+  let commands: MenuCommand[] = [];
+  /** The shortcut a command has with the user's bindings. */
+  const current = (c: MenuCommand) => {
+    const bound = settings.keyBindings?.[c.id];
+    return bound === undefined ? (c.defaultShortcut ?? "") : bound;
+  };
+  const render = () => {
+    const query = search.value.trim().toLowerCase();
+    const rows = commands.filter((c) => {
+      if (!query) return true;
+      const shortcut = current(c);
+      return `${c.path.join(" ")} ${c.title}`.toLowerCase().includes(query) || (!!shortcut && formatShortcut(shortcut).toLowerCase().includes(query));
+    });
+    table.replaceChildren(
+      ...rows.map((c) => {
+        const row = document.createElement("div");
+        row.className = "keys-row";
+        row.setAttribute("role", "row");
+        const name = document.createElement("div");
+        name.className = "keys-name";
+        const where = document.createElement("span");
+        where.className = "keys-path";
+        where.textContent = c.path.length ? `${c.path.join(" › ")} › ` : "";
+        name.append(where, c.title);
+        const shortcut = current(c);
+        const clash = shortcut ? commands.find((o) => o.id !== c.id && sameShortcut(current(o), shortcut, isMac)) : undefined;
+        const button = document.createElement("button");
+        button.className = "keys-shortcut" + (recording === c.id ? " recording" : "") + (clash ? " clash" : "");
+        button.textContent = recording === c.id ? "Press keys…" : shortcut ? formatShortcut(shortcut) : "—";
+        if (clash) button.title = `Also the shortcut of ${clash.title}`;
+        button.addEventListener("click", () => {
+          recording = recording === c.id ? null : c.id;
+          render();
+          table.querySelector<HTMLElement>(".keys-shortcut.recording")?.focus();
+        });
+        button.addEventListener("blur", () => {
+          if (recording === c.id) {
+            recording = null;
+            render();
+          }
+        });
+        button.addEventListener("keydown", (e) => {
+          if (recording !== c.id) return;
+          e.preventDefault();
+          e.stopPropagation(); // Esc / ⌘W mustn't close the window
+          const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+          if (e.key === "Escape" && plain) {
+            recording = null;
+            return render();
+          }
+          if ((e.key === "Backspace" || e.key === "Delete") && plain) return void bind(c, "");
+          const accelerator = acceleratorFor(e, isMac);
+          if (accelerator) void bind(c, accelerator);
+        });
+        const reset = document.createElement("button");
+        reset.className = "plain keys-reset";
+        reset.textContent = "Reset";
+        reset.title = c.defaultShortcut ? `Back to ${formatShortcut(c.defaultShortcut)}` : "Back to none";
+        reset.hidden = settings.keyBindings?.[c.id] === undefined;
+        reset.addEventListener("click", () => void bind(c, null));
+        row.append(name, button, reset);
+        return row;
+      }),
+    );
+    if (!rows.length) table.append(Object.assign(document.createElement("div"), { className: "note", textContent: "No commands match." }));
+  };
+  /** Give `c` a shortcut ("" for none), or back to its own (null). */
+  const bind = async (c: MenuCommand, accelerator: string | null) => {
+    recording = null;
+    const next = { ...(settings.keyBindings ?? {}) };
+    if (accelerator === null || accelerator === (c.defaultShortcut ?? "")) delete next[c.id];
+    else next[c.id] = accelerator;
+    await change({ keyBindings: next });
+  };
+  search.addEventListener("input", render);
+  syncers.push(render);
+  void invoke<MenuCommand[]>("menu_commands").then((list) => {
+    commands = list;
+    render();
+  });
+  return root;
 }
 
 // ---------- Startup ----------

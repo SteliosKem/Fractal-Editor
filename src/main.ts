@@ -1282,9 +1282,12 @@ function applySettings(next: Settings) {
     next.fractalCompiler !== settings.fractalCompiler ||
     next.fractalDiagnostics !== settings.fractalDiagnostics ||
     next.fractalStdForFiles !== settings.fractalStdForFiles;
+  const bindingsChanged = JSON.stringify(next.keyBindings) !== JSON.stringify(settings.keyBindings);
   settings = next;
   applyAppearance(next);
   applyBackdrop(next.windowBackdrop);
+  // Rust has given the menu the new shortcuts; the drawn menu (Windows) reads them again.
+  if (bindingsChanged) void titleBar?.load();
   editor.applySettings(next);
   if (gitReady && split.isOpen) split.reconfigure();
   const font = next.fontFamily ? `${next.fontFamily}, monospace` : undefined;
