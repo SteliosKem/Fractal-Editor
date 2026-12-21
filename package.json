@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
-    "e2e": "node e2e/issues.e2e.mjs && node e2e/settings.e2e.mjs"
+    "e2e": "node e2e/issues.e2e.mjs && node e2e/settings.e2e.mjs && node e2e/files.e2e.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

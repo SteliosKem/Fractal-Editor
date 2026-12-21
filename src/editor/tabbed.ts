@@ -110,6 +110,11 @@ export class TabbedEditor implements BufferHost {
     return this.add(new Buffer(this, path, file, { large }), activate);
   }
 
+  /** Open a picture in a tab (see ImageView). */
+  openImage(path: string): Buffer {
+    return this.add(new Buffer(this, path, null, { image: true, large: true }));
+  }
+
   newUntitled(): Buffer {
     const taken = new Set(this.buffers.filter((b) => !b.path).map((b) => b.name));
     let name = "Untitled";
@@ -118,7 +123,7 @@ export class TabbedEditor implements BufferHost {
   }
 
   activate(buffer: Buffer | null) {
-    if (buffer === this.active) return this.view.focus();
+    if (buffer === this.active) return this.focus();
     if (this.active) this.active.scroll = this.view.scrollSnapshot();
     this.active = buffer;
     this.showActive();
@@ -252,11 +257,16 @@ export class TabbedEditor implements BufferHost {
 
   private showActive() {
     const buffer = this.active;
-    this.view.dom.hidden = !buffer;
+    this.view.dom.hidden = !buffer || buffer.image;
     // An empty placeholder state when nothing is open frees the closed buffer.
     this.view.setState(buffer ? buffer.state : EditorState.create());
     if (buffer?.scroll) this.view.dispatch({ effects: buffer.scroll });
-    if (buffer) this.view.focus();
+    if (buffer) this.focus();
+  }
+
+  /** The text editor, unless a picture is showing (which takes the focus itself). */
+  private focus() {
+    if (!this.active?.image) this.view.focus();
   }
 
   private onViewUpdate(u: ViewUpdate) {

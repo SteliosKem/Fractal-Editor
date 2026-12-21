@@ -8,12 +8,21 @@
 export interface MarkdownOptions {
   /** A link was clicked (local paths open in the editor). */
   openLink?: (href: string) => void;
+  /** An image, `![alt](src)`; without this it shows as a link. */
+  image?: (src: string, alt: string) => HTMLElement;
+  /**
+   * A file rather than a chat reply: `#` is an h1, a single line break is a
+   * space (two spaces or a backslash before it break the line), and HTML
+   * comments are left out.
+   */
+  document?: boolean;
 }
 
 export function renderMarkdown(text: string, options: MarkdownOptions = {}): HTMLElement {
   const root = document.createElement("div");
   root.className = "md";
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const source = text.replace(/\r\n?/g, "\n");
+  const lines = (options.document ? withoutComments(source) : source).split("\n");
   let i = 0;
 
   const paragraph: string[] = [];
@@ -41,8 +50,8 @@ export function renderMarkdown(text: string, options: MarkdownOptions = {}): HTM
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       flush();
-      const h = document.createElement(`h${Math.min(heading[1].length + 2, 6)}`);
-      inline(h, heading[2], options);
+      const h = document.createElement(`h${Math.min(heading[1].length + (options.document ? 0 : 2), 6)}`);
+      inline(h, heading[2].replace(/\s+#+\s*$/, ""), options);
       root.append(h);
       i++;
       continue;
@@ -83,6 +92,12 @@ export function renderMarkdown(text: string, options: MarkdownOptions = {}): HTM
   }
   flush();
   return root;
+}
+
+/** Without `<!-- … -->`, except inside code. */
+function withoutComments(text: string): string {
+  const pattern = /(^[ \t]*(```+|~~~+)[\s\S]*?^[ \t]*\2[ \t]*$|`[^`\n]+`)|<!--[\s\S]*?-->/gm;
+  return text.replace(pattern, (_, code?: string) => code ?? "");
 }
 
 function codeBlock(code: string, language: string): HTMLElement {
@@ -160,7 +175,21 @@ function table(root: HTMLElement, lines: string[], start: number, options: Markd
   return i;
 }
 
-const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+// 2 code, 3–4 bold, 5 emphasis, 6–8 [link] (its text may hold an image) or
+// ![image], 9 ~~struck~~, 10 _emphasis_, 11 <address>.
+const INLINE = new RegExp(
+  [
+    "(`+)([\\s\\S]*?[^`])\\1(?!`)",
+    "\\*\\*([\\s\\S]+?)\\*\\*",
+    "__([\\s\\S]+?)__",
+    "\\*([^*\\s][^*]*?)\\*",
+    "(!?)\\[((?:!\\[[^\\]]*\\]\\([^)]*\\)|[^\\]])*)\\]\\(<?([^)\\s>]+)>?(?:\\s+(?:\"[^\"]*\"|'[^']*'))?\\)",
+    "~~([^~]+)~~",
+    "_([^_\\s](?:[^_]*[^_\\s])?)_(?!\\w)",
+    "<(https?://[^>\\s]+)>",
+  ].join("|"),
+  "g",
+);
 
 /** Inline spans into `el`; `breaks` keeps single newlines (list items). */
 function inline(el: HTMLElement, text: string, options: MarkdownOptions, breaks = true) {
@@ -168,14 +197,34 @@ function inline(el: HTMLElement, text: string, options: MarkdownOptions, breaks 
   const plain = (s: string) => {
     if (!s) return;
     const parts = s.split("\n");
+    const hardBreak = / {2,}$|\\$/;
     parts.forEach((part, n) => {
-      if (n > 0) el.append(breaks ? document.createElement("br") : " ");
-      if (part) el.append(part);
+      const broken = !options.document || (n > 0 && hardBreak.test(parts[n - 1]));
+      if (n > 0) el.append(breaks && broken ? document.createElement("br") : " ");
+      const text = options.document && n < parts.length - 1 ? part.replace(hardBreak, "") : part;
+      if (text) el.append(text);
     });
   };
-  for (const m of text.matchAll(INLINE)) {
+  const link = (href: string) => {
+    const a = document.createElement("a");
+    a.title = href;
+    a.href = "#";
+    a.addEventListener("click", (e) => {
+      e.preventDefault();
+      options.openLink?.(href);
+    });
+    el.append(a);
+    return a;
+  };
+  const pattern = new RegExp(INLINE);
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+    // Not emphasis: an underscore inside a name (snake_case_name).
+    if (m[10] && m.index > 0 && /\w/.test(text[m.index - 1])) {
+      pattern.lastIndex = m.index + 1;
+      continue;
+    }
     plain(text.slice(last, m.index));
-    last = m.index! + m[0].length;
+    last = m.index + m[0].length;
     if (m[1]) {
       const code = document.createElement("code");
       code.textContent = m[2].replace(/^ (.*) $/, "$1");
@@ -188,17 +237,25 @@ function inline(el: HTMLElement, text: string, options: MarkdownOptions, breaks 
       const em = document.createElement("em");
       inline(em, m[5], options, breaks);
       el.append(em);
-    } else if (m[6]) {
-      const a = document.createElement("a");
-      a.textContent = m[6];
-      a.title = m[7];
-      a.href = "#";
-      const href = m[7];
-      a.addEventListener("click", (e) => {
-        e.preventDefault();
-        options.openLink?.(href);
-      });
-      el.append(a);
+    } else if (m[8]) {
+      const badge = /^!\[([^\]]*)\]\(([^)\s]+)/.exec(m[7]);
+      if (m[6] && options.image) el.append(options.image(m[8], m[7]));
+      else if (badge) {
+        // An image that's a link: the picture, or its name when it can't be shown.
+        const picture = options.image?.(badge[2], badge[1]);
+        if (picture instanceof HTMLImageElement) link(m[8]).append(picture);
+        else link(m[8]).textContent = badge[1] || m[8];
+      } else link(m[8]).textContent = m[7] || m[8];
+    } else if (m[9]) {
+      const s = document.createElement("s");
+      inline(s, m[9], options, breaks);
+      el.append(s);
+    } else if (m[10]) {
+      const em = document.createElement("em");
+      inline(em, m[10], options, breaks);
+      el.append(em);
+    } else if (m[11]) {
+      link(m[11]).textContent = m[11];
     }
   }
   plain(text.slice(last));

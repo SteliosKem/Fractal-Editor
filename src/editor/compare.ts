@@ -36,7 +36,7 @@ export class CompareView {
   private readonly count: HTMLElement;
   private readonly tools: HTMLElement;
   private readonly language = new Compartment();
-  /** Set while copying the right side's edits into the buffer. */
+  /** Set while copying edits between the right side and the buffer (so they aren't echoed back). */
   private syncing = false;
 
   constructor(
@@ -136,7 +136,7 @@ export class CompareView {
         extensions: [
           shared(),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged && this.buffer) {
+            if (u.docChanged && this.buffer && !this.syncing) {
               this.syncing = true;
               this.buffer.dispatch({ changes: u.changes });
               this.syncing = false;
@@ -176,7 +176,10 @@ export class CompareView {
     if (!this.merge || !this.buffer || this.syncing) return;
     const text = this.buffer.state.doc.toString();
     const b = this.merge.b;
-    if (b.state.doc.toString() !== text) b.dispatch({ changes: { from: 0, to: b.state.doc.length, insert: text } });
+    if (b.state.doc.toString() === text) return;
+    this.syncing = true;
+    b.dispatch({ changes: { from: 0, to: b.state.doc.length, insert: text } });
+    this.syncing = false;
   }
 
   close(notify = true) {

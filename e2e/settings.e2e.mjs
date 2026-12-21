@@ -11,7 +11,7 @@ const html = readFileSync("settings.html", "utf8").replace(
 );
 assert.ok(html.includes("settings-mock"), "settings.html loads /src/settings-window.ts as expected");
 writeFileSync("e2e/settings-app.html", html);
-const server = await createServer({ server: { port: 5198, strictPort: true }, logLevel: "error" });
+const server = await createServer({ cacheDir: "node_modules/.vite-e2e-settings", server: { port: 5198, strictPort: true }, logLevel: "error" });
 await server.listen();
 const browser = await webkit.launch();
 const page = await browser.newPage({ viewport: { width: 720, height: 560 } });

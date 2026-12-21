@@ -126,6 +126,8 @@ pub fn run() {
             backdrop::set_window_backdrop,
             commands::fs::read_file,
             commands::fs::write_file,
+            commands::fs::read_image,
+            commands::fs::open_url,
             commands::fs::watch_files,
             workspace::set_workspace,
             workspace::list_dir,

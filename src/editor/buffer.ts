@@ -50,6 +50,10 @@ export class Buffer {
 
   /** Very large file: opened with expensive editor features turned off. */
   readonly large: boolean;
+  /** A picture (src/ui/image-view.ts): no text, never edited or saved. */
+  readonly image: boolean;
+  /** Counts the times the picture changed on disk. */
+  revision = 0;
 
   private saved: Text;
   private savedLineEnding: LineEnding;
@@ -66,11 +70,14 @@ export class Buffer {
       untitledName?: string;
       /** Opened with expensive features off (see configExtensions). */
       large?: boolean;
+      /** A picture, not text. */
+      image?: boolean;
     } = {},
   ) {
     this.path = path;
     this.untitledName = options.untitledName ?? "Untitled";
     this.large = options.large ?? false;
+    this.image = options.image ?? false;
     this.encoding = file?.encoding ?? "utf8";
     this.lineEnding = this.savedLineEnding = file?.line_ending ?? defaultLineEnding;
     this.state = host.createState(file?.text ?? "", path, this.large);
@@ -101,12 +108,12 @@ export class Buffer {
 
   /** The buffer differs from what was last read from or written to disk. */
   get hasEdits() {
-    return !this.state.doc.eq(this.saved) || this.lineEnding !== this.savedLineEnding;
+    return !this.image && (!this.state.doc.eq(this.saved) || this.lineEnding !== this.savedLineEnding);
   }
 
   /** Closing now would lose something. */
   get dirty() {
-    return this.hasEdits || this.missingOnDisk;
+    return this.hasEdits || (this.missingOnDisk && !this.image);
   }
 
   /** Told about every change to the text (e.g. a split view showing this buffer too). */
@@ -139,6 +146,14 @@ export class Buffer {
     this.encoding = file.encoding;
     this.lineEnding = this.savedLineEnding = file.line_ending;
     this.saved = this.state.doc;
+    this.missingOnDisk = false;
+    this.note = "Reloaded";
+    this.host.changed();
+  }
+
+  /** The picture changed on disk. */
+  reloadImage() {
+    this.revision++;
     this.missingOnDisk = false;
     this.note = "Reloaded";
     this.host.changed();
@@ -200,6 +215,7 @@ export class Buffer {
 
   /** Save to the current path, or prompt for one. Returns false if cancelled. */
   async save(): Promise<boolean> {
+    if (this.image) return true;
     return this.path ? this.saveTo(this.path) : this.saveAs();
   }
 
@@ -210,6 +226,7 @@ export class Buffer {
   }
 
   async saveAs(): Promise<boolean> {
+    if (this.image) return false;
     const path = await pickFileToSave(this.path ?? this.untitledName);
     if (!path) return false;
     await this.saveTo(path);

@@ -695,8 +695,24 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
   subfolders had no status in the tree); the Rust tests pass on Windows.
 
 ## Next (beyond Git)
-- Files: image viewer, Markdown preview, preview tabs, auto-save, local
-  history.
+- ✅ **Auto-save** (src/autosave.ts; Settings › Files, off by default): a second
+  after typing stops, or when the focus leaves. As typed: no formatting or
+  trimming. Not untitled files, ones deleted on disk, settings.json or
+  snippets.json. A failed save isn't retried until the text changes.
+- ✅ **Local history** (src-tauri/src/history.rs, on by default): each save, and
+  what a save, Replace All or another program replaced, under
+  `<app data>/history`. 50 versions a file, 30 days, 200 MB in all; auto-saves
+  within a minute are one version. Follows renames. File › Local History…
+  compares a version with the text now and restores it (as an edit).
+- ✅ **Image tabs** (src/ui/image-view.ts): fit, zoom, actual size; reloads when
+  the file changes. Never edited or saved.
+- ✅ **Preview** (View › Preview, ⇧⌘V; src/ui/preview.ts): Markdown and SVG beside
+  the editor, following text and scrolling. Web images show as links (nothing
+  is fetched by itself); HTML in Markdown shows as text.
+- ✅ **Find in Workspace**: files to include / exclude (.gitignore patterns), and
+  the arrow keys, ← → and ⏎ in the results.
+- Files: preview tabs; the history of deleted files; highlighted code in the
+  preview.
 - App: multiple windows, themes, LSP for other languages, extensions.
 
 ## Step 9 — Ship 🚧
@@ -711,7 +727,7 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
   "Open With" lists Fractal Editor, double-clicked files open in it.
 - ✅ Windows / Linux: a second launch (e.g. opening a file) hands its paths
   to the running app (tauri-plugin-single-instance); macOS does this itself.
-- ✅ GitHub Actions: CI (types, unit tests, build, rustfmt, clippy, Rust
+- ✅ GitHub Actions: CI on main, native-shell and pull requests (types, unit tests, build, rustfmt, clippy, Rust
   tests on macOS + Linux + Windows, e2e on macOS) and a release workflow that builds
   macOS (Apple Silicon + Intel), Windows and Linux installers for `v*` tags
   into a draft release.

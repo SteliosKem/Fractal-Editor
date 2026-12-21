@@ -493,6 +493,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Compiler Explorer",
             "Alt+CmdOrCtrl+E",
         )?)
+        .item(&item(
+            app,
+            "toggle-preview",
+            "Preview",
+            "CmdOrCtrl+Shift+V",
+        )?)
         .separator()
         .item(&MenuItemBuilder::with_id("toggle-word-wrap", "Wrap Lines").build(app)?)
         .item(&item(

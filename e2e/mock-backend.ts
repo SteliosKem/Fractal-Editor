@@ -8,6 +8,10 @@ import { defaultSettings } from "../src/settings";
 export const SOURCE = "<define>\nfn main(): i32 {\n    let x: i32 = 5;\n    return undefinedName;\n}\n<!define>\n";
 
 interface TestHooks {
+  /** Options of each Find in Workspace. */
+  searches: unknown[];
+  /** Change settings, as saving settings.json does. */
+  settings(patch: object): Promise<void>;
   agentStarts: unknown[];
   dialogs: string[];
   agentSent: Record<string, any>[];
@@ -49,7 +53,13 @@ const hooks: TestHooks = {
   debugRequests: [],
   stdSet: [],
   windowCalls: [],
+  searches: [],
+  settings: (patch) => emit("settings-changed", { ...defaultSettings, ...patch }),
 };
+
+/** The app's 32 × 32 icon. */
+const LOGO =
+  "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";
 
 /** The menu as menu_tree describes it on Windows (a part of the real one). */
 const MENU_TREE = [
@@ -522,6 +532,20 @@ mockIPC(
       case "fractal_build_dir":
         files["/cache/builds/main/main.debug.json"] = JSON.stringify(DEBUG_MAP); // what `-g` writes
         return "/cache/builds/main";
+      case "read_image":
+        if (!String(a.path).endsWith("logo.png")) throw "Couldn't read it";
+        return { mediaType: "image/png", data: LOGO, size: atob(LOGO).length };
+      case "open_url":
+        hooks.commands.push(`open ${a.url}`);
+        return null;
+      case "history_versions": // newest first
+        return [
+          { id: 3, time: Date.now(), source: "saved", size: 1 },
+          { id: 2, time: Date.now() - 300_000, source: "autoSaved", size: 1 },
+          { id: 1, time: Date.now() - 86_400_000 * 3, source: "before", size: 1 },
+        ];
+      case "history_text":
+        return a.id === 3 ? files[String(a.path)] : a.id === 2 ? "let undefinedName = 2;\n" : "// the first version\n";
       case "write_file":
         hooks.saved.push(String(a.path));
         files[String(a.path)] = String(a.contents);
@@ -765,6 +789,7 @@ mockIPC(
       }
       // Find in Workspace over two files: main.frc (or its unsaved text) and other.frc.
       case "search_workspace": {
+        hooks.searches.push(a.options);
         const o = a.options as { query: string; case_sensitive: boolean };
         const unsaved = (a.unsaved ?? {}) as Record<string, string>;
         const disk: Record<string, string> = {

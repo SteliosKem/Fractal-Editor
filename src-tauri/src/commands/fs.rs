@@ -56,6 +56,7 @@ pub async fn read_file(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // three are the app's state, not the caller's
 #[tauri::command]
 pub async fn write_file(
     path: PathBuf,
@@ -94,6 +95,90 @@ pub async fn write_file(
         source,
     );
     Ok(())
+}
+
+/// A picture for the image viewer or a Markdown preview.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    media_type: &'static str,
+    /// Base64.
+    data: String,
+    size: usize,
+}
+
+/// Largest picture shown.
+const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn image_type(path: &std::path::Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+#[tauri::command]
+pub async fn read_image(path: PathBuf) -> Result<Image, String> {
+    use base64::Engine;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let media_type =
+        image_type(&path).ok_or_else(|| format!("{name} isn't an image the editor can show."))?;
+    let unreadable = |e: std::io::Error| format!("Couldn't read {name}: {e}");
+    if std::fs::metadata(&path).map_err(unreadable)?.len() > MAX_IMAGE_BYTES {
+        return Err(format!("{name} is too large to show (over 64 MB)."));
+    }
+    let bytes = std::fs::read(&path).map_err(unreadable)?;
+    Ok(Image {
+        media_type,
+        size: bytes.len(),
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+/// A web or mail address that's safe as a program's argument.
+fn web_address(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme) && url.len() > scheme.len())
+        && !url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+}
+
+/// Open a link from a preview in the default browser.
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<(), String> {
+    if !web_address(&url) {
+        return Err(format!("“{url}” isn't a web address."));
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        // Not `cmd /c start`, which would act on an & in the address.
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command
+        .arg(&url)
+        .status()
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't open {url}: {e}"))
 }
 
 /// Watch exactly these files (the open tabs) for external changes.
@@ -259,6 +344,40 @@ pub async fn reveal_path(path: PathBuf) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_images_only() {
+        let dir = temp("image");
+        std::fs::write(dir.join("a.PNG"), [0x89, b'P', b'N', b'G']).unwrap();
+        std::fs::write(dir.join("a.txt"), "hi").unwrap();
+        let read = |name: &str| tauri::async_runtime::block_on(read_image(dir.join(name)));
+        let image = read("a.PNG").unwrap();
+        assert_eq!((image.media_type, image.size), ("image/png", 4));
+        assert_eq!(image.data, "iVBORw==");
+        assert!(read("a.txt").unwrap_err().contains("isn't an image"));
+        assert!(read("none.png").unwrap_err().contains("Couldn't read"));
+    }
+
+    #[test]
+    fn opens_only_web_addresses() {
+        for good in [
+            "https://example.com/a?b=c&d",
+            "HTTP://x.org",
+            "mailto:a@b.c",
+        ] {
+            assert!(web_address(good), "{good}");
+        }
+        for bad in [
+            "https://",
+            "file:///C:/Windows/notepad.exe",
+            "C:\\Windows\\notepad.exe",
+            "javascript:alert(1)",
+            "https://a b",
+            "https://a\"b",
+        ] {
+            assert!(!web_address(bad), "{bad}");
+        }
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir =

@@ -141,6 +141,7 @@
         <div id="editors">
           <div id="editor">
             <div id="no-editor">No Editor</div>
+            <div id="image-view" hidden></div>
             <div id="compare" hidden></div>
           </div>
           <div id="split-resizer" hidden></div>
@@ -152,6 +153,14 @@
               <button id="split-close" class="tool-button" title="Close Split (⌃⌘T)"></button>
             </header>
             <div id="split-body"></div>
+          </section>
+          <section id="preview-pane" hidden>
+            <header id="preview-bar">
+              <span id="preview-title">Preview</span>
+              <span class="split-spacer"></span>
+              <button id="preview-close" class="tool-button" title="Close Preview (⇧⌘V)"></button>
+            </header>
+            <div id="preview-body" tabindex="0"></div>
           </section>
           <section id="explorer-pane" hidden>
             <header id="explorer-bar">

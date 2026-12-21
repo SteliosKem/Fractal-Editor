@@ -83,13 +83,18 @@
             <input id="replace-input" type="text" placeholder="Replace With" spellcheck="false" autocomplete="off" />
             <button id="replace-all" class="replace-all" title="Replace every result shown" disabled>Replace All</button>
           </div>
+          <div id="find-filters" hidden>
+            <input id="find-include" type="text" placeholder="Files to include, e.g. *.frc, src/" title="Only search these files. Separate patterns with commas; ! in front excludes." spellcheck="false" autocomplete="off" />
+            <input id="find-exclude" type="text" placeholder="Files to exclude, e.g. Tests/" title="Leave these files out. Separate patterns with commas." spellcheck="false" autocomplete="off" />
+          </div>
           <div class="find-options">
             <button class="find-toggle" data-option="case_sensitive" title="Match Case">Aa</button>
             <button class="find-toggle" data-option="whole_word" title="Whole Words">ab</button>
             <button class="find-toggle" data-option="regex" title="Regular Expression">.*</button>
+            <button id="find-filter-toggle" class="find-toggle" title="Files to Include / Exclude" aria-expanded="false">…</button>
             <span id="find-summary"></span>
           </div>
-          <div id="find-results"></div>
+          <div id="find-results" tabindex="0" role="tree" aria-label="Search results"></div>
         </section>
         <div id="sidebar-resizer"></div>
       </aside>
@@ -137,6 +142,7 @@
         <div id="editors">
           <div id="editor">
             <div id="no-editor">No Editor</div>
+            <div id="image-view" hidden></div>
             <div id="compare" hidden></div>
           </div>
           <div id="split-resizer" hidden></div>
@@ -148,6 +154,14 @@
               <button id="split-close" class="tool-button" title="Close Split (⌃⌘T)"></button>
             </header>
             <div id="split-body"></div>
+          </section>
+          <section id="preview-pane" hidden>
+            <header id="preview-bar">
+              <span id="preview-title">Preview</span>
+              <span class="split-spacer"></span>
+              <button id="preview-close" class="tool-button" title="Close Preview (⇧⌘V)"></button>
+            </header>
+            <div id="preview-body" tabindex="0"></div>
           </section>
           <section id="explorer-pane" hidden>
             <header id="explorer-bar">

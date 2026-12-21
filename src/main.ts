@@ -83,6 +83,8 @@ import {
 import { Menu } from "@tauri-apps/api/menu";
 import { TitleBar, showMenu, type MenuEntry } from "./ui/titlebar";
 import { AutoSaver } from "./autosave";
+import { ImageView, isImageFile } from "./ui/image-view";
+import { isPreviewable, PreviewPane } from "./ui/preview";
 import { showLocalHistory } from "./ui/local-history";
 import { discardRecovered, listRecovered, startSnapshots } from "./recovery";
 import {
@@ -214,6 +216,9 @@ let gitReady = false;
 let agentContextChanged = () => {};
 /** Set once the Compiler Explorer exists (refresh can run before that). */
 let explorerSync = () => {};
+/** Set once the preview pane exists (likewise). */
+let previewSync = () => {};
+const imageView = new ImageView($("image-view"));
 /** Edit All in Scope across files: follow edits in the buffer being typed in, and notice when it ends. */
 let linkedEdited: (buffer: Buffer) => void = () => {};
 /** Set once the debugger exists: a reopened file gets its breakpoints back. */
@@ -358,8 +363,9 @@ function runEditor(command: Command) {
 function toggleSplit() {
   if (split.isOpen) return closeSplit();
   const buffer = editor.active;
-  if (!buffer) return;
+  if (!buffer || buffer.image) return;
   explorer.toggle(false);
+  preview.toggle(false);
   $("split-pane").hidden = false;
   $("split-resizer").hidden = false;
   split.show(buffer);
@@ -369,7 +375,7 @@ function toggleSplit() {
 function closeSplit() {
   split.close();
   $("split-pane").hidden = true;
-  $("split-resizer").hidden = !explorer.isOpen;
+  $("split-resizer").hidden = !explorer.isOpen && !preview.isOpen;
   lastPane = "main";
   editor.view.focus();
 }
@@ -379,7 +385,7 @@ let splitKey = "";
 function renderSplitBar() {
   if (!split.isOpen) return;
   if (split.buffer && !editor.buffers.includes(split.buffer)) {
-    if (editor.active) split.show(editor.active);
+    if (editor.active && !editor.active.image) split.show(editor.active);
     else return closeSplit();
   }
   const key = editor.buffers.map((b) => `${b.id}:${b.name}`).join("|") + `>${split.buffer?.id}:${split.buffer?.dirty}`;
@@ -387,7 +393,7 @@ function renderSplitBar() {
   splitKey = key;
   const select = $("split-file") as HTMLSelectElement;
   select.replaceChildren(
-    ...editor.buffers.map((b) => {
+    ...editor.buffers.filter((b) => !b.image).map((b) => {
       const o = document.createElement("option");
       o.value = b.id;
       o.textContent = b.name;
@@ -459,11 +465,40 @@ const explorer = new CompilerExplorer({
   },
   visibilityChanged: (open) => {
     if (open && split.isOpen) closeSplit();
-    $("split-resizer").hidden = !open && !split.isOpen;
+    if (open) preview.toggle(false);
+    $("split-resizer").hidden = !open && !split.isOpen && !preview.isOpen;
     if (!open) editor.view.focus();
   },
 });
 explorerSync = () => explorer.sync();
+
+// ---------- Preview (View › Preview, ⇧⌘V) ----------
+
+const preview: PreviewPane = new PreviewPane({
+  active: () => editor.active,
+  isOpen: (buffer) => editor.buffers.includes(buffer),
+  openFile: (path) => void guard(() => openPath(path)),
+  openUrl: (url) => void guard(() => invoke("open_url", { url })),
+  visibilityChanged: (open) => {
+    if (open && split.isOpen) closeSplit();
+    if (open) explorer.toggle(false);
+    $("split-resizer").hidden = !open && !split.isOpen && !explorer.isOpen;
+    if (!open) editor.view.focus();
+  },
+});
+previewSync = () => preview.sync();
+editor.view.scrollDOM.addEventListener("scroll", () => {
+  const { scrollTop, scrollHeight, clientHeight } = editor.view.scrollDOM;
+  if (scrollHeight > clientHeight) preview.scrollTo(editor.active, scrollTop / (scrollHeight - clientHeight));
+});
+
+async function togglePreview() {
+  if (!preview.isOpen && !isPreviewable(editor.active?.path)) {
+    await message("Open a Markdown (.md) or SVG file to preview it.", { title: "Preview", kind: "info" });
+    return;
+  }
+  preview.toggle();
+}
 
 // ---------- Fractal symbols: workspace index, outline, references, rename ----------
 
@@ -992,6 +1027,7 @@ function refresh() {
   linkedCheck();
   agentContextChanged();
   explorerSync();
+  previewSync();
   if (sessionReady) autoSaver.sync();
   if (gitReady) {
     syncProjectIssues();
@@ -1004,6 +1040,8 @@ function refresh() {
   renderReviewBar(buffer);
   const workspace = tree.rootPath;
   ui.main.classList.toggle("no-editor", !buffer);
+  ui.main.classList.toggle("image", !!buffer?.image);
+  imageView.show(buffer?.image ? buffer.path : null, buffer?.revision);
   ui.newFile.disabled = ui.newFolder.disabled = !workspace;
 
   const title = buffer ? `${buffer.name}${buffer.dirty ? " — Edited" : ""}` : "Fractal Editor";
@@ -1369,6 +1407,12 @@ async function openPath(path: string) {
   opening.add(path);
   try {
     const bytes = await fileSize(path);
+    if (isImageFile(path)) {
+      editor.openImage(path);
+      addRecent(path);
+      welcome.hide();
+      return;
+    }
     const large = isLarge(bytes);
     if (large && !(await confirmLargeFile(path, bytes))) return;
     editor.open(path, await readFile(path), large);
@@ -1589,6 +1633,7 @@ async function onDiskChange({ path, kind }: DiskChange) {
   if (!buffer) return;
   if (kind === "deleted") return buffer.setMissingOnDisk(true);
   if (kind === "restored") return buffer.setMissingOnDisk(false);
+  if (buffer.image) return buffer.reloadImage();
   if (resolvingConflict) return;
 
   // No local edits: just pick up the new version (even in a background tab).
@@ -1732,6 +1777,7 @@ const menuActions: Record<string, () => unknown> = {
   "re-indent": () => runEditor(indentSelection),
   "toggle-split": () => toggleSplit(),
   "toggle-explorer": () => explorer.toggle(),
+  "toggle-preview": () => togglePreview(),
   "format-document": () =>
     runEditor((view) => {
       const change = formatChange(view.state);
@@ -1922,7 +1968,7 @@ async function updateGitBases(only?: Buffer[]) {
     gitBased.add(buffer);
     const path = buffer.path;
     const file = path ? git.file(path) : undefined;
-    const tracked = !!path && git.inRepo(path) && file?.index !== "?" && file?.index !== "A";
+    const tracked = !!path && !buffer.image && git.inRepo(path) && file?.index !== "?" && file?.index !== "A";
     const base = tracked && !buffer.large ? await invoke<string | null>("git_head_text", { path }) : null;
     if (editor.buffers.includes(buffer) && buffer.path === path) setGitBase(buffer, base);
   }
@@ -2230,6 +2276,10 @@ async function compareWithHead(path = editor.active?.path) {
   await openPath(path);
   const buffer = editor.find(path);
   if (!buffer) return;
+  if (buffer.image) {
+    await message("Images can't be compared.", { title: "Compare", kind: "info" });
+    return;
+  }
   await git.refresh();
   if (!git.inRepo(path)) {
     await message(`“${buffer.name}” isn't in a Git repository.`, { title: "Compare", kind: "info" });
@@ -2246,7 +2296,7 @@ async function localHistory(path = editor.active?.path) {
   if (!path) return;
   await openPath(path);
   const buffer = editor.find(path);
-  if (buffer) await showLocalHistory(buffer, compare);
+  if (buffer && !buffer.image) await showLocalHistory(buffer, compare);
 }
 window.addEventListener("git-compare", () => void guard(() => compareWithHead()));
 
@@ -2281,7 +2331,7 @@ let blameTimer: number | undefined;
 /** Blame the active file (the editor's text, unsaved lines included). */
 async function updateBlame(explicit = false) {
   const buffer = editor.active;
-  if (!blameOn || !buffer?.path || buffer.large) return;
+  if (!blameOn || !buffer?.path || buffer.large || buffer.image) return;
   blamedDoc = buffer.state.doc;
   try {
     const lines = await invoke<BlameLine[]>("git_blame", {
@@ -2639,6 +2689,10 @@ async function offerRecovery() {
 async function restoreSession() {
   const session = loadSession();
   for (const path of session.tabs) {
+    if (isImageFile(path)) {
+      if ((await fileSize(path).catch(() => null)) !== null) editor.openImage(path);
+      continue;
+    }
     const file = await readFile(path).catch(() => null);
     if (file) editor.open(path, file, isLarge(file.text.length));
   }

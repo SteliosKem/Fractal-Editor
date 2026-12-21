@@ -16,7 +16,7 @@ const html = readFileSync("index.html", "utf8").replace(
 );
 assert.ok(html.includes("mock-backend"), "index.html loads /src/main.ts as expected");
 writeFileSync("e2e/app.html", html);
-const server = await createServer({ server: { port: 5199, strictPort: true }, logLevel: "error" });
+const server = await createServer({ cacheDir: "node_modules/.vite-e2e-issues", server: { port: 5199, strictPort: true }, logLevel: "error" });
 await server.listen();
 const browser = await webkit.launch();
 const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });

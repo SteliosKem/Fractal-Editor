@@ -5,7 +5,7 @@ import { renderMarkdown } from "../agent/markdown";
 import { answersFor, choose, givenAnswers, questionsOf, typeOther, type Choice } from "../agent/questions";
 import { icon, icons } from "./icons";
 import { fileIcon } from "./fileicons";
-import { relativeTo } from "../paths";
+import { isAbsolute, relativeTo } from "../paths";
 import { insertMention, mentionAt } from "../agent/mentions";
 import { DEFAULT_COMMANDS, commandAt, describeCommand, insertCommand, matchCommands } from "../agent/commands";
 import { IMAGE_TYPES, MAX_IMAGES, dataOf, imageProblem, type Attachment } from "../agent/images";
@@ -1112,7 +1112,7 @@ export class AgentPanel {
     const match = /^(?:file:\/\/)?([^#?]+?)(?::(\d+))?(?:#L(\d+))?$/.exec(href);
     if (!match || /^[a-z]+:\/\//i.test(href.replace(/^file:\/\//, ""))) return;
     const workspace = this.deps.workspace();
-    const path = match[1].startsWith("/") || !workspace ? match[1] : `${workspace}/${match[1]}`;
+    const path = isAbsolute(match[1]) || !workspace ? match[1] : `${workspace}/${match[1]}`;
     const line = Number(match[2] ?? match[3]) || undefined;
     this.deps.open(path, line);
   }
