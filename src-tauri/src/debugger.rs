@@ -1,4 +1,4 @@
-﻿//! The debugger: a client for the Debug Adapter Protocol, talking to LLDB's
+//! The debugger: a client for the Debug Adapter Protocol, talking to LLDB's
 //! adapter (`lldb-dap`, which comes with Xcode's command line tools) on
 //! macOS, and to gdb's (`gdb -i=dap`, gdb 14 or later) on Windows.
 //!
@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -128,7 +128,14 @@ pub fn find_adapter() -> Option<Adapter> {
         return which_in_path("gdb.exe").map(|program| Adapter {
             program,
             // Quiet: no "[New Thread â€¦]" lines among the program's output.
-            args: vec!["-q", "-i=dap", "-iex", "set print thread-events off"],
+            args: vec![
+                "-q",
+                "-i=dap",
+                "-iex",
+                "set print thread-events off",
+                "-iex",
+                "unset environment PYTHONHOME",
+            ],
         });
     }
     let lldb = |program| Adapter {
@@ -147,6 +154,27 @@ pub fn find_adapter() -> Option<Adapter> {
         }
     }
     which_in_path("lldb-dap").map(lldb)
+}
+
+/// Where gdb's built-in Python finds its library, when it's in the same
+/// MinGW-w64 folder. WinLibs' Python looks for its compiled modules in the
+/// folder it was built in, and without them the adapter can't start. (gdb
+/// unsets this for the program being debugged: see `find_adapter`.)
+fn python_home(gdb: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    // winget may put a link to gdb on the PATH.
+    let gdb = std::fs::read_link(gdb).unwrap_or_else(|_| gdb.to_path_buf());
+    let home = gdb.parent()?.parent()?;
+    std::fs::read_dir(home.join("lib"))
+        .ok()?
+        .filter_map(Result::ok)
+        .any(|e| {
+            e.file_name().to_string_lossy().starts_with("python3")
+                && e.path().join("lib-dynload").is_dir()
+        })
+        .then(|| home.to_path_buf())
 }
 
 /// Why there's no adapter, and how to get one.
@@ -185,7 +213,11 @@ pub fn start<R: Runtime>(
 ) -> Result<(u64, Value), String> {
     // Without a console of its own (env::command): the program being
     // debugged gets none either, and its output comes as `output` events.
-    let mut child = crate::env::command(&adapter.program)
+    let mut command = crate::env::command(&adapter.program);
+    if let Some(home) = python_home(&adapter.program) {
+        command.env("PYTHONHOME", home);
+    }
+    let mut child = command
         .args(&adapter.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

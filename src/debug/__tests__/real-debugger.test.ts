@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DebugSession, type DebugDeps, type DebugEvent } from "../session";
 import type { DebugMap, Layout, TypeSource, ValueNode } from "../values";
 
@@ -22,9 +22,15 @@ const adapter = (() => {
   try {
     if (windows) {
       const gdb = execFileSync("where", ["gdb"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
-      return { program: gdb, args: ["-q", "-i=dap", "-iex", "set print thread-events off"] };
+      // gdb's Python library, as debugger.rs's python_home finds it.
+      const home = dirname(dirname(gdb));
+      return {
+        program: gdb,
+        args: ["-q", "-i=dap", "-iex", "set print thread-events off", "-iex", "unset environment PYTHONHOME"],
+        env: existsSync(join(home, "lib")) ? { PYTHONHOME: home } : {},
+      };
     }
-    return { program: execFileSync("xcrun", ["-f", "lldb-dap"], { encoding: "utf8" }).trim(), args: [] };
+    return { program: execFileSync("xcrun", ["-f", "lldb-dap"], { encoding: "utf8" }).trim(), args: [], env: {} };
   } catch {
     return null;
   }
@@ -61,7 +67,7 @@ return total;
 
 /** A minimal Debug Adapter Protocol client over the adapter's stdio. */
 function adapterClient() {
-  const child = spawn(adapter!.program, adapter!.args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(adapter!.program, adapter!.args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, env: { ...process.env, ...adapter!.env } });
   let seq = 1;
   let buffer = Buffer.alloc(0);
   const pending = new Map<number, (m: Record<string, unknown>) => void>();
