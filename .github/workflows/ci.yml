@@ -1,11 +1,11 @@
-# Checks every push to main and every pull request: types, unit tests,
+# Checks every push to main and native-shell, and every pull request: types, unit tests,
 # the frontend build, Rust formatting / lints / tests, and (on macOS, whose
 # WebKit the app uses) the end-to-end tests.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, native-shell]
   pull_request:
 
 concurrency:
