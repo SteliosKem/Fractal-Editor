@@ -174,6 +174,25 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// Start `command`. On Linux, starting a program that was just written can
+/// fail with "Text file busy" while another process started at that moment
+/// still holds the file open for writing: then try again for a moment.
+pub fn spawn_retrying(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    const ETXTBSY: i32 = 26;
+    let mut tries = 0;
+    loop {
+        match command.spawn() {
+            Err(e)
+                if cfg!(target_os = "linux") && e.raw_os_error() == Some(ETXTBSY) && tries < 20 =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Resolve it early (it runs the login shell) so the first build doesn't wait.
 pub fn warm_up() {
     std::thread::spawn(|| {

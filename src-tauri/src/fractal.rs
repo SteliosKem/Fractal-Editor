@@ -554,14 +554,15 @@ pub(crate) fn run_in(
     args: &[&std::ffi::OsStr],
     timeout: Duration,
 ) -> Result<CompileOutput, String> {
-    let mut child = crate::env::command(compiler)
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Couldn't run {}: {e}", compiler.display()))?;
+    let mut child = crate::env::spawn_retrying(
+        crate::env::command(compiler)
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| format!("Couldn't run {}: {e}", compiler.display()))?;
 
     // Read both pipes on their own threads so a chatty compiler can't block.
     let mut stdout = child.stdout.take().unwrap();
