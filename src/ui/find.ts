@@ -31,6 +31,8 @@ export interface SearchOptions {
   regex: boolean;
 }
 
+type Rows = readonly HTMLElement[];
+
 /** Where a clicked result should take the editor. */
 export interface MatchLocation {
   path: string;
@@ -67,6 +69,12 @@ export class FindNavigator {
   private input: HTMLInputElement;
   private summary: HTMLElement;
   private results: HTMLElement;
+  private filters: HTMLElement;
+  private include: HTMLInputElement;
+  private exclude: HTMLInputElement;
+  private filterToggle: HTMLButtonElement;
+  /** The row the keyboard is on (a file's header or a match). */
+  private selected: HTMLElement | null = null;
   private searchId = 0;
   private options: SearchOptions = { case_sensitive: false, whole_word: false, regex: false };
   private locations = new WeakMap<HTMLElement, MatchLocation>();
@@ -97,17 +105,31 @@ export class FindNavigator {
     this.replaceInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void this.replaceAll();
       if (e.key === "Escape") this.replaceInput.blur();
+      if (e.key === "ArrowDown") this.focusResults(e);
     });
     this.replaceAllButton.addEventListener("click", () => void this.replaceAll());
     this.summary = el.querySelector("#find-summary")!;
     this.results = el.querySelector("#find-results")!;
+    this.filters = el.querySelector("#find-filters")!;
+    this.include = el.querySelector("#find-include")!;
+    this.exclude = el.querySelector("#find-exclude")!;
+    this.filterToggle = el.querySelector("#find-filter-toggle")!;
+    this.filterToggle.addEventListener("click", () => {
+      this.filters.hidden = !this.filters.hidden;
+      this.filterToggle.setAttribute("aria-expanded", String(!this.filters.hidden));
+      if (!this.filters.hidden) this.include.focus();
+    });
+    for (const field of [this.include, this.exclude]) {
+      // Lit while a filter is in effect, so a hidden one isn't a surprise.
+      field.addEventListener("input", () => this.filterToggle.classList.toggle("on", this.filtered));
+    }
 
     try {
       Object.assign(this.options, JSON.parse(localStorage.getItem(OPTIONS_KEY) ?? "{}"));
     } catch {
       // keep defaults
     }
-    for (const button of el.querySelectorAll<HTMLButtonElement>(".find-toggle")) {
+    for (const button of el.querySelectorAll<HTMLButtonElement>(".find-toggle[data-option]")) {
       const option = button.dataset.option as keyof SearchOptions;
       button.classList.toggle("on", this.options[option]);
       button.addEventListener("click", () => {
@@ -118,11 +140,16 @@ export class FindNavigator {
       });
     }
 
-    this.input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") void this.search();
-      if (e.key === "Escape") this.input.blur();
-    });
+    for (const field of [this.input, this.include, this.exclude]) {
+      field.addEventListener("keydown", (e) => {
+        if (e.isComposing) return;
+        if (e.key === "Enter") void this.search();
+        if (e.key === "Escape") field.blur();
+        if (e.key === "ArrowDown") this.focusResults(e);
+      });
+    }
     this.results.addEventListener("click", (e) => this.onClick(e));
+    this.results.addEventListener("keydown", (e) => this.onKey(e));
     this.setReplaceShown(this.replaceShown, false);
 
     void listen<{ id: number; files: FileMatches[] }>("search-results", (e) => {
@@ -185,10 +212,16 @@ export class FindNavigator {
     this.searchId++;
     void invoke("cancel_search");
     this.results.replaceChildren();
+    this.selected = null;
     this.summary.textContent = "";
     this.files = [];
     this.searched = null;
     this.replaceAllButton.disabled = true;
+  }
+
+  /** Whether only some files are searched. */
+  private get filtered() {
+    return !!(this.include.value.trim() || this.exclude.value.trim());
   }
 
   async search() {
@@ -199,7 +232,7 @@ export class FindNavigator {
     this.searched = { query, ...this.options };
     this.summary.textContent = "Searching…";
     try {
-      await invoke("search_workspace", { id, options: { query, ...this.options }, unsaved: this.unsaved() });
+      await invoke("search_workspace", { id, options: { query, ...this.options, include: this.include.value, exclude: this.exclude.value }, unsaved: this.unsaved() });
     } catch (err) {
       if (id === this.searchId) this.summary.textContent = String(err);
     }
@@ -210,7 +243,9 @@ export class FindNavigator {
     this.replaceAllButton.disabled = matches === 0;
     this.summary.textContent =
       matches === 0
-        ? "No results"
+        ? this.filtered
+          ? "No results in these files"
+          : "No results"
         : `${plural(matches, "result")} in ${plural(files, "file")}` + (truncated ? " (showing the first)" : "");
   }
 
@@ -219,8 +254,11 @@ export class FindNavigator {
     const open = new Set(
       [...this.results.querySelectorAll<HTMLElement>(".find-file.collapsed")].map((g) => g.dataset.path),
     );
+    const at = this.selected ? this.rows().indexOf(this.selected) : -1;
     this.results.replaceChildren();
+    this.selected = null;
     for (const file of this.files) this.renderFile(file, open.has(file.path));
+    if (at >= 0) this.select(this.rows()[at] ?? null);
   }
 
   private appendFile(file: FileMatches) {
@@ -335,15 +373,93 @@ export class FindNavigator {
     const target = e.target as HTMLElement;
     const header = target.closest<HTMLElement>(".find-file-header");
     if (header) {
-      const collapsed = header.parentElement!.classList.toggle("collapsed");
-      header.querySelector(".chevron")!.classList.toggle("open", !collapsed);
+      this.select(header);
+      this.setCollapsed(header, !header.parentElement!.classList.contains("collapsed"));
       return;
     }
     const row = target.closest<HTMLElement>(".find-match");
-    const location = row && this.locations.get(row);
+    if (row) this.openRow(row);
+  }
+
+  private openRow(row: HTMLElement) {
+    const location = this.locations.get(row);
     if (!location) return;
-    this.results.querySelector(".find-match.selected")?.classList.remove("selected");
-    row.classList.add("selected");
+    this.select(row);
     this.openMatch(location);
+  }
+
+  private setCollapsed(header: HTMLElement, collapsed: boolean) {
+    header.parentElement!.classList.toggle("collapsed", collapsed);
+    header.querySelector(".chevron")!.classList.toggle("open", !collapsed);
+  }
+
+  // ---------- Keyboard ----------
+
+  /** Rows on show, top to bottom: file headers and the matches of open ones. */
+  private rows(): Rows {
+    return [...this.results.querySelectorAll<HTMLElement>(".find-file-header, .find-file:not(.collapsed) .find-match")];
+  }
+
+  private select(row: HTMLElement | null) {
+    this.selected?.classList.remove("selected");
+    this.selected = row;
+    row?.classList.add("selected");
+    row?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  /** ↓ from a field: into the results, at the first match. */
+  private focusResults(e: KeyboardEvent) {
+    const rows = this.rows();
+    if (!rows.length) return;
+    e.preventDefault();
+    this.results.focus();
+    if (!this.selected) this.select(rows.find((r) => r.classList.contains("find-match")) ?? rows[0]);
+  }
+
+  /**
+   * ↑ ↓ move (↑ from the top goes back to the field), ← → close and open a
+   * file's matches, ⏎ opens the match in the editor, Esc returns to the field.
+   */
+  private onKey(e: KeyboardEvent) {
+    if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("button")) return;
+    const rows = this.rows();
+    const at = this.selected ? rows.indexOf(this.selected) : -1;
+    const row = at >= 0 ? rows[at] : null;
+    const isHeader = row?.classList.contains("find-file-header") ?? false;
+    const go = (n: number) => this.select(rows[Math.min(Math.max(n, 0), rows.length - 1)] ?? null);
+    switch (e.key) {
+      case "ArrowDown":
+        go(at + 1);
+        break;
+      case "ArrowUp":
+        if (at <= 0) this.input.focus();
+        else go(at - 1);
+        break;
+      case "Home":
+        go(0);
+        break;
+      case "End":
+        go(rows.length - 1);
+        break;
+      case "ArrowLeft":
+        if (row && isHeader) this.setCollapsed(row, true);
+        else if (row) this.select(row.closest(".find-file")!.querySelector<HTMLElement>(".find-file-header"));
+        break;
+      case "ArrowRight":
+        if (!row || !isHeader) break;
+        if (row.parentElement!.classList.contains("collapsed")) this.setCollapsed(row, false);
+        else go(at + 1);
+        break;
+      case "Enter":
+        if (row && isHeader) this.setCollapsed(row, !row.parentElement!.classList.contains("collapsed"));
+        else if (row) this.openRow(row);
+        break;
+      case "Escape":
+        this.focus();
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
   }
 }

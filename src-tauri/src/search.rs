@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use regex::{Regex, RegexBuilder};
@@ -121,6 +122,12 @@ pub struct SearchOptions {
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
+    /// Only files matching these patterns ("*.frc, src/"); all when empty.
+    #[serde(default)]
+    include: String,
+    /// Not files matching these ("Tests/, *.gen.*").
+    #[serde(default)]
+    exclude: String,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -170,6 +177,89 @@ pub fn build_regex(options: &SearchOptions) -> Result<Regex, String> {
         .case_insensitive(!options.case_sensitive)
         .build()
         .map_err(|e| format!("Invalid regular expression: {e}"))
+}
+
+/// Which files a search looks in: the "files to include" / "exclude" fields.
+/// Patterns are .gitignore's: `*.frc` and `Tests` match at any depth, a
+/// folder means everything in it, and one with a slash inside (`src/ui`)
+/// starts at the workspace. `!pattern` among the included ones excludes.
+#[derive(Debug)]
+pub struct FileFilter {
+    include: Option<Gitignore>,
+    exclude: Gitignore,
+}
+
+/// Comma-separated patterns; commas in braces (`*.{c,h}`) don't separate.
+fn split_patterns(text: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            out.push(String::new());
+        } else {
+            // Windows paths work too (there's no use for escapes here).
+            out.last_mut()
+                .unwrap()
+                .push(if c == '\\' { '/' } else { c });
+        }
+    }
+    out.iter()
+        .map(|p| p.trim())
+        .map(|p| p.strip_prefix("./").unwrap_or(p).to_string())
+        .filter(|p| !p.is_empty() && p != "!")
+        .collect()
+}
+
+fn matcher(patterns: &[String]) -> Result<Gitignore, String> {
+    // Relative to the workspace, which paths are given relative to.
+    let mut builder = GitignoreBuilder::new("");
+    let _ = builder.case_insensitive(true);
+    for pattern in patterns {
+        // "#" would start a comment, and "!" is dealt with by the caller.
+        let line = match pattern.strip_prefix('#') {
+            Some(rest) => format!("\\#{rest}"),
+            None => pattern.clone(),
+        };
+        builder
+            .add_line(None, &line)
+            .map_err(|_| format!("Invalid file pattern: {pattern}"))?;
+    }
+    builder
+        .build()
+        .map_err(|e| format!("Invalid file pattern: {e}"))
+}
+
+impl FileFilter {
+    pub fn new(include: &str, exclude: &str) -> Result<Self, String> {
+        let (negated, included): (Vec<_>, Vec<_>) = split_patterns(include)
+            .into_iter()
+            .partition(|p| p.starts_with('!'));
+        let excluded: Vec<String> = split_patterns(exclude)
+            .into_iter()
+            .chain(negated)
+            .map(|p| p.trim_start_matches('!').trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        Ok(Self {
+            include: if included.is_empty() {
+                None
+            } else {
+                Some(matcher(&included)?)
+            },
+            exclude: matcher(&excluded)?,
+        })
+    }
+
+    /// Whether to search the file at `relative` (to the workspace).
+    pub fn allows(&self, relative: &Path) -> bool {
+        let hit = |m: &Gitignore| m.matched_path_or_any_parents(relative, false).is_ignore();
+        self.include.as_ref().is_none_or(hit) && !hit(&self.exclude)
+    }
 }
 
 fn utf16_len(s: &str) -> usize {
@@ -252,6 +342,7 @@ fn run_search<R: Runtime>(
     id: u64,
     root: PathBuf,
     regex: Regex,
+    filter: FileFilter,
     unsaved: std::collections::HashMap<PathBuf, String>,
 ) {
     let live = || CURRENT_SEARCH.load(Ordering::Relaxed) == id;
@@ -273,6 +364,12 @@ fn run_search<R: Runtime>(
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
+        let Ok(relative) = entry.path().strip_prefix(&root) else {
+            continue;
+        };
+        if !filter.allows(relative) {
+            continue;
+        }
         // Files with unsaved edits are searched as the editor has them.
         let mut found = match unsaved.get(entry.path()) {
             Some(text) => search_text(text, &regex),
@@ -287,11 +384,7 @@ fn run_search<R: Runtime>(
         }
         files += 1;
         matches += found.len();
-        let relative = entry
-            .path()
-            .strip_prefix(&root)
-            .map(|r| r.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
+        let relative = relative.to_string_lossy().replace('\\', "/");
         pending.push(FileMatches {
             path: entry.path().to_path_buf(),
             relative,
@@ -334,9 +427,10 @@ pub fn search_workspace<R: Runtime>(
 ) -> Result<(), String> {
     let root = workspace.root().ok_or("Open a folder to search it.")?;
     let regex = build_regex(&options)?;
+    let filter = FileFilter::new(&options.include, &options.exclude)?;
     CURRENT_SEARCH.store(id, Ordering::Relaxed);
     let unsaved = unsaved.unwrap_or_default();
-    std::thread::spawn(move || run_search(app, id, root, regex, unsaved));
+    std::thread::spawn(move || run_search(app, id, root, regex, filter, unsaved));
     Ok(())
 }
 
@@ -572,7 +666,43 @@ mod tests {
             case_sensitive,
             whole_word,
             regex,
+            include: String::new(),
+            exclude: String::new(),
         }
+    }
+
+    #[test]
+    fn filters_files_by_pattern() {
+        let files = [
+            "main.frc",
+            "src/app.frc",
+            "src/ui/view.h",
+            "Tests/app.frc",
+            "docs/src/notes.md",
+        ];
+        let kept = |include: &str, exclude: &str| {
+            let filter = FileFilter::new(include, exclude).unwrap();
+            files
+                .into_iter()
+                .filter(|f| filter.allows(Path::new(f)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept("", ""), files);
+        assert_eq!(
+            kept("*.frc", ""),
+            ["main.frc", "src/app.frc", "Tests/app.frc"]
+        );
+        assert_eq!(kept("*.frc", "tests/"), ["main.frc", "src/app.frc"]);
+        assert_eq!(kept("*.frc, !Tests/", ""), ["main.frc", "src/app.frc"]);
+        assert_eq!(kept("*.{h,md}", ""), ["src/ui/view.h", "docs/src/notes.md"]);
+        assert_eq!(kept("src\\ui", ""), ["src/ui/view.h"]);
+        assert_eq!(kept("./src/ui", ""), ["src/ui/view.h"]);
+        assert_eq!(
+            kept("src", ""),
+            ["src/app.frc", "src/ui/view.h", "docs/src/notes.md"]
+        );
+        assert_eq!(kept(" , ", "*"), Vec::<&str>::new());
+        assert!(FileFilter::new("a{b", "").unwrap_err().contains("a{b"));
     }
 
     #[test]
