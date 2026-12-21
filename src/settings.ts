@@ -35,6 +35,8 @@ export interface Settings {
   indentGuides: boolean;
   /** Keep the enclosing function / class header visible while scrolling. */
   stickyScroll: boolean;
+  /** Fractal: inferred types and parameter names shown in the code. */
+  inlayHints: boolean;
   showWhitespace: "none" | "trailing" | "all";
   /** A vertical line at this column (0 = none). */
   ruler: number;
@@ -70,6 +72,7 @@ export const defaultSettings: Settings = {
   minimap: true,
   indentGuides: true,
   stickyScroll: true,
+  inlayHints: true,
   showWhitespace: "none",
   ruler: 0,
   formatOnSave: false,

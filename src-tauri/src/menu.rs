@@ -20,6 +20,12 @@ const FIND_REFERENCES: &str = "Ctrl+Shift+Cmd+F";
 #[cfg(not(target_os = "macos"))]
 const FIND_REFERENCES: &str = "Shift+F12";
 
+/// Xcode: ⌃⇧⌘H (Find Call Hierarchy); VS Code: Shift+Alt+H.
+#[cfg(target_os = "macos")]
+const CALL_HIERARCHY: &str = "Ctrl+Shift+Cmd+H";
+#[cfg(not(target_os = "macos"))]
+const CALL_HIERARCHY: &str = "Shift+Alt+H";
+
 /// Menu ids starting with this open the path that follows.
 const RECENT_PREFIX: &str = "recent:";
 
@@ -403,6 +409,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .item(&item(
             app,
+            "call-hierarchy",
+            "Call Hierarchy",
+            CALL_HIERARCHY,
+        )?)
+        .item(&item(
+            app,
             "edit-all-in-scope",
             "Edit All in Scope",
             "Ctrl+CmdOrCtrl+E",
@@ -536,6 +548,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "CmdOrCtrl+Backslash",
         )?)
         .item(&MenuItemBuilder::with_id("clear-breakpoints", "Remove All Breakpoints").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("add-watch", "Add Watch…").build(app)?)
         .build()?;
     let product = SubmenuBuilder::new(app, "Product")
         .item(&item(app, "run", "Run", "CmdOrCtrl+R")?)
@@ -688,6 +702,7 @@ const EDITOR_ONLY: &[&str] = &[
     "format-document",
     "jump-to-definition",
     "find-references",
+    "call-hierarchy",
     "edit-all-in-scope",
     "rename-symbol",
     "document-items",

@@ -12,6 +12,7 @@ import { showMinimap } from "@replit/codemirror-minimap";
 import { indentationMarkers } from "@replit/codemirror-indentation-markers";
 import { xcodeHighlight } from "./theme";
 import type { Settings } from "../settings";
+import { inlayHintsEnabled } from "../language/fractal/inlay";
 
 /**
  * Editor furniture driven by settings: minimap, indent guides, visible
@@ -48,6 +49,7 @@ export function extrasFor(settings: Settings): Extension[] {
   if (settings.showWhitespace !== "none") ext.push(highlightTrailingWhitespace());
   if (settings.ruler > 0) ext.push(ruler(settings.ruler));
   if (settings.stickyScroll) ext.push(stickyScroll);
+  ext.push(inlayHintsEnabled.of(settings.inlayHints));
   return ext;
 }
 

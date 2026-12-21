@@ -1,12 +1,19 @@
-import { indentRange } from "@codemirror/language";
+import { ensureSyntaxTree, indentRange, language } from "@codemirror/language";
 import type { EditorState, TransactionSpec } from "@codemirror/state";
+import { fractalSpacing } from "../language/fractal/format";
 
 /**
- * Format Document: re-indent every line with the language's indentation
- * rules, remove trailing whitespace, keep at most one blank line in a row,
- * and end with a single newline. (Fractal has no formatter of its own yet.)
+ * Format Document: in Fractal, first the spaces between tokens (see
+ * fractalSpacing); then re-indent every line with the language's
+ * indentation rules, remove trailing whitespace, keep at most one blank line
+ * in a row, and end with a single newline.
  */
 export function formatText(state: EditorState): string {
+  const spacing = state.facet(language)?.name === "fractal" ? fractalSpacing(state) : null;
+  if (spacing?.length) {
+    state = state.update({ changes: spacing }).state;
+    ensureSyntaxTree(state, state.doc.length, 2000); // indentation follows the tree
+  }
   const reindented = indentRange(state, 0, state.doc.length).apply(state.doc).toString();
   const lines = reindented.split("\n").map((l) => l.replace(/[ \t]+$/, ""));
   const out: string[] = [];

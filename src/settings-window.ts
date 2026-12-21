@@ -103,6 +103,7 @@ const panes: Pane[] = [
           { kind: "checkbox", key: "minimap", label: "Minimap" },
           { kind: "checkbox", key: "indentGuides", label: "Indentation guides" },
           { kind: "checkbox", key: "stickyScroll", label: "Keep the enclosing function's header in view (sticky scroll)" },
+          { kind: "checkbox", key: "inlayHints", label: "Inferred types and parameter names (inlay hints)" },
         ],
       },
       {

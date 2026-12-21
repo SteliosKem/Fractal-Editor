@@ -5,13 +5,18 @@ import { icon } from "./icons";
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /**
- * The Debug tab (Xcode's debug area): the controls, the call stack and the
- * selected frame's variables. Objects, arrays and pointers expand.
+ * The Debug tab (Xcode's debug area): the controls, the call stack, the
+ * selected frame's variables, the globals and the watch expressions.
+ * Objects, arrays and pointers expand.
  */
 export class DebugPanel {
   private expanded = new Set<string>();
 
-  constructor(private session: DebugSession) {
+  /** `saveWatches`: the watch expressions changed (to keep them). */
+  constructor(
+    private session: DebugSession,
+    private saveWatches: (watches: string[]) => void = () => {},
+  ) {
     const controls: [string, Parameters<typeof icon>[0], () => unknown][] = [
       ["debug-continue", "debugContinue", () => (session.state === "running" ? session.pause() : session.continue())],
       ["debug-step-over", "stepOver", session.stepOver],
@@ -79,12 +84,79 @@ export class DebugPanel {
       variables.append(empty);
     }
     for (const v of s.variables) variables.append(this.row(v, v.name, 0));
+    if (s.globals.length) {
+      const globals = s.globals;
+      variables.append(
+        this.row({ name: "Globals", type: "", value: `${globals.length}`, children: async () => globals }, "globals:", 0, "debug-group"),
+      );
+    }
+    this.renderWatches(variables);
   }
 
-  private row(node: ValueNode, key: string, depth: number): HTMLElement {
+  /** Add a watch expression (Debug › Add Watch…, or the field under the watches). */
+  addWatch(expression: string) {
+    const text = expression.trim();
+    if (!text || this.session.watches.includes(text)) return;
+    const watches = [...this.session.watches, text];
+    this.saveWatches(watches);
+    void this.session.setWatches(watches);
+  }
+
+  private renderWatches(into: HTMLElement) {
+    const s = this.session;
+    const header = document.createElement("div");
+    header.className = "debug-section";
+    header.textContent = "Watch";
+    into.append(header);
+    s.watchResults.forEach((w, i) => {
+      const row = w.node ? this.row(w.node, `watch:${w.expression}`, 0) : this.errorRow(w.expression, w.error ?? "");
+      const remove = document.createElement("button");
+      remove.className = "debug-watch-remove";
+      remove.textContent = "×";
+      remove.title = "Remove this watch";
+      remove.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const watches = s.watches.filter((_, j) => j !== i);
+        this.saveWatches(watches);
+        void s.setWatches(watches);
+      });
+      row.querySelector(".debug-var")!.append(remove);
+      into.append(row);
+    });
+    const input = document.createElement("input");
+    input.className = "debug-watch-input";
+    input.placeholder = "Add a watch: p->x, values[i], count * 2 …";
+    input.spellcheck = false;
+    input.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      this.addWatch(input.value);
+    });
+    into.append(input);
+  }
+
+  private errorRow(expression: string, error: string) {
     const box = document.createElement("div");
     const row = document.createElement("div");
     row.className = "debug-var";
+    row.style.paddingLeft = "6px";
+    const toggle = document.createElement("span");
+    toggle.className = "debug-toggle leaf";
+    const name = document.createElement("span");
+    name.className = "debug-var-name";
+    name.textContent = expression;
+    const value = document.createElement("span");
+    value.className = "debug-var-value debug-var-error";
+    value.textContent = error;
+    row.append(toggle, name, value);
+    box.append(row);
+    return box;
+  }
+
+  private row(node: ValueNode, key: string, depth: number, extraClass = ""): HTMLElement {
+    const box = document.createElement("div");
+    const row = document.createElement("div");
+    row.className = "debug-var" + (extraClass ? ` ${extraClass}` : "");
     row.style.paddingLeft = `${6 + depth * 14}px`;
     row.setAttribute("role", "treeitem");
     const toggle = document.createElement("span");

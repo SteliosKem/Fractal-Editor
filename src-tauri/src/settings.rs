@@ -121,6 +121,8 @@ pub struct Settings {
     pub indent_guides: bool,
     /// Keep the enclosing function / class header visible while scrolling.
     pub sticky_scroll: bool,
+    /// Fractal: inferred types and parameter names shown in the code.
+    pub inlay_hints: bool,
     /// Show spaces and tabs: "none", "trailing" or "all".
     pub show_whitespace: WhitespaceMode,
     /// A vertical line at this column (0 = none).
@@ -167,6 +169,7 @@ impl Default for Settings {
             minimap: true,
             indent_guides: true,
             sticky_scroll: true,
+            inlay_hints: true,
             show_whitespace: WhitespaceMode::None,
             ruler: 0,
             format_on_save: false,

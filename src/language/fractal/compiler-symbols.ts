@@ -173,3 +173,12 @@ export function describePlace(d: CompilerDefinition, ownPath: string | null): st
   const file = d.place.path && d.place.path !== ownPath ? `${d.place.path.slice(d.place.path.lastIndexOf("/") + 1)}, ` : "";
   return `${kind} · ${file}line ${d.place.line}`;
 }
+
+/** This buffer's compiler names at their current places (as the compiler writes them). */
+export function compilerNamesIn(state: EditorState): CompilerName[] {
+  const value = state.field(compilerSymbolsField, false);
+  return (value?.names ?? []).map((n) => {
+    const line = state.doc.lineAt(n.from);
+    return { line: line.number, col: n.from - line.from, len: n.to - n.from, definition: n.definition?.id, type: n.type };
+  });
+}

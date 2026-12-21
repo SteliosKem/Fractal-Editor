@@ -209,8 +209,7 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   Homebrew's `nasm` etc. are found when the app is launched from Finder —
   also used for compiler checks.
 - Verified with the real compiler: builds and runs (`return 42` → exit 42).
-- Not done: format on save (Fractal has no formatter yet); Clean Build
-  Folder; build settings (architecture) in the UI.
+- Not done: Clean Build Folder; build settings (architecture) in the UI.
 
 ## Polish: file icons and run buttons ✅
 - Per-type file icons (navigator, tabs, jump bar, Open Quickly, Find): a
@@ -444,8 +443,14 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
 - Re-Indent (⌃I) and Format Document (⇧⌥F): re-indents by the language's
   rules, trims trailing whitespace, keeps at most one blank line in a row,
   ends with one newline. Optional format on save (Files pane).
-- Later: more than two panes / vertical splits, a real Fractal formatter
-  (spacing inside lines).
+- Fractal files are also respaced first (language/fractal/format.ts): one
+  space around binary operators, `=` and `=>`, after `,` and `:`, around
+  braces; none inside `()` `[]` `<T>`, before a call's `(`, around `.` `->`
+  `::`, or after a unary operator. Line breaks, comments (and their
+  alignment) and strings stay; a file with a syntax error is only
+  re-indented. Checked on the compiler's tests and std: same tokens, and
+  formatting twice changes nothing.
+- Later: more than two panes / vertical splits; breaking long lines.
 - **User snippets** (User Snippets…, beside Settings): snippets.json next
   to settings.json, in VS Code's format (prefix, body as a string or lines,
   description, optional scope by language name; comments and trailing
@@ -527,6 +532,23 @@ literals (December 2026).
   name, Escape (after any completion list), or when the names stop matching;
   a name that isn't valid yet (e.g. mid-typing `x)`) isn't copied. Without
   compiler symbols, or for a name used in one file, it's this file only.
+- **Inlay hints** (language/fractal/inlay.ts; a Text Editing setting, on by
+  default): the compiler's type after a `let` / `const` written without one
+  (`let total: i64 = …`) and parameter names before call arguments
+  (`add(a: 1, b: 2)`, methods too). Left out where the code already says
+  it: `Point { … }`, an argument that is a variable or field of that name,
+  a lone argument the function's name ends with (`printValue(m)`), `_`
+  parameters. Only the visible lines; an edited name loses its hint until
+  the next check.
+- **Call Hierarchy** (⌃⇧⌘H, Windows/Linux Shift+Alt+H; language/fractal/calls.ts,
+  ui/call-hierarchy.ts): in the Find navigator, the callers of the function
+  at the cursor (or the one it's in): functions, methods (`Counter.bump`),
+  tests and a file's own code, each with its calls; Callees turns it
+  around. Rows expand to the next level (recursion is marked, not
+  expanded); clicking one shows the call. The compiler says what a name
+  refers to, the syntax says which uses are calls (`f(…)`, `x.f(…)`,
+  `f::<T>(…)`) and which function they're in. Every file of the last check
+  is read once (open ones as edited), so expanding is immediate.
 - Next: rename a file function with its file.
 
 ## Enums, match, casts and the new operators ✅
@@ -644,8 +666,19 @@ compiler-hardening) and `init()` / `destroy()`.
   the program loads then resolved by `breakpoint` events (still pending
   then: shown faded), `C:/` paths, and its own messages kept out of Output.
   The same Rust test and vitest pass against gdb 18 on Windows.
-- Next: watch expressions; conditional breakpoints; globals in the
-  variables view.
+- **Watches, globals, conditions, logpoints:** the Variables view has a
+  Globals group (addresses from `&symbol`, cached per session) and a Watch
+  section (Debug › Add Watch…, or the box at the end; kept between runs).
+  Expressions (debug/expressions.ts) are read by the editor, not the
+  debugger: names, `.f` `->f` `[i]` `@p`, literals, arithmetic, comparisons,
+  `and` / `or` / `not`. Right-click a breakpoint for a condition (stops only
+  when true; an invalid one stops and says why) or a log message
+  (`{expr}` filled in, written to Output, never stops). Kept with the
+  breakpoints.
+- A stop (or picking a frame) reads the frame's variables, globals and
+  watches before showing any of it, so the view never shows one frame with
+  the previous one's values.
+- Next: setting a variable's value; hit counts.
 
 ## Windows: title bar and menus ✅
 The window has no frame on Windows (`tauri.windows.conf.json`:

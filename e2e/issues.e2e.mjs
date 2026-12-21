@@ -1184,6 +1184,33 @@ try {
       const v = await hoverWord("v");
       assert.match(v, /let v: Vec/);
       assert.match(v, /Local · line 1/);
+      // Call Hierarchy on `square(…)`: app.frc's code calls it; clicking the caller shows the call.
+      const squareAt = await fresh.evaluate(() => {
+        const line = document.querySelectorAll("#editor .cm-content .cm-line")[1];
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const i = n.textContent.indexOf("square");
+          if (i < 0) continue;
+          const range = document.createRange();
+          range.setStart(n, i + 2);
+          range.setEnd(n, i + 3);
+          const r = range.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }
+        return null;
+      });
+      await fresh.mouse.click(squareAt.x, squareAt.y);
+      await fresh.evaluate(() => window.__test.emit("menu", "call-hierarchy"));
+      await fresh.waitForSelector("#find-navigator:not([hidden]) .call-row");
+      assert.equal(await fresh.textContent("#find-summary"), "1 caller of square.frc");
+      assert.equal(await fresh.textContent(".call-row .call-name"), "app.frc (top level)");
+      assert.equal(await fresh.textContent(".call-row .call-detail"), "app.frc:2");
+      await fresh.click("#editor .cm-line >> nth=0");
+      await fresh.click(".call-row");
+      await fresh.waitForFunction(() => /square\(v\.x\)/.test(document.querySelector("#editor .cm-activeLine")?.textContent ?? ""));
+      await fresh.click(".call-direction-button[data-direction=outgoing]");
+      assert.equal(await fresh.textContent("#find-summary"), "0 functions called by square.frc");
+      await fresh.waitForSelector(".call-empty");
       // The cursor on the x of `v.x` (line 2).
       const xAt = await fresh.evaluate(() => {
         const line = document.querySelectorAll("#editor .cm-content .cm-line")[1];
@@ -1205,7 +1232,16 @@ try {
       await fresh.waitForFunction(() => document.querySelectorAll("#editor .cm-linked-name").length === 2);
       await fresh.keyboard.type("width");
       const docText = () =>
-        fresh.evaluate(() => [...document.querySelectorAll("#editor .cm-content .cm-line")].map((l) => l.textContent).join("\n"));
+        // The text, without inlay hints (after the rename, `square(x: v.width)` shows square's parameter).
+        fresh.evaluate(() =>
+          [...document.querySelectorAll("#editor .cm-content .cm-line")]
+            .map((l) => {
+              const copy = l.cloneNode(true);
+              copy.querySelectorAll(".cm-inlay-hint").forEach((h) => h.remove());
+              return copy.textContent;
+            })
+            .join("\n"),
+        );
       assert.equal(await docText(), "let v = Vec { width: 3 };\nreturn square(v.width);\n");
       // The first Escape closes the completion list that typing opened; the next ends linked editing.
       for (let i = 0; i < 3 && (await fresh.locator("#editor .cm-linked-name").count()); i++) {
@@ -1287,7 +1323,7 @@ try {
       assert.equal(await fresh.locator("#editor .cm-execution-line").count(), 0);
       // Breakpoints stay (and are remembered).
       assert.equal(await fresh.locator("#editor .cm-breakpoint").count(), 2);
-      assert.match(await fresh.evaluate(() => localStorage.getItem("breakpoints")), /main\.frc.*\[1,4\]|main\.frc.*\[4,1\]/);
+      assert.match(await fresh.evaluate(() => localStorage.getItem("breakpoints")), /main\.frc.*"line":1\}.*"line":4\}/);
     } finally {
       await fresh.close();
     }

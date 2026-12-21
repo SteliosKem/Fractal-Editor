@@ -182,6 +182,18 @@ export class FindNavigator {
     this.summary.textContent = summary;
   }
 
+  /** Show something other than matches in the results (the call hierarchy). */
+  showView(summary: string, view: HTMLElement) {
+    this.clear();
+    this.results.append(view);
+    this.summary.textContent = summary;
+  }
+
+  /** The line above the results. */
+  setSummary(text: string) {
+    this.summary.textContent = text;
+  }
+
   /** Show or hide the Replace field. */
   setReplaceShown(shown: boolean, focus = true) {
     this.replaceShown = shown;

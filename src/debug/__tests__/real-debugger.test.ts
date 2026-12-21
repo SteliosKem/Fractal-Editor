@@ -205,4 +205,76 @@ describe.skipIf(!ready)("the debugger with the real adapter", () => {
       client.child.kill();
     }
   }, 120000);
+
+  it("reads globals, skips a breakpoint until its condition holds, logs, and watches", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fe-dbg-cond-"));
+    const source = join(dir, "loop.frc");
+    // Line 8 runs once per turn of the loop.
+    writeFileSync(source, `<define>
+let counter: i64 = 100;
+<!define>
+
+let i: i32 = 0;
+let sum: i64 = 0;
+while i < 5 => {
+    sum = sum + i;
+    counter = counter + 1;
+    i = i + 1;
+}
+return 0;
+`);
+    execFileSync(compiler, ["-f", source, "-o", join(dir, "out"), "-g"], { stdio: "ignore" });
+    const program = join(dir, "out", windows ? "loop.exe" : "loop");
+    const map = JSON.parse(readFileSync(join(dir, "out", "loop.debug.json"), "utf8")) as DebugMap;
+    const client = adapterClient();
+    const output: string[] = [];
+    const options = new Map<number, { condition?: string; log?: string }>([
+      [8, { condition: "i == 3" }],
+      [9, { log: "counter={counter}, sum={sum}" }],
+    ]);
+    const session = new DebugSession({
+      start: async () => ({ session: 1, capabilities: await client.request("initialize", { adapterID: windows ? "gdb" : "lldb", clientID: "test", pathFormat: "path", linesStartAt1: true, columnsStartAt1: true }) }),
+      request: (command, args) => client.request(command, args),
+      stop: async () => void (await client.request("disconnect", { terminateDebuggee: true }).catch(() => undefined)),
+      listen: async (handler) => {
+        client.listeners.push(handler);
+        return () => void client.listeners.splice(client.listeners.indexOf(handler), 1);
+      },
+      breakpoints: () => new Map([[source, [8, 9]]]),
+      breakpointOptions: (_path, line) => options.get(line) ?? null,
+      setUnverified: () => {},
+      showExecution: () => {},
+      output: (text) => output.push(text),
+      types: () => typesFrom(source),
+      changed: () => {},
+    });
+    const until = async (check: () => boolean, ms = 30000) => {
+      const end = Date.now() + ms;
+      while (!check()) {
+        if (Date.now() > end) throw new Error(`timed out (state ${session.state}, output ${JSON.stringify(output.join(""))})`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    try {
+      const ended = session.ended();
+      await session.setWatches(["sum * 2", "counter - 100"]);
+      await session.launch(program, dir, map);
+      await until(() => session.state === "stopped" && session.variables.length > 0);
+      // Stopped only when i == 3: the logpoint on line 9 ran for i = 0, 1, 2.
+      expect((await flatten(session.variables, 0))).toEqual(["i = 3", "sum = 3"]);
+      expect(await flatten(session.globals, 0)).toEqual(["counter = 103"]);
+      expect(session.watchResults.map((w) => w.node?.value ?? w.error)).toEqual(["6", "3"]);
+      expect(output.join("")).toContain("counter=100, sum=0\ncounter=101, sum=1\ncounter=102, sum=3\n");
+      options.clear();
+      await session.continue();
+      await until(() => session.state === "stopped" || session.state === "ended");
+      // Without options, line 9 now stops.
+      expect(session.frames[0]?.line).toBe(9);
+      await session.terminate();
+      await ended;
+    } finally {
+      await session.terminate();
+      client.child.kill();
+    }
+  }, 120000);
 });

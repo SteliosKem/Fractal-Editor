@@ -232,6 +232,27 @@ html.lowdpi svg[viewBox^="0 0 "][viewBox$=" 16"] [stroke="currentColor"] { strok
 .find-match:hover { background: var(--fill); }
 .find-match.selected, .find-file-header.selected { background: var(--fill-strong); }
 #find-results:focus .selected { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+/* Call hierarchy (shown in the Find navigator's results) */
+.call-direction { display: flex; gap: 4px; padding: 2px 6px 6px; }
+.call-direction .find-toggle { font-family: var(--font-ui); padding: 0 8px; }
+.call-tree { outline: none; }
+.call-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding-right: 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.call-row:hover { background: var(--fill); }
+.call-row.selected { background: var(--fill-strong); }
+.call-tree:focus .call-row.selected { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+.call-row .chevron { flex: none; display: flex; width: 14px; height: 14px; color: var(--label-2); transition: transform 0.12s ease; }
+.call-row .chevron.open { transform: rotate(90deg); }
+.call-name { font: 12px var(--font-mono); }
+.call-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--label-2); }
+.call-empty { padding: 3px 6px 3px 26px; font-size: 11.5px; color: var(--label-2); }
 .find-match mark {
   color: inherit;
   background: rgba(255, 214, 10, 0.45);
@@ -2405,6 +2426,15 @@ html[data-theme="dark"] .compare-version option { color: #fff; background: #2a2a
 .debug-var-value { color: var(--syn-number, #1c00cf); overflow: hidden; text-overflow: ellipsis; }
 .debug-var-type { color: var(--label-2); margin-left: auto; padding-left: 12px; }
 .debug-empty { padding: 6px 10px; color: var(--label-2); font-family: var(--font-ui); }
+.debug-group .debug-var-name { font-family: var(--font-ui); font-weight: 600; }
+.debug-group .debug-var-value { color: var(--label-2); }
+.debug-section { margin-top: 6px; padding: 4px 10px 2px; border-top: 1px solid var(--separator); color: var(--label-2); font-family: var(--font-ui); font-size: 11px; font-weight: 600; }
+.debug-var-error { color: var(--syn-invalid); font-family: var(--font-ui); }
+.debug-watch-remove { margin-left: 6px; padding: 0 4px; border: none; background: none; color: var(--label-2); font-size: 13px; line-height: 1; cursor: pointer; visibility: hidden; }
+.debug-var:hover .debug-watch-remove { visibility: visible; }
+.debug-watch-remove:hover { color: var(--label); }
+.debug-watch-input { display: block; width: calc(100% - 20px); margin: 4px 10px; padding: 3px 6px; border: 1px solid var(--separator); border-radius: 4px; background: transparent; color: var(--label); font: inherit; outline: none; }
+.debug-watch-input:focus { border-color: var(--accent); }
 .debug-control { display: inline-flex; align-items: center; justify-content: center; width: 24px; padding: 2px 0; }
 .debug-control .icon, .debug-control svg { width: 14px; height: 14px; }
 .debug-control:disabled { opacity: 0.35; }

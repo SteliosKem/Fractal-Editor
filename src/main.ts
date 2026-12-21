@@ -20,14 +20,21 @@ import { EditorView } from "@codemirror/view";
 import { EditorSelection, type Text } from "@codemirror/state";
 import { linkedNames, setLinkedNames } from "./editor/linked-names";
 import {
+  breakpointAt,
   breakpointLines,
+  breakpointsOf,
+  onBreakpointMenu,
   onBreakpointsChanged,
+  setBreakpointOptionsEffect,
+  toggleBreakpointEffect,
+  type BreakpointLine,
   setBreakpointsEffect,
   setExecutionLine,
   setUnverifiedEffect,
   toggleBreakpoint,
 } from "./debug/breakpoints";
 import { DebugSession, type DebugEvent } from "./debug/session";
+import { checkExpression } from "./debug/expressions";
 import type { DebugMap, Layout, TypeSource } from "./debug/values";
 import { DebugPanel } from "./ui/debug-panel";
 import { indentSelection } from "@codemirror/commands";
@@ -51,6 +58,9 @@ import {
 } from "./language/fractal";
 import { KEYWORDS, outline, outlinePath, references, renameProblem, symbolAt, type OutlineItem } from "./language/fractal/symbols";
 import { WorkspaceSymbols } from "./language/fractal/workspace-symbols";
+import { definitionAround, incomingCalls, labelOf, outgoingCalls, type CallFile } from "./language/fractal/calls";
+import { compilerNamesIn } from "./language/fractal/compiler-symbols";
+import { CallHierarchyView } from "./ui/call-hierarchy";
 import { DocumentItems } from "./ui/docitems";
 import { fuzzyScore } from "./ui/palette";
 import { findNext, findPrevious, gotoLine, openSearchPanel } from "@codemirror/search";
@@ -882,6 +892,58 @@ async function findReferences() {
   ]);
 }
 
+/**
+ * Call Hierarchy: who calls the function at the cursor (or the one the
+ * cursor is in), and what it calls, from the last check, in the Find
+ * navigator. Every file of the check is read once up front (open files as
+ * they are now), so expanding the tree is immediate.
+ */
+async function callHierarchy() {
+  const buffer = editor.active;
+  const title = "Call Hierarchy";
+  if (!buffer?.path || !isFractalFile(buffer.path)) {
+    await message(`${title} works in Fractal (.frc) files.`, { title, kind: "info" });
+    return;
+  }
+  const { run } = compilerRun(buffer.state);
+  if (!run) {
+    await message("Call Hierarchy uses the compiler's symbols: check the file first (with a compiler that has --symbols).", { title, kind: "info" });
+    return;
+  }
+  const files = new Map<string, CallFile>();
+  for (const b of editor.buffers) {
+    if (b.path && compilerRun(b.state).run === run) files.set(b.path, { text: b.state.doc.toString(), names: compilerNamesIn(b.state) });
+  }
+  for (const file of run.files) {
+    if (!file.path || files.has(file.path)) continue;
+    const text = (await readFile(file.path).catch(() => null))?.text;
+    if (text !== undefined && text !== null) files.set(file.path, { text, names: file.names });
+  }
+  const head = buffer.state.selection.main.head;
+  const named = compilerNameAt(buffer.state, head)?.definition;
+  const definition = named && CALLABLE_KINDS.has(named.kind) ? named : definitionAround(run, buffer.path, files.get(buffer.path)!, head);
+  if (!definition) {
+    await message("Put the cursor on a function, method or test, or inside one.", { title, kind: "info" });
+    return;
+  }
+  const view = new CallHierarchyView(
+    {
+      calls: (d, direction) => (direction === "incoming" ? incomingCalls : outgoingCalls)(run, files, d),
+      open: (path, site) => void guard(() => openMatch({ path, line: site.line, col: site.col, colEnd: site.col + site.len })),
+    },
+    definition,
+    labelOf(definition),
+    "incoming",
+    (text) => find.setSummary(text),
+  );
+  showPane("find");
+  ui.app.classList.remove("sidebar-hidden");
+  find.showView("", view.el);
+  view.show("incoming");
+  view.el.querySelector<HTMLElement>(".call-tree")?.focus();
+}
+const CALLABLE_KINDS = new Set(["function", "method", "file", "test"]);
+
 /** Rename Symbol…: ask for the new name, check it, change every reference (one undoable edit). */
 async function renameSymbol() {
   const compiler = compilerUsesAtCursor();
@@ -1563,6 +1625,19 @@ async function trashEntry(entry: DirEntry): Promise<boolean> {
   return true;
 }
 
+type PopupItem = { text: string; action: () => void } | { item: "Separator" };
+
+/** A right-click menu: the page's own on Windows (like the menu bar's), else the native one. */
+async function popupMenu(items: PopupItem[]) {
+  if (isWindows) {
+    const entries: MenuEntry[] = items.map((i) => ("item" in i ? { kind: "separator" } : { kind: "item", title: i.text, run: i.action }));
+    showMenu(entries, lastContextMenu.x, lastContextMenu.y);
+    return;
+  }
+  const menu = await Menu.new({ items });
+  await menu.popup();
+}
+
 /** Native right-click menu for a navigator row (`null`: empty space = the root). */
 async function showTreeMenu(entry: DirEntry | null) {
   const root = tree.rootPath;
@@ -1587,14 +1662,7 @@ async function showTreeMenu(entry: DirEntry | null) {
           { text: "Move to Trash", action: () => void guard(() => tree.deletePath(path)) },
         ]),
   ];
-  if (isWindows) {
-    // The page's own menu, like the menu bar's (a native one would look like Windows 95 here).
-    const entries: MenuEntry[] = items.map((i) => ("item" in i ? { kind: "separator" } : { kind: "item", title: i.text, run: i.action }));
-    showMenu(entries, lastContextMenu.x, lastContextMenu.y);
-    return;
-  }
-  const menu = await Menu.new({ items });
-  await menu.popup();
+  await popupMenu(items);
 }
 
 /** Where the last right-click was (a page-drawn context menu opens there). */
@@ -1849,6 +1917,7 @@ const menuActions: Record<string, () => unknown> = {
       return true;
     }),
   "find-references": () => findReferences(),
+  "call-hierarchy": () => callHierarchy(),
   "rename-symbol": () => renameSymbol(),
   "document-items": () => showDocumentItems(),
   "next-issue": () => runEditor(nextDiagnostic),
@@ -1865,6 +1934,7 @@ const menuActions: Record<string, () => unknown> = {
   "debug-step-out": () => debugSession.stepOut(),
   "toggle-breakpoint": () => runEditor(toggleBreakpoint),
   "clear-breakpoints": () => clearBreakpoints(),
+  "add-watch": () => addWatch(),
   "toggle-console": () => panel.toggle("console"),
   "toggle-terminal": () => panel.toggle("terminal"),
   "toggle-sidebar": toggleSidebar,
@@ -2470,8 +2540,13 @@ function syncGitWithEditor() {
 
 // ---------- Debugger ----------
 
-/** Breakpoints by file (1-based lines), kept for closed files too. */
-const breakpointStore = new Map<string, number[]>(JSON.parse(localStorage.getItem("breakpoints") ?? "[]"));
+/** Breakpoints by file (1-based lines and options), kept for closed files too. */
+const breakpointStore = new Map<string, BreakpointLine[]>(
+  (JSON.parse(localStorage.getItem("breakpoints") ?? "[]") as [string, (number | BreakpointLine)[]][]).map(([path, list]) => [
+    path,
+    list.map((b) => (typeof b === "number" ? { line: b } : b)), // before options: bare line numbers
+  ]),
+);
 const saveBreakpoints = () =>
   localStorage.setItem("breakpoints", JSON.stringify([...breakpointStore].filter(([, lines]) => lines.length)));
 
@@ -2480,19 +2555,80 @@ onBreakpointsChanged((state) => {
   queueMicrotask(() => {
     const buffer = editor.buffers.find((b) => b.state === state) ?? (editor.view.state === state ? editor.active : null);
     if (!buffer?.path) return;
-    const lines = breakpointLines(state);
-    breakpointStore.set(buffer.path, lines);
+    breakpointStore.set(buffer.path, breakpointsOf(state));
     saveBreakpoints();
-    void debugSession.updateBreakpoints(buffer.path, lines);
+    void debugSession.updateBreakpoints(buffer.path, breakpointLines(state));
   });
 });
 
 restoreBreakpoints = (buffer) => {
-  const lines = buffer.path ? breakpointStore.get(buffer.path) : undefined;
-  if (!lines?.length) return;
+  const saved = buffer.path ? breakpointStore.get(buffer.path) : undefined;
+  if (!saved?.length) return;
   const doc = buffer.state.doc;
-  buffer.dispatch({ effects: setBreakpointsEffect.of(lines.filter((l) => l <= doc.lines).map((l) => doc.line(l).from)) });
+  buffer.dispatch({
+    effects: setBreakpointsEffect.of(saved.filter((b) => b.line <= doc.lines).map(({ line, ...options }) => ({ from: doc.line(line).from, ...options }))),
+  });
 };
+
+/** A breakpoint's options, by the debugger's path (any case and slash on Windows). */
+function breakpointOptionsAt(path: string, line: number) {
+  const key = pathKey(path);
+  const buffer = editor.buffers.find((b) => b.path && pathKey(b.path) === key);
+  const list = buffer ? breakpointsOf(buffer.state) : ([...breakpointStore].find(([p]) => pathKey(p) === key)?.[1] ?? []);
+  return list.find((b) => b.line === line) ?? null;
+}
+
+/** Right-click in the breakpoint gutter: add or edit a breakpoint there. */
+onBreakpointMenu((view, pos) => {
+  const existing = breakpointAt(view.state, pos);
+  const set = (options: { condition?: string; log?: string }) =>
+    view.dispatch({ effects: setBreakpointOptionsEffect.of({ from: pos, ...options }) });
+  const ask = async (kind: "condition" | "log") => {
+    const answer = await prompt(
+      kind === "condition"
+        ? { title: "Stop only when", placeholder: "i == 3, p->x > 0 and done, name == \"x\"", value: existing?.condition ?? "", confirm: "Set Condition" }
+        : { title: "Log message (doesn't stop)", placeholder: "i is {i}, p.x is {p.x}", value: existing?.log ?? "", confirm: "Set Logpoint" },
+    );
+    if (!answer) return;
+    const problem = kind === "condition" && answer.value.trim() ? checkExpression(answer.value) : null;
+    if (problem) {
+      await message(`The condition isn't valid: ${problem}.`, { title: "Breakpoint", kind: "warning" });
+      return;
+    }
+    set({ ...existing, [kind]: answer.value });
+  };
+  const items = existing
+    ? [
+        { text: existing.condition ? "Edit Condition…" : "Add Condition…", action: () => void guard(() => ask("condition")) },
+        { text: existing.log ? "Edit Log Message…" : "Make Logpoint…", action: () => void guard(() => ask("log")) },
+        ...(existing.condition || existing.log
+          ? [{ text: "Make Plain Breakpoint", action: () => set({}) }]
+          : []),
+        { item: "Separator" as const },
+        { text: "Remove Breakpoint", action: () => view.dispatch({ effects: toggleBreakpointEffect.of(pos) }) },
+      ]
+    : [
+        { text: "Add Breakpoint", action: () => view.dispatch({ effects: toggleBreakpointEffect.of(pos) }) },
+        { text: "Add Conditional Breakpoint…", action: () => void guard(() => ask("condition")) },
+        { text: "Add Logpoint…", action: () => void guard(() => ask("log")) },
+      ];
+  void popupMenu(items);
+});
+
+/** Debug › Add Watch…: the selection, or what's typed. */
+async function addWatch() {
+  const view = editor.view;
+  const selected = view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to).trim();
+  const answer = await prompt({ title: "Add Watch", placeholder: "p->x, values[i], count * 2", value: selected.includes("\n") ? "" : selected, confirm: "Add" });
+  if (!answer?.value.trim()) return;
+  const problem = checkExpression(answer.value);
+  if (problem) {
+    await message(`The expression isn't valid: ${problem}.`, { title: "Add Watch", kind: "warning" });
+    return;
+  }
+  panel.show("debug");
+  debugPanel.addWatch(answer.value);
+}
 for (const buffer of editor.buffers) restoreBreakpoints(buffer);
 
 function clearBreakpoints() {
@@ -2535,7 +2671,7 @@ const debugSession = new DebugSession({
   stop: () => invoke("debug_stop"),
   listen: (handler) => listen<DebugEvent>("debug-event", (e) => handler(e.payload)),
   breakpoints: () => {
-    const all = new Map(breakpointStore);
+    const all = new Map([...breakpointStore].map(([path, list]) => [path, list.map((b) => b.line)]));
     for (const b of editor.buffers) if (b.path && isFractalFile(b.path)) all.set(b.path, breakpointLines(b.state));
     return new Map([...all].filter(([, lines]) => lines.length));
   },
@@ -2560,6 +2696,7 @@ const debugSession = new DebugSession({
     output.write(kind === "stderr" ? `\x1b[31m${normalized}\x1b[0m` : kind === "info" ? `\x1b[2m${normalized}\x1b[0m` : normalized);
   },
   types: debugTypes,
+  breakpointOptions: (path, line) => breakpointOptionsAt(path, line),
   changed: () => {
     debugPanel.render();
     const badge = $("debug-badge");
@@ -2568,7 +2705,8 @@ const debugSession = new DebugSession({
     refresh();
   },
 });
-const debugPanel = new DebugPanel(debugSession);
+const debugPanel = new DebugPanel(debugSession, (watches) => localStorage.setItem("watches", JSON.stringify(watches)));
+void debugSession.setWatches(JSON.parse(localStorage.getItem("watches") ?? "[]") as string[]);
 isDebugging = () => debugSession.active;
 
 /** Run a debug build in the debugger; resolves when the session ends. */

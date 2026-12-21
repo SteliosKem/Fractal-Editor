@@ -36,6 +36,7 @@ import {
   type VariantInfo,
 } from "./symbols";
 import { compilerNameAt, compilerRun, compilerSymbolsField, describeDefinition } from "./compiler-symbols";
+import { inlayHints } from "./inlay";
 import { libraryHooks, librarySource } from "./std-library";
 import type { ProjectSymbol } from "./symbols";
 import { linkedNamesExtension } from "../../editor/linked-names";
@@ -409,5 +410,6 @@ export function fractal() {
     linkedNamesExtension(),
     breakpoints(),
     testGutter(),
+    inlayHints(),
   ]);
 }

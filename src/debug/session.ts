@@ -1,4 +1,6 @@
-import { frameVariables, type DebugMap, type ReadMemory, type TypeSource, type ValueNode } from "./values";
+import { decode, frameVariables, parseType, type DebugMap, type ReadMemory, type TypeSource, type ValueNode } from "./values";
+import { conditionHolds, evaluateExpression, formatLogMessage, show } from "./expressions";
+import type { BreakpointOptions } from "./breakpoints";
 
 /**
  * A debugging session, over the Debug Adapter Protocol (lldb-dap on macOS,
@@ -39,6 +41,8 @@ export interface DebugDeps {
   output(text: string, kind: "stdout" | "stderr" | "info"): void;
   /** The program's classes and enums (for showing values). */
   types(): TypeSource;
+  /** A breakpoint's condition / log message (1-based line), if it has any. */
+  breakpointOptions?(path: string, line: number): BreakpointOptions | null;
   /** Anything changed (state, stack, variables). */
   changed(): void;
 }
@@ -88,6 +92,14 @@ export function functionOf(map: DebugMap, frameName: string) {
   return best;
 }
 
+/** A watch expression and its value at the last stop. */
+export interface WatchResult {
+  expression: string;
+  /** The value (objects, arrays and pointers expand), or null with `error`. */
+  node: ValueNode | null;
+  error: string | null;
+}
+
 export class DebugSession {
   state: DebugState = "idle";
   /** Why it stopped ("breakpoint", "step", …) or how it ended. */
@@ -95,6 +107,13 @@ export class DebugSession {
   frames: Frame[] = [];
   selected = 0;
   variables: ValueNode[] = [];
+  /** The program's globals, read at each stop. */
+  globals: ValueNode[] = [];
+  /** Watch expressions, evaluated at each stop (setWatches). */
+  watches: string[] = [];
+  watchResults: WatchResult[] = [];
+  /** Where each global is (asked once per session); null: not found. */
+  private globalAddresses = new Map<string, bigint | null>();
   private session = 0;
   private threadId = 1;
   /** Breakpoints the adapter has given an id: where they are. */
@@ -128,6 +147,9 @@ export class DebugSession {
     this.map = map;
     this.frames = [];
     this.variables = [];
+    this.globals = [];
+    this.watchResults = [];
+    this.globalAddresses.clear();
     this.placed.clear();
     this.pending.clear();
     this.unverified.clear();
@@ -236,7 +258,11 @@ export class DebugSession {
     this.selected = index;
     const frame = this.frames[index];
     this.deps.showExecution(frame.path, frame.path ? frame.line : null);
-    await this.loadVariables();
+    const generation = this.generation;
+    const view = await this.frameView(frame, generation);
+    if (!view || this.selected !== index) return; // went on, or another frame was picked meanwhile
+    Object.assign(this, view);
+    this.deps.changed();
   }
 
   private async onEvent(e: DebugEvent) {
@@ -263,8 +289,7 @@ export class DebugSession {
       }
       case "stopped":
         this.threadId = Number(body.threadId ?? this.threadId);
-        this.set("stopped", String(body.reason ?? ""));
-        await this.loadStack();
+        await this.stopped(String(body.reason ?? ""));
         return;
       case "continued":
         if (this.state === "stopped") this.set("running", "");
@@ -279,8 +304,115 @@ export class DebugSession {
     }
   }
 
-  private async loadStack() {
+  /**
+   * The program stopped. At a breakpoint with a condition that doesn't
+   * hold, or a logpoint, it goes on without showing the stop.
+   */
+  private async stopped(reason: string) {
     const generation = ++this.generation;
+    const frames = await this.fetchStack();
+    if (generation !== this.generation) return;
+    if (reason.includes("breakpoint") && (await this.passBreakpoint(frames))) return;
+    // Show the first frame in Fractal code (a stop inside C shows its caller),
+    // its values read before anything changes: never one frame with another's variables.
+    const index = Math.max(0, frames.findIndex((f) => f.path));
+    const view = await this.frameView(frames[index], generation);
+    if (!view) return;
+    this.frames = frames;
+    this.selected = index;
+    Object.assign(this, view);
+    const frame = frames[index];
+    if (frame) this.deps.showExecution(frame.path, frame.path ? frame.line : null);
+    this.set("stopped", reason);
+  }
+
+  /** At a breakpoint: true if its condition is false, or it's a logpoint (then it continued). */
+  private async passBreakpoint(frames: Frame[]): Promise<boolean> {
+    const frame = frames.find((f) => f.path);
+    const options = frame?.path ? this.deps.breakpointOptions?.(frame.path, frame.line) : null;
+    if (!frame?.path || (!options?.condition && !options?.log)) return false;
+    const roots = await this.valuesAt(frame);
+    const where = `${frame.path.slice(Math.max(frame.path.lastIndexOf("/"), frame.path.lastIndexOf("\\")) + 1)}:${frame.line}`;
+    if (options.condition) {
+      try {
+        if (!(await conditionHolds(options.condition, roots))) return this.goOn();
+      } catch (e) {
+        this.deps.output(`The condition of the breakpoint at ${where} (${options.condition}) failed: ${e instanceof Error ? e.message : String(e)}. Stopped there.\n`, "stderr");
+        return false;
+      }
+    }
+    if (!options.log) return false;
+    this.deps.output(`${await formatLogMessage(options.log, roots)}\n`, "info");
+    return this.goOn();
+  }
+
+  private async goOn() {
+    await this.deps.request("continue", { threadId: this.threadId }).catch((err) => this.deps.output(`${String(err)}\n`, "stderr"));
+    return true;
+  }
+
+  /** A frame's variables, then the globals (what expressions can name). */
+  private async valuesAt(frame: Frame): Promise<ValueNode[]> {
+    const fn = this.map ? functionOf(this.map, frame.name) : undefined;
+    const rbp = fn ? await this.register(frame.id, "rbp") : null;
+    const locals = fn && rbp !== null ? await frameVariables(fn, frame.line, rbp, this.deps.types(), this.reader()) : [];
+    return [...locals, ...(await this.readGlobals(frame.id))];
+  }
+
+  /** The globals' values now (their addresses come from the symbols, asked once). */
+  private async readGlobals(frameId: number): Promise<ValueNode[]> {
+    const out: ValueNode[] = [];
+    for (const g of this.map?.globals ?? []) {
+      if (!this.globalAddresses.has(g.symbol)) this.globalAddresses.set(g.symbol, await this.symbolAddress(g.symbol, frameId));
+      const address = this.globalAddresses.get(g.symbol);
+      if (address === null || address === undefined) continue;
+      const bytes = await this.reader()(address, Math.max(g.size, 1));
+      out.push(bytes ? await decode(g.name, parseType(g.type), bytes, 0, address, this.deps.types(), this.reader()) : { name: g.name, type: g.type, value: "(unreadable)" });
+    }
+    return out;
+  }
+
+  private async symbolAddress(symbol: string, frameId: number): Promise<bigint | null> {
+    // gdb: `(void*)&counter`; LLDB on macOS may need the C name (`_counter`).
+    for (const expression of [`(void*)&${symbol}`, `(void*)&_${symbol}`]) {
+      const result = await this.deps
+        .request<{ result?: string }>("evaluate", { expression, frameId, context: "watch" })
+        .then((b) => /0x[0-9a-f]+/i.exec(String(b.result ?? ""))?.[0] ?? null)
+        .catch(() => null);
+      if (result) return BigInt(result);
+    }
+    return null;
+  }
+
+  /** Set the watch expressions (and evaluate them, if stopped). */
+  async setWatches(watches: string[]) {
+    this.watches = [...watches];
+    if (this.state === "stopped") {
+      const generation = this.generation;
+      const results = await this.evaluateWatches([...this.variables, ...this.globals]);
+      if (generation === this.generation) this.watchResults = results;
+    }
+    this.deps.changed();
+  }
+
+  private async evaluateWatches(roots: ValueNode[]): Promise<WatchResult[]> {
+    const results: WatchResult[] = [];
+    for (const expression of this.watches) {
+      try {
+        const result = await evaluateExpression(expression, roots);
+        results.push({
+          expression,
+          node: "node" in result ? { ...result.node, name: expression } : { name: expression, type: "", value: show(result.value) },
+          error: null,
+        });
+      } catch (e) {
+        results.push({ expression, node: null, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    return results;
+  }
+
+  private async fetchStack(): Promise<Frame[]> {
     const body = await this.deps
       .request<{ stackFrames?: { id: number; name: string; line: number; source?: { path?: string } }[] }>("stackTrace", {
         threadId: this.threadId,
@@ -288,37 +420,31 @@ export class DebugSession {
         levels: LEVELS,
       })
       .catch(() => ({ stackFrames: [] }));
-    if (generation !== this.generation) return;
-    this.frames = (body.stackFrames ?? []).map((f) => ({
+    return (body.stackFrames ?? []).map((f) => ({
       id: f.id,
       // `main.While1` (a loop's label) is shown as the function, `main`.
       name: (this.map && functionOf(this.map, f.name)?.name) ?? f.name,
       path: f.source?.path && /\.frc$/i.test(f.source.path) ? localPath(f.source.path) : null,
       line: f.line,
     }));
-    // Show the first frame in Fractal code (a stop inside C shows its caller).
-    const first = Math.max(0, this.frames.findIndex((f) => f.path));
-    await this.selectFrame(first);
   }
 
-  /** The selected frame's variables, read through the debug map. */
-  private async loadVariables() {
-    const generation = this.generation;
-    const frame = this.frames[this.selected];
+  /**
+   * What the Variables view shows at a frame (its variables through the
+   * debug map, the globals, the watches), all read before any is shown.
+   * Null if the program went on meanwhile.
+   */
+  private async frameView(frame: Frame | undefined, generation: number) {
     const fn = frame && this.map ? functionOf(this.map, frame.name) : undefined;
-    if (!frame || !fn) {
-      this.variables = [];
-      return this.deps.changed();
-    }
-    const rbp = await this.register(frame.id, "rbp");
-    if (rbp === null || generation !== this.generation) {
-      this.variables = [];
-      return this.deps.changed();
-    }
-    const values = await frameVariables(fn, frame.line, rbp, this.deps.types(), this.reader());
-    if (generation !== this.generation) return;
-    this.variables = values;
-    this.deps.changed();
+    const globals = frame ? await this.readGlobals(frame.id) : [];
+    if (generation !== this.generation) return null;
+    const rbp = frame && fn ? await this.register(frame.id, "rbp") : null;
+    if (generation !== this.generation) return null;
+    const variables = frame && fn && rbp !== null ? await frameVariables(fn, frame.line, rbp, this.deps.types(), this.reader()) : [];
+    if (generation !== this.generation) return null;
+    const watchResults = await this.evaluateWatches([...variables, ...globals]);
+    if (generation !== this.generation) return null;
+    return { globals, variables, watchResults };
   }
 
   /** A register of a frame (e.g. its rbp). */
@@ -375,6 +501,8 @@ export class DebugSession {
     this.generation++;
     this.frames = [];
     this.variables = [];
+    this.globals = [];
+    this.watchResults = [];
     this.deps.showExecution(null, null);
     this.unlisten?.();
     this.unlisten = null;
