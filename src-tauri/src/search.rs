@@ -178,8 +178,9 @@ fn utf16_len(s: &str) -> usize {
 
 /// Preview text for one line, plus UTF-16 ranges of the matches inside it.
 fn preview(line: &str, byte_ranges: &[(usize, usize)]) -> (String, Vec<[usize; 2]>) {
-    let indent = line.len() - line.trim_start().len();
     let first = byte_ranges[0].0;
+    // The indentation is dropped, unless the match is in it.
+    let indent = (line.len() - line.trim_start().len()).min(first);
     let mut start = indent;
     let mut prefix = "";
     if utf16_len(&line[indent..first]) > PREVIEW_CONTEXT + 20 {
@@ -643,5 +644,16 @@ mod tests {
         let [s, e] = m.ranges[0];
         let units: Vec<u16> = m.preview.encode_utf16().collect();
         assert_eq!(String::from_utf16(&units[s..e]).unwrap(), "needle");
+    }
+
+    #[test]
+    fn finds_matches_inside_the_indentation() {
+        let re = build_regex(&opts(r"^\s+", true, false, true)).unwrap();
+        let m = &search_text("    let x\n", &re)[0];
+        assert_eq!((m.col, m.col_end), (0, 4));
+        assert_eq!(
+            (m.preview.as_str(), &m.ranges[..]),
+            ("    let x", &[[0, 4]][..])
+        );
     }
 }
