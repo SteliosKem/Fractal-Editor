@@ -279,6 +279,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&item(app, "save", "Save", "CmdOrCtrl+S")?)
         .item(&item(app, "save-as", "Save As…", "CmdOrCtrl+Shift+S")?)
+        .item(&MenuItemBuilder::with_id("local-history", "Local History…").build(app)?)
         .separator()
         // Both go through the frontend so unsaved changes are handled.
         .item(&item(app, "close-tab", "Close Tab", "CmdOrCtrl+W")?)
@@ -687,6 +688,7 @@ const EDITOR_ONLY: &[&str] = &[
     "previous-issue",
     "save",
     "save-as",
+    "local-history",
     "next-tab",
     "previous-tab",
 ];

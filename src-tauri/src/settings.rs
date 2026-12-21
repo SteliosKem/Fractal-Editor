@@ -68,6 +68,18 @@ pub enum DiagnosticsMode {
     Off,
 }
 
+/// When edited files save themselves.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoSave {
+    #[default]
+    Off,
+    /// A moment after typing stops.
+    AfterDelay,
+    /// When the focus leaves the editor, the tab or the window.
+    OnFocusChange,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -115,6 +127,10 @@ pub struct Settings {
     pub ruler: u32,
     /// Re-indent and tidy the file when saving.
     pub format_on_save: bool,
+    /// "off", "afterDelay" or "onFocusChange".
+    pub auto_save: AutoSave,
+    /// Keep earlier versions of saved files (history.rs).
+    pub local_history: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -154,6 +170,8 @@ impl Default for Settings {
             show_whitespace: WhitespaceMode::None,
             ruler: 0,
             format_on_save: false,
+            auto_save: AutoSave::Off,
+            local_history: true,
         }
     }
 }

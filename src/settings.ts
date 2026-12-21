@@ -40,6 +40,10 @@ export interface Settings {
   ruler: number;
   /** Re-indent and tidy the file when saving. */
   formatOnSave: boolean;
+  /** When edited files save themselves (src/autosave.ts). */
+  autoSave: "off" | "afterDelay" | "onFocusChange";
+  /** Keep earlier versions of saved files (File › Local History). */
+  localHistory: boolean;
 }
 
 export const defaultSettings: Settings = {
@@ -69,6 +73,8 @@ export const defaultSettings: Settings = {
   showWhitespace: "none",
   ruler: 0,
   formatOnSave: false,
+  autoSave: "off",
+  localHistory: true,
 };
 
 interface SettingsInfo {

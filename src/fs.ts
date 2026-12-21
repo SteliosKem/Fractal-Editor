@@ -49,8 +49,9 @@ export const readFile = (path: string) => invoke<LoadedFile>("read_file", { path
 /** Size in bytes (to warn before opening a large file). */
 export const fileSize = (path: string) => invoke<number>("file_size", { path });
 
-export const writeFile = (path: string, contents: string, encoding: Encoding, lineEnding: LineEnding) =>
-  invoke<void>("write_file", { path, contents, encoding, lineEnding });
+/** `auto`: saved by itself (a run of these is one version in the local history). */
+export const writeFile = (path: string, contents: string, encoding: Encoding, lineEnding: LineEnding, auto = false) =>
+  invoke<void>("write_file", { path, contents, encoding, lineEnding, auto });
 
 /** Watch exactly these files for external changes. Changes arrive as `file-changed-on-disk`. */
 export const watchFiles = (paths: string[]) => invoke<void>("watch_files", { paths });

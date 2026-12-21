@@ -154,6 +154,9 @@ export class TabbedEditor implements BufferHost {
    * Resolves true if it's OK to go ahead.
    */
   async confirmCloseAll(): Promise<boolean> {
+    if (this.settings.autoSave !== "off") {
+      for (const buffer of this.buffers) await buffer.autoSave().catch(() => false); // or else ask
+    }
     const dirty = this.buffers.filter((b) => b.dirty);
     if (dirty.length === 0) return true;
     if (dirty.length === 1) {

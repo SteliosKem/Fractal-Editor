@@ -54,6 +54,8 @@ export class Buffer {
   private saved: Text;
   private savedLineEnding: LineEnding;
   private untitledName: string;
+  /** The last write, so that two of them (a save during an auto-save) don't overlap. */
+  private writing: Promise<unknown> = Promise.resolve();
 
   constructor(
     private host: BufferHost,
@@ -201,6 +203,12 @@ export class Buffer {
     return this.path ? this.saveTo(this.path) : this.saveAs();
   }
 
+  /** Save by itself: the text as it is (no formatting or trimming mid-typing). */
+  async autoSave(): Promise<boolean> {
+    if (!this.path || !this.hasEdits || this.missingOnDisk) return false;
+    return this.saveTo(this.path, true);
+  }
+
   async saveAs(): Promise<boolean> {
     const path = await pickFileToSave(this.path ?? this.untitledName);
     if (!path) return false;
@@ -214,6 +222,7 @@ export class Buffer {
    * it's OK to proceed (saved or discarded), false if the user cancelled.
    */
   async confirmClose(): Promise<boolean> {
+    if (this.host.settings.autoSave !== "off") await this.autoSave().catch(() => false); // or else ask
     if (!this.dirty) return true;
     const choice = await message(
       `Do you want to save the changes you made to "${this.name}"?\n\nYour changes will be lost if you don't save them.`,
@@ -245,17 +254,23 @@ export class Buffer {
     if (changes.length) this.dispatch({ changes });
   }
 
-  private async saveTo(path: string): Promise<boolean> {
-    this.prepareForSave();
+  private saveTo(path: string, auto = false): Promise<boolean> {
+    const save = this.writing.then(() => this.write(path, auto));
+    this.writing = save.catch(() => {});
+    return save;
+  }
+
+  private async write(path: string, auto: boolean): Promise<boolean> {
+    if (!auto) this.prepareForSave();
     const snapshot = this.state.doc;
     const lineEnding = this.lineEnding;
-    await writeFile(path, snapshot.toString(), this.encoding, lineEnding);
+    await writeFile(path, snapshot.toString(), this.encoding, lineEnding, auto);
     const moved = path !== this.path;
     this.path = path;
     this.saved = snapshot;
     this.savedLineEnding = lineEnding;
     this.missingOnDisk = false;
-    this.note = "Saved";
+    this.note = auto ? "Auto-Saved" : "Saved";
     if (moved) this.host.pathChanged(this);
     this.host.saved(this);
     this.host.changed();

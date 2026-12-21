@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use tauri::State;
 
+use crate::history::{self, History, Source};
+use crate::settings::SettingsStore;
 use crate::text::{self, DecodeError, Encoding, LineEnding};
 use crate::watch::FileWatcher;
 
@@ -60,11 +62,15 @@ pub async fn write_file(
     contents: String,
     encoding: Encoding,
     line_ending: LineEnding,
+    auto: Option<bool>,
     watcher: State<'_, FileWatcher>,
+    history: State<'_, History>,
+    settings: State<'_, SettingsStore>,
 ) -> Result<(), String> {
     let bytes = text::encode(&text::apply_line_ending(&contents, line_ending), encoding)
         .map_err(|e| format!("Can't save {}: {e}", path.display()))?;
 
+    let before = std::fs::read(&path).ok();
     // Write to a sibling temp file, then rename, so a crash mid-write
     // can't truncate the original.
     let mut tmp = path.clone().into_os_string();
@@ -73,7 +79,21 @@ pub async fn write_file(
     std::fs::write(&tmp, &bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     // Record before the rename lands so the watcher recognizes our own save.
     watcher.record(&path, &bytes);
-    std::fs::rename(&tmp, &path).map_err(|e| format!("save {}: {e}", path.display()))
+    std::fs::rename(&tmp, &path).map_err(|e| format!("save {}: {e}", path.display()))?;
+    let source = if auto == Some(true) {
+        Source::AutoSaved
+    } else {
+        Source::Saved
+    };
+    history::record_save(
+        &history,
+        &settings,
+        &path,
+        before.as_deref(),
+        &contents,
+        source,
+    );
+    Ok(())
 }
 
 /// Watch exactly these files (the open tabs) for external changes.
@@ -154,8 +174,14 @@ fn rename_entry(path: &std::path::Path, name: &str) -> Result<PathBuf, String> {
 
 /// Rename a file or folder in place; resolves to its new path.
 #[tauri::command]
-pub async fn rename_path(path: PathBuf, name: String) -> Result<PathBuf, String> {
-    rename_entry(&path, &name)
+pub async fn rename_path(
+    path: PathBuf,
+    name: String,
+    history: State<'_, History>,
+) -> Result<PathBuf, String> {
+    let to = rename_entry(&path, &name)?;
+    history.moved(&path, &to);
+    Ok(to)
 }
 
 fn move_entry(path: &std::path::Path, dir: &std::path::Path) -> Result<PathBuf, String> {
@@ -185,8 +211,14 @@ fn move_entry(path: &std::path::Path, dir: &std::path::Path) -> Result<PathBuf, 
 
 /// Move a file or folder into `dir`, keeping its name; resolves to the new path.
 #[tauri::command]
-pub async fn move_path(path: PathBuf, dir: PathBuf) -> Result<PathBuf, String> {
-    move_entry(&path, &dir)
+pub async fn move_path(
+    path: PathBuf,
+    dir: PathBuf,
+    history: State<'_, History>,
+) -> Result<PathBuf, String> {
+    let to = move_entry(&path, &dir)?;
+    history.moved(&path, &to);
+    Ok(to)
 }
 
 /// Move a file or folder to the Trash / Recycle Bin.

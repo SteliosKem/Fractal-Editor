@@ -220,6 +220,26 @@ const panes: Pane[] = [
     icon: svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
     rows: [
       {
+        label: "Auto-save:",
+        controls: [
+          {
+            kind: "segmented",
+            key: "autoSave",
+            options: [
+              ["off", "Off"],
+              ["afterDelay", "After a Delay"],
+              ["onFocusChange", "When Focus Leaves"],
+            ],
+          },
+        ],
+        note: "Saves edited files by themselves: a second after you stop typing, or when you leave the editor. New files are saved once you've named them. Auto-save doesn't format or trim.",
+      },
+      {
+        label: "Local history:",
+        controls: [{ kind: "checkbox", key: "localHistory", label: "Keep earlier versions of files you save" }],
+        note: "Up to 50 versions of each file for 30 days, outside your project. File › Local History… compares them and brings one back.",
+      },
+      {
         label: "When saving:",
         controls: [
           { kind: "checkbox", key: "formatOnSave", label: "Format the document (re-indent, tidy blank lines)" },

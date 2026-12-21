@@ -82,6 +82,8 @@ import {
 } from "./fs";
 import { Menu } from "@tauri-apps/api/menu";
 import { TitleBar, showMenu, type MenuEntry } from "./ui/titlebar";
+import { AutoSaver } from "./autosave";
+import { showLocalHistory } from "./ui/local-history";
 import { discardRecovered, listRecovered, startSnapshots } from "./recovery";
 import {
   addRecent,
@@ -224,9 +226,23 @@ const editor = new TabbedEditor($("editor"), {
   pathChanged: (buffer) => buffer.path && addRecent(buffer.path),
   bufferEvent: (buffer, event) => {
     checker.handle(buffer, event);
-    if (event === "edited") linkedEdited(buffer);
+    if (event === "edited") {
+      linkedEdited(buffer);
+      autoSaver.edited();
+    }
     if (event === "opened") restoreBreakpoints(buffer);
   },
+});
+/** settings.json and snippets.json: applied as soon as they're saved. */
+const configFiles = new Set<string>();
+const autoSaver: AutoSaver = new AutoSaver(editor, {
+  settings: () => settings,
+  excluded: (path) => configFiles.has(path),
+  paused: () => resolvingConflict,
+});
+$("editors").addEventListener("focusout", (e) => {
+  // Not when moving inside a pane (its find bar), nor to the completion list.
+  if (!$("editors").contains(e.relatedTarget as Node | null)) autoSaver.focusLeft();
 });
 /** The compiler's std/: completion, Quick Help and member lists for its definitions. */
 const stdLibrary = new StdLibrary();
@@ -976,6 +992,7 @@ function refresh() {
   linkedCheck();
   agentContextChanged();
   explorerSync();
+  if (sessionReady) autoSaver.sync();
   if (gitReady) {
     syncProjectIssues();
     renderSplitBar();
@@ -1451,6 +1468,7 @@ async function showTreeMenu(entry: DirEntry | null) {
     ...(isDir ? [] : [{ text: "Open", action: () => void guard(() => openPath(path)) }, separator]),
     { text: "New File…", action: () => void guard(() => tree.startCreate("file", dir)) },
     { text: "New Folder…", action: () => void guard(() => tree.startCreate("folder", dir)) },
+    ...(isDir ? [] : [{ text: "Local History…", action: () => void guard(() => localHistory(path)) }]),
     separator,
     { text: isMac ? "Reveal in Finder" : "Show in File Manager", action: () => void guard(() => revealPath(path)) },
     ...(path === root
@@ -1574,7 +1592,12 @@ async function onDiskChange({ path, kind }: DiskChange) {
   if (resolvingConflict) return;
 
   // No local edits: just pick up the new version (even in a background tab).
-  if (!buffer.hasEdits) return buffer.reloadFromDisk(await readFile(path));
+  // What was there stays in the local history.
+  const keep = () => invoke("history_add", { path, text: buffer.state.doc.toString() }).catch((err) => console.warn(err));
+  if (!buffer.hasEdits) {
+    await keep();
+    return buffer.reloadFromDisk(await readFile(path));
+  }
 
   resolvingConflict = true;
   try {
@@ -1584,6 +1607,7 @@ async function onDiskChange({ path, kind }: DiskChange) {
       { title: "File Changed on Disk", kind: "warning", buttons: { ok: "Revert", cancel: "Keep My Version" } },
     );
     if ((choice === "Revert" || choice === "Ok") && editor.buffers.includes(buffer)) {
+      await keep();
       buffer.reloadFromDisk(await readFile(path));
     }
   } finally {
@@ -1669,6 +1693,7 @@ const menuActions: Record<string, () => unknown> = {
   "clear-recent": clearRecent,
   save: withActive((b) => b.save()),
   "save-as": withActive((b) => b.saveAs()),
+  "local-history": () => localHistory(),
   "close-tab": withActive((b) => editor.close(b)),
   "close-window": () => appWindow.close(), // goes through onCloseRequested below
   quit: () => appWindow.close(),
@@ -1833,7 +1858,7 @@ void listen<WorkspaceChange>("workspace-changed", (e) => {
 /** Where Git looks: the open folder, or else the open file's folder. */
 function gitDir(): string | null {
   const file = editor.active?.path;
-  return tree.rootPath ?? (file ? file.slice(0, file.lastIndexOf("/")) || "/" : null);
+  return tree.rootPath ?? (file ? file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"))) || "/" : null);
 }
 
 const git: GitState = new GitState(
@@ -2215,6 +2240,13 @@ async function compareWithHead(path = editor.active?.path) {
     left: base === null ? "Not in the last commit" : `${buffer.name} — Last Commit`,
     right: `${buffer.name} — Working Copy`,
   });
+}
+/** Earlier versions of a file (default: the active one), beside the text now. */
+async function localHistory(path = editor.active?.path) {
+  if (!path) return;
+  await openPath(path);
+  const buffer = editor.find(path);
+  if (buffer) await showLocalHistory(buffer, compare);
 }
 window.addEventListener("git-compare", () => void guard(() => compareWithHead()));
 
@@ -2620,11 +2652,14 @@ async function start() {
   setSidebarWidth(Number(localStorage.getItem("sidebarWidth")) || 260);
   syncRecentMenu();
   applyAppearance(settings);
-  await watchSettings(applySettings, (error) => void message(error, { title: "Settings", kind: "error" }));
+  configFiles.add(
+    await watchSettings(applySettings, (error) => void message(error, { title: "Settings", kind: "error" })),
+  );
   // The user's snippets (snippets.json), now and whenever it's saved.
   const loadSnippets = async (report: boolean) => {
     const file = await invoke<{ path: string; text: string }>("user_snippets", { create: false }).catch(() => null);
     if (!file) return;
+    configFiles.add(file.path);
     const { snippets, error } = parseSnippets(file.text);
     setUserSnippets(snippets);
     if (error && report) void message(error, { title: "User Snippets", kind: "error" });

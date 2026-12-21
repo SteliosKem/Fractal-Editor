@@ -8,6 +8,7 @@ mod fractal;
 mod fractal_project;
 mod fractal_symbols;
 mod git;
+mod history;
 mod menu;
 mod open;
 mod project;
@@ -79,6 +80,11 @@ pub fn run() {
             app.manage(recovery::Recovery::new(
                 app.path().app_data_dir()?.join("recovery"),
             )?);
+            app.manage(history::History::new(
+                app.path().app_data_dir()?.join("history"),
+            ));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || handle.state::<history::History>().prune());
             app.manage(settings::SettingsStore::new(
                 app.handle().clone(),
                 app.path().app_config_dir()?,
@@ -205,6 +211,9 @@ pub fn run() {
             menu::set_recent_files,
             menu::menu_commands,
             menu::menu_tree,
+            history::history_add,
+            history::history_versions,
+            history::history_text,
             recovery::write_snapshot,
             recovery::delete_snapshot,
             recovery::list_recovered,

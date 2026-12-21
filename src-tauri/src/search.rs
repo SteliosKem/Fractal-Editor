@@ -11,6 +11,8 @@ use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime, State};
 
+use crate::history::{self, History, Source};
+use crate::settings::SettingsStore;
 use crate::text;
 use crate::workspace::{Workspace, walker};
 
@@ -532,13 +534,22 @@ pub struct FileReplaced {
     error: Option<String>,
 }
 
+/// A file on disk before and after a replacement.
+#[derive(Default)]
+struct Replacement {
+    before: Vec<u8>,
+    bytes: Vec<u8>,
+    /// The new text, with `\n` line endings.
+    text: String,
+}
+
 fn replace_file(
     file: &FileToReplace,
     regex: &Regex,
     options: &ReplaceOptions,
-) -> Result<(usize, Vec<u8>), String> {
-    let bytes = std::fs::read(&file.path).map_err(|e| e.to_string())?;
-    let (text, encoding) = text::decode(&bytes).map_err(|_| "not a text file".to_string())?;
+) -> Result<(usize, Replacement), String> {
+    let before = std::fs::read(&file.path).map_err(|e| e.to_string())?;
+    let (text, encoding) = text::decode(&before).map_err(|_| "not a text file".to_string())?;
     let (new, count) = replace_text(
         &text,
         regex,
@@ -547,7 +558,7 @@ fn replace_file(
         file.lines.as_deref(),
     );
     if count == 0 {
-        return Ok((0, Vec::new()));
+        return Ok((0, Replacement::default()));
     }
     let bytes = text::encode(&new, encoding)?;
     let mut tmp = file.path.clone().into_os_string();
@@ -555,7 +566,12 @@ fn replace_file(
     let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &file.path).map_err(|e| e.to_string())?;
-    Ok((count, bytes))
+    let replacement = Replacement {
+        before,
+        bytes,
+        text: text::normalize_line_endings(&new).0,
+    };
+    Ok((count, replacement))
 }
 
 /// Replace in files on disk (ones not open in the editor), keeping each
@@ -565,14 +581,25 @@ pub fn replace_in_files(
     files: Vec<FileToReplace>,
     options: ReplaceOptions,
     watcher: State<'_, crate::watch::FileWatcher>,
+    history: State<'_, History>,
+    settings: State<'_, SettingsStore>,
 ) -> Result<Vec<FileReplaced>, String> {
     let regex = build_regex(&options.search)?;
     Ok(files
         .iter()
         .map(|file| match replace_file(file, &regex, &options) {
-            Ok((count, bytes)) => {
+            Ok((count, new)) => {
                 if count > 0 {
-                    watcher.record(&file.path, &bytes);
+                    watcher.record(&file.path, &new.bytes);
+                    // Undo can't bring these back; the local history can.
+                    history::record_save(
+                        &history,
+                        &settings,
+                        &file.path,
+                        Some(&new.before),
+                        &new.text,
+                        Source::Replaced,
+                    );
                 }
                 FileReplaced {
                     path: file.path.clone(),

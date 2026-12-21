@@ -19,12 +19,22 @@ export interface CompareDeps {
   closed(): void;
 }
 
+export interface CompareOptions {
+  /** Controls for the bar, before Done (e.g. which version to compare with). */
+  tools?: HTMLElement[];
+  /** What the arrows between the sides say they do. */
+  revertTitle?: string;
+  /** Put the cursor in the working copy (default). */
+  focus?: boolean;
+}
+
 export class CompareView {
   private merge: MergeView | null = null;
   private buffer: Buffer | null = null;
   private readonly body: HTMLElement;
   private readonly title: HTMLElement;
   private readonly count: HTMLElement;
+  private readonly tools: HTMLElement;
   private readonly language = new Compartment();
   /** Set while copying the right side's edits into the buffer. */
   private syncing = false;
@@ -39,6 +49,8 @@ export class CompareView {
     this.title.className = "compare-title";
     this.count = document.createElement("span");
     this.count.className = "compare-count";
+    this.tools = document.createElement("span");
+    this.tools.className = "compare-tools";
     const prev = navButton("Previous Change", true, () => this.go(-1));
     const next = navButton("Next Change", false, () => this.go(1));
     const done = document.createElement("button");
@@ -46,7 +58,7 @@ export class CompareView {
     done.textContent = "Done";
     done.title = "Close the comparison (Esc)";
     done.addEventListener("click", () => this.close());
-    bar.append(this.title, this.count, prev, next, done);
+    bar.append(this.title, this.count, prev, next, this.tools, done);
     this.body = document.createElement("div");
     this.body.className = "compare-body";
     el.append(bar, this.body);
@@ -101,8 +113,9 @@ export class CompareView {
     });
   }
 
-  open(buffer: Buffer, base: string, labels: { left: string; right: string }) {
+  open(buffer: Buffer, base: string, labels: { left: string; right: string }, options: CompareOptions = {}) {
     this.close(false);
+    this.tools.replaceChildren(...(options.tools ?? []));
     this.buffer = buffer;
     this.shownOver = buffer;
     const settings = this.deps.settings();
@@ -137,7 +150,7 @@ export class CompareView {
       renderRevertControl: () => {
         const b = document.createElement("button");
         b.className = "compare-revert";
-        b.title = "Put this back as in the last commit";
+        b.title = options.revertTitle ?? "Put this back as in the last commit";
         b.textContent = "→";
         return b;
       },
@@ -154,7 +167,7 @@ export class CompareView {
     });
     requestAnimationFrame(() => {
       if (this.merge) goToNextChunk(this.merge.b); // start at the first change
-      this.merge?.b.focus();
+      if (options.focus !== false) this.merge?.b.focus();
     });
   }
 
@@ -171,6 +184,7 @@ export class CompareView {
     this.merge.destroy();
     this.merge = null;
     this.body.replaceChildren();
+    this.tools.replaceChildren();
     this.el.hidden = true;
     if (notify) this.deps.closed();
   }

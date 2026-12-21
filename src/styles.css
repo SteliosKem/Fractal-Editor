@@ -1821,6 +1821,20 @@ textarea, input[type="text"], input:not([type]), .agent-text, .agent-user, .agen
 .compare-nav .icon { width: 11px; height: 11px; }
 .compare-nav.back .icon { transform: rotate(180deg); }
 .compare-bar .compare-done { padding: 0 12px; background: var(--fill-strong); color: var(--label); }
+.compare-tools { display: contents; }
+.compare-version {
+  max-width: 240px;
+  height: 20px;
+  margin-left: 6px;
+  font: 11px var(--font-ui);
+  color: var(--label);
+  background: var(--fill);
+  border: 1px solid var(--separator);
+  border-radius: 5px;
+}
+.compare-version option { color: #000; background: #fff; }
+html[data-theme="dark"] .compare-version option { color: #fff; background: #2a2a2e; }
+.compare-bar .compare-restore { padding: 0 10px; color: var(--accent); }
 .compare-body { flex: 1; min-height: 0; overflow: auto; }
 #compare .cm-mergeView { min-height: 100%; }
 #compare .cm-mergeViewEditors { min-height: 100%; }
