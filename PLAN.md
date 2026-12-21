@@ -154,10 +154,9 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   (⌘-click with link underline, ⌃⌘J), Quick Help on hover (signature, `//`
   doc comments, kind and line), scope-aware completion and members after
   `.` / `->`.
-- Later: a check-only flag (`--check`) and machine-readable output (JSON) in
-  the compiler would make checks faster and sturdier than parsing colored
-  text; type-aware member completion; Find References / rename symbol; a
-  language server so other editors can share this.
+- Done since: the compiler's `--check` and `--json` are what checks use
+  (see fractal.rs `check_flags`); the text formats remain for old compilers.
+- Later: a language server so other editors can share this.
 
 
 ## Compiler Explorer ✅
@@ -711,6 +710,16 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
   is fetched by itself); HTML in Markdown shows as text.
 - ✅ **Find in Workspace**: files to include / exclude (.gitignore patterns), and
   the arrow keys, ← → and ⏎ in the results.
+- ✅ **Tests** (Product › Test, ⌘U; src/language/fractal/tests.ts): the
+  compiler's `test "name" { ... }` (in `<define>`; `test` is a keyword
+  only before a string, an `@extend` in the grammar) and `Fractal test`,
+  which runs each test in its own process. The run is shown in the Output
+  tab like a build, with `--report <file>` writing the JSON results beside
+  it (`<build dir>/test-report.json`). A diamond in the gutter next to each
+  `test "name"` runs that test alone (`--filter name --exact`), then turns
+  green or red; hover a red one for what it printed. Results are kept per
+  file and come back when the file is reopened. Needs a compiler with
+  `Fractal test` and `--report` (`CompilerInfo.tests`).
 - Files: preview tabs; the history of deleted files; highlighted code in the
   preview.
 - App: multiple windows, themes, LSP for other languages, extensions.

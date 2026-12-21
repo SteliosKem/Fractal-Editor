@@ -14,7 +14,8 @@ import { FractalChecker, inProject, isFractalFile, setOpenLocation, type Project
 import { BottomPanel } from "./ui/panel";
 import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
 import { OutputView, TerminalView } from "./ui/terminal";
-import { Runner } from "./runner";
+import { Runner, type BuildTarget, type ReportedTest } from "./runner";
+import { onRunTest, setTestResultsEffect, testResultsField, testsIn, type TestState } from "./language/fractal/tests";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection, type Text } from "@codemirror/state";
 import { linkedNames, setLinkedNames } from "./editor/linked-names";
@@ -235,7 +236,10 @@ const editor = new TabbedEditor($("editor"), {
       linkedEdited(buffer);
       autoSaver.edited();
     }
-    if (event === "opened") restoreBreakpoints(buffer);
+    if (event === "opened") {
+      restoreBreakpoints(buffer);
+      restoreTestResults(buffer);
+    }
   },
 });
 /** settings.json and snippets.json: applied as soon as they're saved. */
@@ -300,7 +304,67 @@ const runner = new Runner({
   showOutput: () => panel.show("output"),
   debug: (target, map) => debugProgram(target.executable, target.cwd, map as DebugMap | null),
   changed: () => refresh(),
+  testsRunning: (target, only) => showTestsRunning(target, only),
+  testsFinished: (target, only, tests) => showTestResults(target, only, tests),
 });
+
+// ---------- Test results in the gutter (Product › Test) ----------
+
+/** Windows paths: either slash, any case. */
+const pathKey = (path: string) => (isWindows ? path.replace(/\//g, "\\").toLowerCase() : path);
+/** The last results of each file's tests (by path key), for files opened later. */
+const testResults = new Map<string, Map<string, TestState>>();
+
+/** The open Fractal files a test run covers: the project's, or the one file. */
+function testBuffers(target: BuildTarget) {
+  return editor.buffers.filter(
+    (b) =>
+      isFractalFile(b.path) &&
+      (target.kind === "project" ? isWithin(b.path!, target.cwd) : pathKey(b.path!) === pathKey(target.args[1] ?? "")),
+  );
+}
+
+function setTestStates(buffer: Buffer, results: Map<string, TestState>) {
+  if (!buffer.path) return;
+  const finished = new Map([...results].filter(([, s]) => s !== "running"));
+  if (finished.size) testResults.set(pathKey(buffer.path), finished);
+  else testResults.delete(pathKey(buffer.path));
+  buffer.dispatch({ effects: setTestResultsEffect.of({ results, replace: true }) });
+}
+
+function showTestsRunning(target: BuildTarget, only: string | null) {
+  for (const buffer of testBuffers(target)) {
+    const running = testsIn(buffer.state).filter((t) => only === null || t.name === only);
+    if (!running.length) continue;
+    const next = new Map(only === null ? [] : buffer.state.field(testResultsField, false) ?? []);
+    for (const t of running) next.set(t.name, "running");
+    buffer.dispatch({ effects: setTestResultsEffect.of({ results: next, replace: true }) });
+  }
+}
+
+/** `tests`: the report's list, or null if the run said nothing (stopped, didn't build). */
+function showTestResults(target: BuildTarget, only: string | null, tests: ReportedTest[] | null) {
+  for (const buffer of testBuffers(target)) {
+    const current = buffer.state.field(testResultsField, false);
+    if (!current) continue;
+    // Only this run's tests change (a run of every test forgets the old results).
+    const next = new Map(tests && only === null ? [] : [...current].filter(([, s]) => s !== "running"));
+    for (const t of tests ?? []) {
+      if (t.status === "notRun" || !t.file || pathKey(t.file) !== pathKey(buffer.path!)) continue;
+      next.set(t.name, { status: t.status, exitCode: t.exitCode, milliseconds: t.milliseconds, output: t.output });
+    }
+    setTestStates(buffer, next);
+  }
+}
+
+function restoreTestResults(buffer: Buffer) {
+  const results = buffer.path ? testResults.get(pathKey(buffer.path)) : undefined;
+  if (results && buffer.state.field(testResultsField, false)) {
+    buffer.dispatch({ effects: setTestResultsEffect.of({ results, replace: true }) });
+  }
+}
+
+onRunTest((name) => void guard(() => runner.test(name)));
 $("terminal-restart").addEventListener("click", () => void terminal.restart().then(() => terminal.focus()));
 const devConsole = new DevConsole($("console"), document.querySelectorAll<HTMLButtonElement>(".panel-filter"), (issue) => {
   if (!editor.buffers.includes(issue.buffer)) return;
@@ -1790,6 +1854,7 @@ const menuActions: Record<string, () => unknown> = {
   "next-issue": () => runEditor(nextDiagnostic),
   "previous-issue": () => runEditor(previousDiagnostic),
   build: () => runner.build(false),
+  test: () => runner.test(),
   run: () => runner.build(true),
   debug: () => runner.debug(),
   "standard-library": () => chooseLibrary(),

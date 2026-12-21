@@ -9,6 +9,8 @@ export interface CompilerInfo {
   problem: string | null;
   /** Programs the compiler runs to build ("nasm", "gcc") that aren't on PATH. */
   missing: string[];
+  /** It runs tests (`Fractal test` and `--report`). */
+  tests?: boolean;
 }
 
 /** Why a build can't work without `missing` (nasm assembles, gcc links), and how to get them. */

@@ -40,6 +40,7 @@ import { libraryHooks, librarySource } from "./std-library";
 import type { ProjectSymbol } from "./symbols";
 import { linkedNamesExtension } from "../../editor/linked-names";
 import { breakpoints } from "../../debug/breakpoints";
+import { testGutter } from "./tests";
 
 export { editAllInScope, jumpToDefinition, setOpenDefinition, syntaxDiagnostics } from "./intelligence";
 export { setProjectSymbols } from "./symbols";
@@ -58,7 +59,7 @@ export const fractalLanguage = LRLanguage.define({
   parser: parser.configure({
     props: [
       styleTags({
-        "fn let const class enum expects": t.definitionKeyword,
+        "fn let const class enum expects test": t.definitionKeyword,
         "public private": t.modifier,
         "if else while loop match break continue return": t.controlKeyword,
         "and or": t.operatorKeyword,
@@ -147,6 +148,7 @@ const keywords: Completion[] = [
 export const snippets: Completion[] = [
   snippetCompletion("<define>\n${}\n<!define>", { label: "define", detail: "definitions block", type: "keyword" }),
   snippetCompletion("fn ${name}(${params}): ${i32} {\n\t${}\n}", { label: "fn", detail: "function", type: "keyword" }),
+  snippetCompletion("test \"${name}\" {\n\t${}\n}", { label: "test", detail: "test (Product › Test)", type: "keyword" }),
   snippetCompletion("<external>\nfn ${name}(${params}): ${i32};\n<!external>", {
     label: "external",
     detail: "C declarations block",
@@ -406,5 +408,6 @@ export function fractal() {
     compilerSymbolsField,
     linkedNamesExtension(),
     breakpoints(),
+    testGutter(),
   ]);
 }

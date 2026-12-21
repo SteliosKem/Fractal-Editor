@@ -8,6 +8,7 @@ import { isWithin } from "./paths";
 import type { Settings } from "./settings";
 import type { OutputView } from "./ui/terminal";
 import type { OutputLocation } from "./ui/xterm";
+import type { TestResult } from "./language/fractal/tests";
 
 export type RunnerState = "idle" | "building" | "succeeded" | "failed" | "running" | "finished" | "stopped";
 
@@ -56,6 +57,18 @@ export interface RunnerDeps {
   debug?: (target: BuildTarget, map: unknown) => Promise<void>;
   /** State changed (toolbar status, buttons). */
   changed: () => void;
+  /**
+   * Product › Test: `only` (or every test) is about to run; then how they
+   * went (null if the run didn't say, e.g. the tests didn't build).
+   */
+  testsRunning?: (target: BuildTarget, only: string | null) => void;
+  testsFinished?: (target: BuildTarget, only: string | null, tests: ReportedTest[] | null) => void;
+}
+
+/** A test in the compiler's report (`Fractal test --report`). */
+export interface ReportedTest extends TestResult {
+  name: string;
+  file: string | null;
 }
 
 /**
@@ -189,6 +202,85 @@ export class Runner {
     if (generation !== this.generation) return;
     output.line(`\r\n${DIM}Program exited with code ${exit ?? "unknown"}${RESET}`);
     this.set("finished", `Finished · exit code ${exit ?? "?"}`);
+  }
+
+  /**
+   * Product › Test (Xcode's ⌘U): saves Fractal files, then `Fractal test`
+   * builds the tests and runs each (or only the test named `only`) in the
+   * Output tab. The results also go to the editor's gutter.
+   */
+  async test(only: string | null = null) {
+    if (this.busy) await this.stop();
+    const generation = ++this.generation;
+    const { output } = this.deps;
+    output.clear();
+    this.deps.showOutput();
+    this.set("building", "Building Tests…");
+
+    const target = await this.findTarget();
+    if (typeof target === "string") return this.fail(target.replace("to build it", "to test it"));
+    this.target = target;
+
+    const info = await invoke<CompilerInfo>("find_fractal_compiler", { setting: this.deps.settings().fractalCompiler });
+    const compiler = info.path;
+    if (!compiler) return this.fail(info.problem ?? "The Fractal compiler wasn't found.");
+    if (info.missing.length) return this.fail(missingToolsMessage(info.missing));
+    if (!info.tests) return this.fail("This Fractal compiler can't run tests: it needs `Fractal test` and `--report`. Update it.");
+
+    if (!(await this.saveFiles(target))) return this.fail("Testing cancelled: a file couldn't be saved.");
+    if (generation !== this.generation) return;
+
+    // A project: `Fractal test`; a file: `Fractal test -f <file> -o <dir>`.
+    const report = join(dirOf(target.executable), "test-report.json");
+    const args = [
+      "test",
+      ...(target.kind === "project" ? [] : target.args),
+      "--report",
+      report,
+      ...(only !== null ? ["--filter", only, "--exact"] : []),
+    ];
+    const what = only !== null ? `test "${only}"` : `the tests of ${target.name}`;
+    output.line(`${BOLD}▸ Testing ${what}${RESET}  ${DIM}${[compiler, ...args].join(" ")}${RESET}`);
+    this.deps.testsRunning?.(target, only);
+    this.set("running", only !== null ? `Testing "${only}"` : "Testing…");
+    const started = performance.now();
+    const code = await output.run([compiler, ...args], target.cwd).catch((err) => {
+      output.line(`${RED}${String(err)}${RESET}`);
+      return -1;
+    });
+    if (generation !== this.generation) {
+      this.deps.testsFinished?.(target, only, null);
+      return; // stopped
+    }
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+
+    // The compiler writes the report whenever it finishes (0: passed, 1: a test failed or the build did).
+    const doc =
+      code === 0 || code === 1
+        ? await readFile(report).then(
+            (f) => JSON.parse(f.text) as { success?: boolean; tests?: ReportedTest[] },
+            () => null,
+          )
+        : null;
+    const tests = doc?.success ? (doc.tests ?? null) : null;
+    this.deps.testsFinished?.(target, only, tests);
+
+    if (!tests) {
+      output.line(`${RED}${BOLD}✗ Build Failed${RESET}  ${DIM}exit code ${code ?? "unknown"} · ${seconds} s${RESET}`);
+      return this.set("failed", "Build Failed");
+    }
+    const ran = tests.filter((t) => t.status !== "notRun");
+    const failed = ran.filter((t) => t.status === "failed").length;
+    if (!ran.length) {
+      output.line(`${DIM}No tests ran. Write one inside <define>: test "name" { ... }${RESET}`);
+      return this.set("finished", "No Tests");
+    }
+    if (failed) {
+      output.line(`${RED}${BOLD}✗ ${failed} of ${ran.length} Test${ran.length > 1 ? "s" : ""} Failed${RESET}  ${DIM}${seconds} s${RESET}`);
+      return this.set("failed", `${failed} Test${failed > 1 ? "s" : ""} Failed`);
+    }
+    output.line(`${GREEN}${BOLD}✓ ${ran.length > 1 ? `All ${ran.length} Tests` : "Test"} Passed${RESET}  ${DIM}${seconds} s${RESET}`);
+    this.set("succeeded", ran.length > 1 ? "Tests Passed" : "Test Passed");
   }
 
   /** Stop the build or the running program. */

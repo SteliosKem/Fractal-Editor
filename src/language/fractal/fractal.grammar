@@ -47,8 +47,15 @@ definition {
   VariableDefinition |
   ClassDefinition |
   EnumDefinition |
-  DecoratedDefinition
+  DecoratedDefinition |
+  TestDefinition
 }
+
+// `test "name" { ... }`, run by `Fractal test`. `test` is a keyword only
+// here (before a string): elsewhere it's an ordinary name.
+TestDefinition { ckw<"test"> TestName Block }
+
+TestName { String }
 
 // `enum Color { Red, Green = 5, Blue }`; variants may carry a value:
 // `enum Node { Num(i32), Text(str), Empty }`. A trailing comma is allowed.
@@ -270,6 +277,9 @@ VariableName { identifier ~brace }
 PropertyName { identifier }
 
 kw<term> { @specialize[@name={term}]<identifier, term> }
+
+// A contextual keyword: the parser tries it as both.
+ckw<term> { @extend[@name={term}]<identifier, term> }
 
 commaSep<content> { (content ("," content)*)? }
 

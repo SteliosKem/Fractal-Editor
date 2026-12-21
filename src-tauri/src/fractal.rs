@@ -91,6 +91,14 @@ pub struct CompilerInfo {
     problem: Option<String>,
     /// Programs a build runs that aren't on the search path (BUILD_TOOLS).
     missing: Vec<&'static str>,
+    /// Whether it runs tests (`Fractal test`, with `--report` for the results).
+    tests: bool,
+}
+
+/// Whether the compiler has `Fractal test` and `--report` (Product › Test).
+fn runs_tests(compiler: &Path) -> bool {
+    let help = help_text(compiler);
+    help.contains("--report") && help.contains("  test")
 }
 
 /// What the compiler runs to make an executable (Sequence.cpp): `nasm` to
@@ -899,6 +907,7 @@ pub async fn find_fractal_compiler(setting: String) -> CompilerInfo {
         let missing = missing_tools(&dirs);
         match usable_compiler(&setting, &dirs) {
             Ok(path) => CompilerInfo {
+                tests: runs_tests(&path),
                 path: Some(path),
                 problem: None,
                 missing,
@@ -907,6 +916,7 @@ pub async fn find_fractal_compiler(setting: String) -> CompilerInfo {
                 path: None,
                 problem: Some(problem),
                 missing,
+                tests: false,
             },
         }
     })
@@ -915,6 +925,7 @@ pub async fn find_fractal_compiler(setting: String) -> CompilerInfo {
         path: None,
         problem: Some("Couldn't look for the compiler.".into()),
         missing: Vec::new(),
+        tests: false,
     })
 }
 
