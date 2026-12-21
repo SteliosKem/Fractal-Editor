@@ -541,6 +541,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, "run", "Run", "CmdOrCtrl+R")?)
         .item(&item(app, "debug", "Debug", "Alt+CmdOrCtrl+R")?)
         .item(&item(app, "build", "Build", "CmdOrCtrl+B")?)
+        .item(&item(app, "test", "Test", "CmdOrCtrl+U")?)
         .item(&item(app, "stop", "Stop", "CmdOrCtrl+.")?)
         .separator()
         .item(&debug)
@@ -728,7 +729,13 @@ mod tests {
 
     /// The real menu takes the user's key bindings: changed, removed, added
     /// to a command without one, and an invalid one ignored.
+    /// Not on macOS: menu items can only be made on the main thread there,
+    /// and cargo runs tests on others.
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "macOS menus can only be built on the main thread"
+    )]
     fn applies_key_bindings() {
         let app = tauri::test::mock_app();
         let menu = build(app.handle()).unwrap();
