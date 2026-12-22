@@ -1211,6 +1211,40 @@ try {
       await fresh.click(".call-direction-button[data-direction=outgoing]");
       assert.equal(await fresh.textContent("#find-summary"), "0 functions called by square.frc");
       await fresh.waitForSelector(".call-empty");
+
+      // Refactor: Add Type Annotation on `v` writes the compiler's type; undo takes it back.
+      const editorText = () =>
+        fresh.evaluate(() =>
+          [...document.querySelectorAll("#editor .cm-content .cm-line")]
+            .map((l) => {
+              const copy = l.cloneNode(true);
+              copy.querySelectorAll(".cm-inlay-hint").forEach((h) => h.remove());
+              return copy.textContent;
+            })
+            .join("\n"),
+        );
+      const vAt = await fresh.evaluate(() => {
+        const line = document.querySelector("#editor .cm-content .cm-line");
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const i = n.textContent.search(/\bv\b/);
+          if (i < 0) continue;
+          const range = document.createRange();
+          range.setStart(n, i);
+          range.setEnd(n, i + 1);
+          const r = range.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }
+        return null;
+      });
+      await fresh.mouse.click(vAt.x, vAt.y);
+      await fresh.evaluate(() => window.__test.emit("menu", "add-type-annotation"));
+      await fresh.waitForFunction(() => /let v: Vec = Vec/.test(document.querySelector("#editor .cm-line")?.textContent ?? ""));
+      await fresh.keyboard.press("ControlOrMeta+z");
+      assert.equal(await editorText(), "let v = Vec { x: 3 };\nreturn square(v.x);\n");
+      // Where nothing applies, it says why.
+      await fresh.evaluate(() => window.__test.emit("menu", "extract-variable"));
+      await fresh.waitForFunction(() => window.__test.dialogs.some((d) => /Select the expression/.test(d)));
       // The cursor on the x of `v.x` (line 2).
       const xAt = await fresh.evaluate(() => {
         const line = document.querySelectorAll("#editor .cm-content .cm-line")[1];

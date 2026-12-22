@@ -61,6 +61,16 @@ import { WorkspaceSymbols } from "./language/fractal/workspace-symbols";
 import { definitionAround, incomingCalls, labelOf, outgoingCalls, type CallFile } from "./language/fractal/calls";
 import { compilerNamesIn } from "./language/fractal/compiler-symbols";
 import { CallHierarchyView } from "./ui/call-hierarchy";
+import {
+  addTypeAnnotation,
+  extractFunction,
+  extractFunctionTarget,
+  extractVariable,
+  extractVariableTarget,
+  inlineVariable,
+  refactoringsAt,
+  type Outcome,
+} from "./language/fractal/refactor";
 import { DocumentItems } from "./ui/docitems";
 import { fuzzyScore } from "./ui/palette";
 import { findNext, findPrevious, gotoLine, openSearchPanel } from "@codemirror/search";
@@ -92,6 +102,7 @@ import {
   type WorkspaceChange,
 } from "./fs";
 import { Menu } from "@tauri-apps/api/menu";
+import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { TitleBar, showMenu, type MenuEntry } from "./ui/titlebar";
 import { AutoSaver } from "./autosave";
 import { ImageView, isImageFile } from "./ui/image-view";
@@ -944,6 +955,80 @@ async function callHierarchy() {
 }
 const CALLABLE_KINDS = new Set(["function", "method", "file", "test"]);
 
+// ---------- Refactor ----------
+
+type RefactorId = "extract-variable" | "extract-function" | "inline-variable" | "add-type-annotation";
+const REFACTOR_TITLES: Record<RefactorId, string> = {
+  "extract-variable": "Extract to Variable",
+  "extract-function": "Extract to Function",
+  "inline-variable": "Inline Variable",
+  "add-type-annotation": "Add Type Annotation",
+};
+
+/**
+ * Run a refactoring (language/fractal/refactor.ts) on the selection: the
+ * extracts ask for a name first. One undoable edit; a reason if it can't run.
+ */
+async function runRefactoring(id: RefactorId) {
+  const title = REFACTOR_TITLES[id];
+  const buffer = editor.active;
+  if (!buffer?.path || !isFractalFile(buffer.path)) {
+    await message(`${title} works in Fractal (.frc) files.`, { title, kind: "info" });
+    return;
+  }
+  const state = buffer.state;
+  const { from, to, head } = state.selection.main;
+  let outcome: Outcome;
+  if (id === "extract-variable" || id === "extract-function") {
+    const target = (id === "extract-variable" ? extractVariableTarget : extractFunctionTarget)(state, from, to);
+    if ("problem" in target) {
+      await message(target.problem, { title, kind: "info" });
+      return;
+    }
+    const answer = await prompt({ title, value: target.suggestion, placeholder: "Name", confirm: "Extract" });
+    const name = answer?.value.trim();
+    if (!name) return;
+    if (buffer.state.doc !== state.doc) return; // edited meanwhile: start again
+    outcome = (id === "extract-variable" ? extractVariable : extractFunction)(state, from, to, name);
+  } else {
+    outcome = (id === "inline-variable" ? inlineVariable : addTypeAnnotation)(state, head);
+  }
+  if ("problem" in outcome) {
+    await message(outcome.problem, { title, kind: "info" });
+    return;
+  }
+  if (editor.active !== buffer) editor.activate(buffer);
+  buffer.dispatch({
+    changes: outcome.changes,
+    selection: outcome.select ? EditorSelection.single(outcome.select.from, outcome.select.to) : undefined,
+    userEvent: "input.refactor",
+    scrollIntoView: true,
+  });
+  editor.view.focus();
+}
+
+/** Refactor… (⌃⇧R): the refactorings that can run here, at the cursor. */
+async function refactorMenu() {
+  const buffer = editor.active;
+  if (!buffer?.path || !isFractalFile(buffer.path)) {
+    await message("Refactoring works in Fractal (.frc) files.", { title: "Refactor", kind: "info" });
+    return;
+  }
+  const { from, to, head } = buffer.state.selection.main;
+  const items: PopupItem[] = refactoringsAt(buffer.state, from, to).map((id) => ({
+    text: REFACTOR_TITLES[id] + (id.startsWith("extract") ? "…" : ""),
+    action: () => void guard(() => runRefactoring(id)),
+  }));
+  if (from === to && compilerNameAt(buffer.state, head)?.definition) items.push({ text: "Rename Symbol…", action: () => void guard(() => renameSymbol()) });
+  if (!items.length) {
+    const why = from === to ? "Select an expression or whole statements to extract, or put the cursor on a variable." : "Select one whole expression, or whole statements in one block.";
+    await message(`Nothing to refactor here. ${why}`, { title: "Refactor", kind: "info" });
+    return;
+  }
+  const caret = editor.view.coordsAtPos(head);
+  await popupMenu(items, caret ? { x: caret.left, y: caret.bottom + 2 } : undefined);
+}
+
 /** Rename Symbol…: ask for the new name, check it, change every reference (one undoable edit). */
 async function renameSymbol() {
   const compiler = compilerUsesAtCursor();
@@ -1628,14 +1713,14 @@ async function trashEntry(entry: DirEntry): Promise<boolean> {
 type PopupItem = { text: string; action: () => void } | { item: "Separator" };
 
 /** A right-click menu: the page's own on Windows (like the menu bar's), else the native one. */
-async function popupMenu(items: PopupItem[]) {
+async function popupMenu(items: PopupItem[], at?: { x: number; y: number }) {
   if (isWindows) {
     const entries: MenuEntry[] = items.map((i) => ("item" in i ? { kind: "separator" } : { kind: "item", title: i.text, run: i.action }));
-    showMenu(entries, lastContextMenu.x, lastContextMenu.y);
+    showMenu(entries, at?.x ?? lastContextMenu.x, at?.y ?? lastContextMenu.y);
     return;
   }
   const menu = await Menu.new({ items });
-  await menu.popup();
+  await menu.popup(at ? new LogicalPosition(at.x, at.y) : undefined);
 }
 
 /** Native right-click menu for a navigator row (`null`: empty space = the root). */
@@ -1919,6 +2004,11 @@ const menuActions: Record<string, () => unknown> = {
   "find-references": () => findReferences(),
   "call-hierarchy": () => callHierarchy(),
   "rename-symbol": () => renameSymbol(),
+  refactor: () => refactorMenu(),
+  "extract-variable": () => runRefactoring("extract-variable"),
+  "extract-function": () => runRefactoring("extract-function"),
+  "inline-variable": () => runRefactoring("inline-variable"),
+  "add-type-annotation": () => runRefactoring("add-type-annotation"),
   "document-items": () => showDocumentItems(),
   "next-issue": () => runEditor(nextDiagnostic),
   "previous-issue": () => runEditor(previousDiagnostic),

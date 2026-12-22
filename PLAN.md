@@ -549,6 +549,24 @@ literals (December 2026).
   refers to, the syntax says which uses are calls (`f(…)`, `x.f(…)`,
   `f::<T>(…)`) and which function they're in. Every file of the last check
   is read once (open ones as edited), so expanding is immediate.
+- **Refactor** (Editor › Refactor; Refactor… ⌃⇧R pops up what applies at the
+  cursor; language/fractal/refactor.ts). Each explains why when it can't run.
+  - Extract to Variable: the selected expression becomes `let name = …;`
+    just before its statement. Not where it would run at another time
+    (right of and/or, a while condition, a branch without { }), nor an
+    assigned-to place, an address taken, or a called function's name.
+  - Extract to Function: whole statements become `fn name(…)` after the
+    function they're in (a file's code: into its last <define> block, or a
+    new one). Variables from before become parameters, with the compiler's
+    types; one variable used after it is returned (`let t = name(x, y);`).
+    Not if it returns, breaks out of an outer loop, changes or takes the
+    address of an outer variable, uses `this` or a type parameter.
+  - Inline Variable: every use gets the value (parenthesized where needed)
+    and the declaration goes. Not if the variable is changed, its value
+    calls a function and is used more than once, or an input changes first.
+  - Add Type Annotation: `let x = …` → `let x: T = …` from the check.
+  - Tested against the real compiler: each refactored program builds and
+    returns the same result.
 - Next: rename a file function with its file.
 
 ## Enums, match, casts and the new operators ✅

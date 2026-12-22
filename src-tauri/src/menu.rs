@@ -350,6 +350,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, "settings", "Settings…", "CmdOrCtrl+,")?)
         .item(&MenuItemBuilder::with_id("user-snippets", "User Snippets…").build(app)?);
 
+    let refactor = SubmenuBuilder::new(app, "Refactor")
+        .item(&item(app, "refactor", "Refactor…", "Ctrl+Shift+R")?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("extract-variable", "Extract to Variable…").build(app)?)
+        .item(&MenuItemBuilder::with_id("extract-function", "Extract to Function…").build(app)?)
+        .item(&MenuItemBuilder::with_id("inline-variable", "Inline Variable").build(app)?)
+        .item(&MenuItemBuilder::with_id("add-type-annotation", "Add Type Annotation").build(app)?)
+        .build()?;
     let editor = SubmenuBuilder::new(app, "Editor")
         .item(&item(app, "re-indent", "Re-Indent", "Ctrl+I")?)
         .item(&item(
@@ -420,6 +428,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Ctrl+CmdOrCtrl+E",
         )?)
         .item(&MenuItemBuilder::with_id("rename-symbol", "Rename Symbol…").build(app)?)
+        .item(&refactor)
         .item(&item(
             app,
             "document-items",
@@ -705,6 +714,11 @@ const EDITOR_ONLY: &[&str] = &[
     "call-hierarchy",
     "edit-all-in-scope",
     "rename-symbol",
+    "refactor",
+    "extract-variable",
+    "extract-function",
+    "inline-variable",
+    "add-type-annotation",
     "document-items",
     "next-issue",
     "previous-issue",
