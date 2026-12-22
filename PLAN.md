@@ -154,6 +154,9 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   (⌘-click with link underline, ⌃⌘J), Quick Help on hover (signature, `//`
   doc comments, kind and line), scope-aware completion and members after
   `.` / `->`.
+- Hovering a keyword, built-in type or block tag explains what it does and how
+  it works, with an example (src/language/fractal/keywords.ts; the tests
+  compile every example and require an entry for each grammar keyword).
 - Doc comments are `///` (the compiler's convention; the standard library
   uses them). The compiler gives each definition's as `doc` in `--symbols`,
   so Quick Help and completion show it for any file and the library; a

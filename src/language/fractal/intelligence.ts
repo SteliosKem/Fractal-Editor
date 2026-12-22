@@ -13,6 +13,7 @@ import {
 } from "@codemirror/view";
 import { docComment, layoutOf, projectSymbolAt, projectSymbols, references, signature, symbolAt, type ClassLayout, type ProjectSymbol } from "./symbols";
 import { librarySource } from "./std-library";
+import { keywordAt, type KeywordAt } from "./keywords";
 import type { CompilerDefinition } from "./compiler-symbols";
 import {
   compilerDefinitionIn,
@@ -262,8 +263,33 @@ function compilerHelp(view: EditorView, name: NameEntry) {
   return dom;
 }
 
+/** Quick Help for a keyword: what it does, how it works and an example. */
+function keywordHelp(view: EditorView, { from, word, help }: KeywordAt) {
+  const dom = document.createElement("div");
+  dom.className = "cm-quick-help cm-keyword-help";
+  const add = (tag: string, className: string, text: string) => {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.textContent = text;
+    dom.append(el);
+  };
+  add("code", "cm-keyword-help-word", word);
+  add("div", "cm-quick-help-doc", help.what);
+  add("div", "cm-quick-help-doc", help.how);
+  if (help.example) add("code", "cm-keyword-help-example", help.example);
+  // `this` has a type too.
+  const type = word === "this" ? compilerNameAt(view.state, from)?.type : undefined;
+  if (type) add("div", "cm-quick-help-where", `Here: ${type}`);
+  add("div", "cm-quick-help-where", help.title);
+  return dom;
+}
+
 const quickHelp = hoverTooltip(
-  (view, pos) => {
+  (view, pos, side) => {
+    const keyword = keywordAt(view.state, pos, side);
+    if (keyword) {
+      return { pos: keyword.from, end: keyword.to, above: true, create: () => ({ dom: keywordHelp(view, keyword) }) };
+    }
     const name = compilerNameAt(view.state, pos);
     if (name && (name.definition || name.type)) {
       return { pos: name.from, end: name.to, above: true, create: () => ({ dom: compilerHelp(view, name) }) };

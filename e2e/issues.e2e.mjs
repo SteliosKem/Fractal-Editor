@@ -1177,6 +1177,11 @@ try {
       assert.match(vec, /16 bytes, aligned to 8/);
       assert.match(vec, /\+0\s*x/);
       assert.match(vec, /\+8\s*y/);
+      // A keyword explains itself, with an example.
+      const ret = await hoverWord("return");
+      assert.match(ret, /Ends the function and gives its value back/);
+      assert.match(ret, /fn largest/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/keyword-help.png` });
       // ⌘-click on square opens square.frc.
       await fresh.mouse.move(5, 5);
       const at = await fresh.evaluate(() => {
