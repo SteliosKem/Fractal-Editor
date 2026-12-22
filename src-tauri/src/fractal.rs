@@ -56,6 +56,10 @@ pub struct Diagnostic {
     /// The compiler pass that reported it (lexer, parser, analyzer, codegen).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stage: Option<String>,
+    /// The compiler's error code (E0010, W0001); `Fractal explain <code>`
+    /// says what it means.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<String>,
     /// Related places, e.g. where a name was first defined.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) notes: Vec<Note>,
@@ -277,6 +281,8 @@ pub fn usable_compiler(setting: &str, dirs: &[PathBuf]) -> Result<PathBuf, Strin
 static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
 /// `file:line:col:  ` (1-based column, current compilers) or the older
 /// `file line:col:  ` (0-based column).
+static HEADING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(Error|Warning)(?:\[([EW]\d+)\])?: (.*)$").unwrap());
 static LOCATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.*?)([: ])(\d+):(\d+):  ").unwrap());
 
@@ -292,13 +298,17 @@ pub fn parse_output(output: &str, source: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
 
     for (i, line) in lines.iter().enumerate() {
-        let (severity, message) = if let Some(m) = line.strip_prefix("Error: ") {
-            (Severity::Error, m)
-        } else if let Some(m) = line.strip_prefix("Warning: ") {
-            (Severity::Warning, m)
-        } else {
+        // "Error: message", or with a code "Error[E0010]: message".
+        let Some(heading) = HEADING.captures(line) else {
             continue;
         };
+        let severity = if &heading[1] == "Error" {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        let code = heading.get(2).map(|c| c.as_str().to_string());
+        let message = heading.get(3).map_or("", |m| m.as_str());
         let Some(location) = lines.get(i + 1).and_then(|l| LOCATION.captures(l)) else {
             continue; // an error without a position (e.g. a missing file)
         };
@@ -328,6 +338,7 @@ pub fn parse_output(output: &str, source: &str) -> Vec<Diagnostic> {
             col: utf16_len(&text[..start]),
             len: utf16_len(&text[start..end]),
             stage: None,
+            code,
             notes: Vec::new(),
         });
     }
@@ -351,6 +362,8 @@ pub(crate) struct JsonDiagnostic {
     pub(crate) message: String,
     #[serde(default)]
     pub(crate) stage: Option<String>,
+    #[serde(default)]
+    pub(crate) code: Option<String>,
     #[serde(default)]
     pub(crate) file: Option<String>,
     #[serde(default)]
@@ -452,6 +465,7 @@ fn parse_json(stdout: &str, source: &str, file_name: &str) -> Option<(bool, Vec<
             col,
             len,
             stage: d.stage,
+            code: d.code,
             notes,
         });
     }
@@ -876,28 +890,54 @@ pub async fn fractal_explore(
     .map_err(|e| e.to_string())
 }
 
-/// Where to build a single .frc file (outside the user's folders): a
-/// folder per source file in the app's cache.
-#[tauri::command]
-pub fn fractal_build_dir<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    path: PathBuf,
+/// Where a single .frc file is built (outside the user's folders): a folder
+/// per source file in the app's cache.
+fn single_file_build_dir<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    path: &Path,
 ) -> Result<PathBuf, String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     use tauri::Manager;
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
-    let stem = check_file_name(Some(&path))
+    let stem = check_file_name(Some(path))
         .trim_end_matches(".frc")
         .to_string();
-    let dir = app
+    Ok(app
         .path()
         .app_cache_dir()
         .map_err(|e| e.to_string())?
         .join("builds")
-        .join(format!("{stem}-{:016x}", hasher.finish()));
+        .join(format!("{stem}-{:016x}", hasher.finish())))
+}
+
+/// Where to build a single .frc file (created if needed).
+#[tauri::command]
+pub fn fractal_build_dir<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: PathBuf,
+) -> Result<PathBuf, String> {
+    let dir = single_file_build_dir(&app, &path)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+/// Product › Clean Build Folder: delete what was built for a project
+/// (`root`) or a single file (`file`). Returns the deleted folder, or
+/// `None` if nothing was built.
+#[tauri::command]
+pub fn fractal_clean_build<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    root: Option<PathBuf>,
+    file: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    match (root, file) {
+        (Some(root), _) => crate::fractal_project::clean_project(&root),
+        (None, Some(file)) => {
+            crate::fractal_project::remove_build_dir(&single_file_build_dir(&app, &file)?)
+        }
+        (None, None) => Err("Nothing to clean: open a project or a Fractal file.".into()),
+    }
 }
 
 /// Which compiler this setting would use, or why none (for the settings window).
@@ -998,9 +1038,70 @@ pub async fn fractal_std_library(setting: String) -> Vec<LibraryFile> {
     .unwrap_or_default()
 }
 
+/// What an error code means (`Fractal explain <code> --json`).
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct Explanation {
+    pub(crate) code: String,
+    pub(crate) title: String,
+    pub(crate) explanation: String,
+}
+
+static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[EWew]\d{1,4}$").unwrap());
+
+/// Ask `compiler` what `code` (E0010, W0001) means.
+pub fn explain_code(compiler: &Path, code: &str) -> Result<Explanation, String> {
+    if !CODE.is_match(code) {
+        return Err(format!(
+            "'{code}' isn't an error code (like E0010 or W0001)."
+        ));
+    }
+    let out = crate::env::command(compiler)
+        .args(["explain", code, "--json"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Couldn't run the compiler: {e}"))?;
+    match serde_json::from_slice::<Explanation>(&out.stdout) {
+        Ok(found) if out.status.success() => Ok(found),
+        _ if out.stdout.is_empty() || !out.status.success() => Err(format!(
+            "The compiler has no explanation for {code} (an older compiler explains no codes)."
+        )),
+        _ => Err("The compiler's explanation couldn't be read.".into()),
+    }
+}
+
+/// What an error code means, from the compiler this setting uses.
+#[tauri::command]
+pub async fn fractal_explain(setting: String, code: String) -> Result<Explanation, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let compiler = usable_compiler(&setting, &search_dirs())?;
+        explain_code(&compiler, &code)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explains_only_codes() {
+        let err = explain_code(Path::new("no-such-compiler"), "rm -rf").unwrap_err();
+        assert!(err.contains("isn't an error code"), "{err}");
+    }
+
+    /// With the real compiler (FRACTAL_COMPILER).
+    #[test]
+    fn explains_a_code_with_the_compiler() {
+        let Ok(compiler) = std::env::var("FRACTAL_COMPILER") else {
+            return;
+        };
+        let found = explain_code(Path::new(&compiler), "e10").unwrap();
+        assert_eq!(found.code, "E0010");
+        assert!(!found.explanation.is_empty());
+        assert!(explain_code(Path::new(&compiler), "E9999").is_err());
+    }
 
     const SAMPLE: &str = "\x1b[91m\x1b[4mError\x1b[24m: \x1b[0m\x1b[97mExpected ';'\x1b[0m\n\
         main.frc 3:12:      let x = 5\x1b[91mreturn\x1b[0m\n\
@@ -1024,6 +1125,7 @@ mod tests {
                     col: 12,
                     len: 5,
                     stage: None,
+                    code: None,
                     notes: Vec::new(),
                 },
                 Diagnostic {
@@ -1033,10 +1135,26 @@ mod tests {
                     col: 4,
                     len: 1,
                     stage: None,
+                    code: None,
                     notes: Vec::new(),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn reads_error_codes_in_text() {
+        let output = "Error[E0010]: Undefined name 'y'\n\
+            main.frc:2:9:      y;\n\
+            \x20                  ^\n\
+            Warning[W0001]: Unused expression\n\
+            main.frc:2:5:  y;\n\
+            \x20              ^\n";
+        let diagnostics = parse_output(output, "fn f() {\n    y;\n}\n");
+        let codes: Vec<_> = diagnostics.iter().map(|d| d.code.as_deref()).collect();
+        assert_eq!(codes, [Some("E0010"), Some("W0001")]);
+        assert_eq!(diagnostics[0].message, "Undefined name 'y'");
+        assert_eq!(diagnostics[1].severity, Severity::Warning);
     }
 
     /// Captured from the compiler (Fractal-1 build, July 2026) on a small file.
@@ -1083,7 +1201,7 @@ mod tests {
     }
 
     /// Captured from the compiler (Fractal-1 with --json, December 2026).
-    const JSON_NOTE: &str = r#"{"version": 1, "success": false, "errorCount": 1, "warningCount": 0, "output": null, "diagnostics": [{"severity": "error", "stage": "analyzer", "message": "Variable 'x' is already defined in local scope", "file": "/tmp/x/main.frc", "range": {"start": {"line": 4, "column": 9, "offset": 49}, "end": {"line": 4, "column": 10, "offset": 50}}, "sourceLine": "    let x = 2;", "notes": [{"message": "'x' was first defined here", "file": "/tmp/x/main.frc", "range": {"start": {"line": 3, "column": 9, "offset": 34}, "end": {"line": 3, "column": 10, "offset": 35}}, "sourceLine": "    let x = 1;"}]}]}"#;
+    const JSON_NOTE: &str = r#"{"version": 1, "success": false, "errorCount": 1, "warningCount": 0, "output": null, "diagnostics": [{"severity": "error", "stage": "analyzer", "code": "E0012", "message": "Variable 'x' is already defined in local scope", "file": "/tmp/x/main.frc", "range": {"start": {"line": 4, "column": 9, "offset": 49}, "end": {"line": 4, "column": 10, "offset": 50}}, "sourceLine": "    let x = 2;", "notes": [{"message": "'x' was first defined here", "file": "/tmp/x/main.frc", "range": {"start": {"line": 3, "column": 9, "offset": 34}, "end": {"line": 3, "column": 10, "offset": 35}}, "sourceLine": "    let x = 1;"}]}]}"#;
     const JSON_SOURCE: &str = "<define>\nfn main(): i32 {\n    let x = 1;\n    let x = 2;\n    x;\n    return undefinedName;\n}\n<!define>\n";
 
     #[test]
@@ -1099,6 +1217,7 @@ mod tests {
                 col: 8,
                 len: 1,
                 stage: Some("analyzer".into()),
+                code: Some("E0012".into()),
                 notes: vec![Note {
                     message: "'x' was first defined here".into(),
                     line: 3,
@@ -1175,6 +1294,7 @@ mod tests {
                     col: 4,
                     len: 1,
                     stage: None,
+                    code: None,
                     notes: Vec::new(),
                 },
                 Diagnostic {
@@ -1184,6 +1304,7 @@ mod tests {
                     col: 11,
                     len: 13,
                     stage: None,
+                    code: None,
                     notes: Vec::new(),
                 },
             ]

@@ -56,11 +56,13 @@ export interface ValueNode {
   type: string;
   value: string;
   children?: () => Promise<ValueNode[]>;
+  /** A number, bool or plain enum in memory: where it is, so it can be set (see encodeValue). */
+  editable?: { address: bigint; type: Type };
 }
 
 // ---------- Types ----------
 
-type Type =
+export type Type =
   | { kind: "int"; name: string; signed: boolean }
   | { kind: "bool" }
   | { kind: "float"; bits: 32 | 64 }
@@ -175,20 +177,21 @@ export async function decode(
 ): Promise<ValueNode> {
   const type = typeText(t);
   const node = (value: string, children?: () => Promise<ValueNode[]>): ValueNode => ({ name, type, value, ...(children ? { children } : {}) });
+  const editable = (value: string): ValueNode => ({ ...node(value), editable: { address, type: t } });
   switch (t.kind) {
     case "int": {
       const n = readInt(bytes, offset, intSize(t.name), t.signed);
       // A u8 is usually a character: show it too ('A').
-      if (t.name === "u8" && n >= 32n && n < 127n) return node(`${n} '${String.fromCharCode(Number(n))}'`);
-      return node(n.toString());
+      if (t.name === "u8" && n >= 32n && n < 127n) return editable(`${n} '${String.fromCharCode(Number(n))}'`);
+      return editable(n.toString());
     }
     case "float": {
       const view = new DataView(bytes.buffer, bytes.byteOffset + offset, t.bits / 8);
       const value = t.bits === 32 ? view.getFloat32(0, true) : view.getFloat64(0, true);
-      return node(t.bits === 32 ? String(Math.fround(value)) : String(value));
+      return editable(t.bits === 32 ? String(Math.fround(value)) : String(value));
     }
     case "bool":
-      return node(readInt(bytes, offset, 4, false) !== 0n ? "true" : "false");
+      return editable(readInt(bytes, offset, 4, false) !== 0n ? "true" : "false");
     case "str": {
       const pointer = readInt(bytes, offset, 8, false);
       return node((await readString(pointer, read)) ?? (pointer === 0n ? "null" : hex(pointer)));
@@ -226,6 +229,8 @@ export async function decode(
         const variant = variants.find((v) => v.value === tag);
         const label = variant ? `${t.name}.${variant.name}` : `${t.name}(${tag})`;
         const layout = variant?.carries ? types.enumLayout(t.name) : null;
+        // A plain enum (no variant carries a value) is just its tag: it can be set.
+        if (!variants.some((v) => v.carries)) return editable(label);
         if (!variant?.carries || !layout || layout.fields.length < 2) return node(label);
         const carried = parseType(variant.carries);
         const at = offset + layout.fields[1].offset;
@@ -245,6 +250,60 @@ export async function decode(
     default:
       return node("");
   }
+}
+
+// ---------- Setting values ----------
+
+/**
+ * The bytes to write for `text` as a value of `t` (little-endian, as the
+ * compiler lays it out). Numbers as written in Fractal (`-3`, `0xff`,
+ * `1.5`), `'A'` for a u8, `true` / `false`, an enum's variant (`Red` or
+ * `Color.Red`). Throws with the reason when it can't be one.
+ */
+export function encodeValue(text: string, t: Type, types: TypeSource): Uint8Array {
+  const s = text.trim();
+  const int = (n: bigint, size: number, signed: boolean) => {
+    const bits = BigInt(size * 8);
+    const min = signed ? -(1n << (bits - 1n)) : 0n;
+    const max = signed ? (1n << (bits - 1n)) - 1n : (1n << bits) - 1n;
+    if (n < min || n > max) throw new Error(`${n} doesn't fit in ${typeText(t)} (${min} to ${max})`);
+    const out = new Uint8Array(size);
+    let v = BigInt.asUintN(size * 8, n);
+    for (let i = 0; i < size; i++, v >>= 8n) out[i] = Number(v & 0xffn);
+    return out;
+  };
+  switch (t.kind) {
+    case "int": {
+      const char = /^'(.)'$/u.exec(s);
+      if (char && char[1].codePointAt(0)! < 128) return int(BigInt(char[1].codePointAt(0)!), intSize(t.name), t.signed);
+      const m = /^(-)?(0x[0-9a-f]+|0b[01]+|\d+)$/i.exec(s.replace(/_/g, ""));
+      if (!m) throw new Error(`“${s}” isn't a whole number`);
+      const n = BigInt(m[2]);
+      return int(m[1] ? -n : n, intSize(t.name), t.signed);
+    }
+    case "bool":
+      if (s === "true" || s === "1") return int(1n, 4, false);
+      if (s === "false" || s === "0") return int(0n, 4, false);
+      throw new Error(`a bool is true or false, not “${s}”`);
+    case "float": {
+      const n = s === "" ? NaN : Number(s);
+      if (!Number.isFinite(n)) throw new Error(`“${s}” isn't a number`);
+      const out = new Uint8Array(t.bits / 8);
+      const view = new DataView(out.buffer);
+      if (t.bits === 32) view.setFloat32(0, n, true);
+      else view.setFloat64(0, n, true);
+      return out;
+    }
+    case "named": {
+      const variants = types.enumVariants(t.name);
+      if (!variants || variants.some((v) => v.carries)) break;
+      const name = s.startsWith(`${t.name}.`) ? s.slice(t.name.length + 1) : s;
+      const variant = variants.find((v) => v.name === name);
+      if (!variant) throw new Error(`${t.name} has no variant “${name}” (${variants.map((v) => v.name).join(", ")})`);
+      return int(BigInt(variant.value), 4, true);
+    }
+  }
+  throw new Error(`a ${typeText(t)} can't be set here`);
 }
 
 /**

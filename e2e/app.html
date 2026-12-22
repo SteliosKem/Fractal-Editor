@@ -339,6 +339,30 @@
       </form>
     </div>
 
+    <div id="build-settings" hidden>
+      <form class="np-card" role="dialog" autocomplete="off" aria-labelledby="bs-title">
+        <h2 id="bs-title">Build Settings</h2>
+        <label class="np-row"><span>Architecture</span><select id="bs-arch" class="bs-select"></select></label>
+        <div class="np-row"><span></span><label class="prompt-check"><input id="bs-std" type="checkbox" /> Standard library</label></div>
+        <div class="np-row"><span>Build folder</span><span id="bs-build" class="np-path"></span></div>
+        <div id="bs-note" class="np-preview"></div>
+        <div class="np-buttons">
+          <button type="button" id="bs-cancel">Cancel</button>
+          <button type="submit" id="bs-ok" class="primary">Save</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="explain" hidden>
+      <div class="np-card explain-card" role="dialog" aria-labelledby="explain-title">
+        <h2 id="explain-title"></h2>
+        <pre id="explain-body"></pre>
+        <div class="np-buttons">
+          <button type="button" id="explain-done" class="primary">Done</button>
+        </div>
+      </div>
+    </div>
+
     <div id="drop-overlay" hidden>
       <div class="drop-label">Drop to Open</div>
     </div>

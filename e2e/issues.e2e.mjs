@@ -39,7 +39,9 @@ async function hover(selector) {
 const shot = (name) => process.env.E2E_SHOTS && page.screenshot({ path: `${process.env.E2E_SHOTS}/${name}.png` });
 
 let failed = false;
+/** E2E_ONLY=<text>: run only the checks whose name contains it (for working on one). */
 async function check(name, fn) {
+  if (process.env.E2E_ONLY && !name.includes(process.env.E2E_ONLY)) return;
   try {
     await fn();
     console.log(`✓ ${name}`);
@@ -76,6 +78,24 @@ try {
     assert.equal(await row.locator(".issue-message").textContent(), "Undefined name 'undefinedName'");
     assert.equal(await row.locator(".issue-where").textContent(), "4:12");
     assert.equal(await page.locator(".nav-badge.issues").textContent(), "1");
+  });
+  await check("an issue's error code shows what it means", async () => {
+    const code = page.locator(".issue-row .issue-code").first();
+    assert.equal(await code.textContent(), "E0010");
+    await code.click();
+    await page.waitForSelector("#explain:not([hidden])");
+    await page.waitForFunction(() => document.getElementById("explain-title")?.textContent === "E0010: Undefined name");
+    assert.match(await page.locator("#explain-body").textContent(), /isn't a variable/);
+    await page.keyboard.press("Escape");
+    assert.ok(await page.locator("#explain").isHidden());
+  });
+  await check("hovering an issue offers to explain its code", async () => {
+    const texts = await hover(".cm-lintRange-error");
+    assert.ok(texts.some((t) => t.includes("Fractal · E0010") || t.includes("E0010")), texts.join(" | "));
+    await page.locator(".cm-tooltip .cm-diagnosticAction", { hasText: "Explain E0010" }).first().click();
+    await page.waitForSelector("#explain:not([hidden])");
+    await page.click("#explain-done");
+    assert.ok(await page.locator("#explain").isHidden());
   });
   await check("the console lists issues as file:line:col lines", async () => {
     await page.evaluate(() => window.__test.emit("menu", "toggle-console"));
@@ -425,7 +445,7 @@ try {
     await page.click(".fb-toggle"); // hide Replace again for later runs
     await page.press(".find-bar .fb-input", "Escape");
     await page.waitForSelector(".find-bar", { state: "detached" });
-    await page.keyboard.press("Meta+z"); // put i32 back
+    await page.keyboard.press("ControlOrMeta+z"); // put i32 back
   });
 
   await check("the navigator buttons sit beside the window buttons, and move left in full screen", async () => {
@@ -471,7 +491,7 @@ try {
     // …the closed one was written on disk.
     assert.ok((await page.evaluate(() => window.__test.commands)).includes("replace /p/other.frc 2"));
     await page.waitForFunction(() => document.querySelector("#find-summary").textContent === "No results");
-    await page.keyboard.press("Meta+z"); // undo in the editor puts it back
+    await page.keyboard.press("ControlOrMeta+z"); // undo in the editor puts it back
   });
 
   await check("a launch with nothing to open shows the welcome screen; New Project creates and opens one", async () => {
@@ -563,7 +583,7 @@ try {
       await fresh.waitForSelector(".cm-git-modified", { state: "detached" });
       assert.match(await fresh.locator(".cm-content").textContent(), /return 0;/);
       await fresh.click(".cm-content");
-      await fresh.keyboard.press("Meta+z"); // the revert is undoable
+      await fresh.keyboard.press("ControlOrMeta+z"); // the revert is undoable
       await fresh.waitForSelector(".cm-git-modified");
 
       // Side by side: last commit on the left, working copy on the right.
@@ -1098,7 +1118,7 @@ try {
 
       // Fix main.frc's error in the editor: its badge goes, totals follow.
       await fresh.locator(".cm-content").click();
-      await fresh.keyboard.press("Meta+a");
+      await fresh.keyboard.press("ControlOrMeta+a");
       await fresh.keyboard.type("<define>\nfn main(): i32 {\n    return 0;\n}\n<!define>\n");
       await fresh.waitForSelector('.tree-row[data-path="/p/main.frc"] .issue-badge', { state: "detached", timeout: 8000 });
       await fresh.waitForFunction(() => /1 error, 1 warning in this folder/.test(document.querySelector('.tree-row[data-path="/p"] .issue-badge')?.title ?? ""));
@@ -1184,6 +1204,7 @@ try {
       const v = await hoverWord("v");
       assert.match(v, /let v: Vec/);
       assert.match(v, /Local · line 1/);
+      assert.match(v, /The vector we square\./, "the compiler's /// doc");
       // Call Hierarchy on `square(…)`: app.frc's code calls it; clicking the caller shows the call.
       const squareAt = await fresh.evaluate(() => {
         const line = document.querySelectorAll("#editor .cm-content .cm-line")[1];
@@ -1315,6 +1336,36 @@ try {
       await fresh.click(".tab >> text=app.frc");
       await fresh.waitForFunction(() => /app\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
       assert.equal(await docText(), "let v = Point { width: 3 };\nreturn square(v.width);\n");
+
+      // Renaming square() — square.frc's code — renames the file and its calls.
+      await fresh.waitForFunction(() => window.__test.projectChecks.length > 0);
+      await fresh.waitForTimeout(800); // the check after the edits
+      const callAt = await fresh.evaluate(() => {
+        const line = document.querySelectorAll("#editor .cm-content .cm-line")[1];
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const i = n.textContent.indexOf("square");
+          if (i < 0) continue;
+          const range = document.createRange();
+          range.setStart(n, i);
+          range.setEnd(n, i + 1);
+          const r = range.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }
+        return null;
+      });
+      await fresh.mouse.click(callAt.x, callAt.y);
+      await fresh.evaluate(() => window.__test.emit("menu", "rename-symbol"));
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      assert.equal(await fresh.locator("#prompt-title").textContent(), "Rename “square” and square.frc");
+      await fresh.fill("#prompt-input", "squared");
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForFunction(() => window.__test.renamed.length === 1);
+      assert.deepEqual(await fresh.evaluate(() => window.__test.renamed), [["/q/src/square.frc", "/q/src/squared.frc"]]);
+      await fresh.waitForFunction(() => document.querySelector("#editor .cm-content").textContent.includes("squared("));
+      assert.equal(await docText(), "let v = Point { width: 3 };\nreturn squared(v.width);\n");
+      assert.ok(await fresh.locator(".tab", { hasText: "squared.frc" }).count(), "the open tab follows the file");
+      assert.match(await fresh.locator(".tab", { hasText: "squared.frc" }).textContent(), /squared\.frc/);
     } finally {
       await fresh.close();
     }
@@ -1346,6 +1397,21 @@ try {
       assert.deepEqual(await fresh.locator(".debug-frame .debug-frame-name").allTextContents(), ["main", "start"]);
       await fresh.waitForSelector(".debug-var");
       assert.deepEqual(await fresh.locator(".debug-var").allTextContents(), ["x5i32"]);
+      // Double-click a value to change it: the program's memory is written and read again.
+      await fresh.locator(".debug-var-value.editable", { hasText: "5" }).first().dblclick();
+      // Enter, as the field's keydown sees it (the field goes away on Enter).
+      const enterValue = () => fresh.evaluate(() => void document.querySelector(".debug-value-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      await fresh.fill(".debug-value-input", "9");
+      await enterValue();
+      await fresh.waitForFunction(() => document.querySelector(".debug-var")?.textContent === "x9i32");
+      const written = (await fresh.evaluate(() => window.__test.debugRequests)).filter(([c]) => c === "writeMemory");
+      assert.deepEqual(written.map(([, a]) => [a.memoryReference, atob(a.data).charCodeAt(0)]), [["0x6ffc", 9]]);
+      // Something that isn't an i32: says why, and nothing is written.
+      await fresh.locator(".debug-var-value.editable", { hasText: "9" }).first().dblclick();
+      await fresh.fill(".debug-value-input", "x");
+      await enterValue();
+      await fresh.waitForFunction(() => window.__test.dialogs.some((d) => /isn't a whole number/.test(d)));
+      assert.equal((await fresh.evaluate(() => window.__test.debugRequests)).filter(([c]) => c === "writeMemory").length, 1);
       if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/debugger.png` });
       // Step over: the next line.
       await fresh.evaluate(() => window.__test.emit("menu", "debug-step-over"));
@@ -1487,6 +1553,48 @@ try {
     }
   });
 
+  await check("Build Settings and Clean Build Folder in a project", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1300, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eProject = true;
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForFunction(() => /app\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      await fresh.evaluate(() => window.__test.emit("menu", "build-settings"));
+      await fresh.waitForSelector("#build-settings:not([hidden])");
+      assert.equal(await fresh.locator("#bs-title").textContent(), "Build Settings — app");
+      assert.equal(await fresh.locator("#bs-arch").inputValue(), "x86_64-intel-win");
+      assert.equal(await fresh.locator("#bs-build").textContent(), "/q/build/intermediate");
+      // The other architecture: a note says the program won't run here (unless the page says it's that computer).
+      await fresh.selectOption("#bs-arch", "x86_64-intel-mac");
+      const windowsHost = await fresh.evaluate(() => navigator.userAgent.includes("Windows"));
+      assert.equal(/won't run on this computer/.test(await fresh.locator("#bs-note").textContent()), windowsHost);
+      await fresh.selectOption("#bs-arch", "x86_64-intel-win");
+      assert.equal(/won't run on this computer/.test(await fresh.locator("#bs-note").textContent()), !windowsHost);
+      await fresh.selectOption("#bs-arch", "x86_64-intel-mac");
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/build-settings.png` });
+      await fresh.click("#bs-ok");
+      await fresh.waitForFunction(() => window.__test.configured.length === 1);
+      assert.deepEqual(await fresh.evaluate(() => window.__test.configured), [{ architecture: "x86_64-intel-mac", std: null }]);
+      assert.ok(await fresh.locator("#build-settings").isHidden());
+      // Esc cancels without saving.
+      await fresh.evaluate(() => window.__test.emit("menu", "build-settings"));
+      await fresh.waitForSelector("#build-settings:not([hidden])");
+      assert.equal(await fresh.locator("#bs-arch").inputValue(), "x86_64-intel-mac");
+      await fresh.keyboard.press("Escape");
+      assert.ok(await fresh.locator("#build-settings").isHidden());
+      assert.equal((await fresh.evaluate(() => window.__test.configured)).length, 1);
+
+      await fresh.evaluate(() => window.__test.emit("menu", "clean-build"));
+      await fresh.waitForFunction(() => window.__test.cleans.length === 1);
+      assert.deepEqual(await fresh.evaluate(() => window.__test.cleans), [{ root: "/q", file: null }]);
+    } finally {
+      await fresh.close();
+    }
+  });
+
   await check("Compiler Explorer in a project: the whole project compiled, this file's lines", async () => {
     const fresh = await browser.newPage({ viewport: { width: 1300, height: 700 } });
     fresh.on("pageerror", (e) => pageErrors.push(e.message));
@@ -1556,7 +1664,7 @@ try {
 
       // A program that compiles: its assembly, function by function.
       await fresh.locator(".cm-content").first().click();
-      await fresh.keyboard.press("Meta+a");
+      await fresh.keyboard.press("ControlOrMeta+a");
       await fresh.keyboard.type("<define>\nfn add(a: i32): i32 {\n    return a;\n}\nfn main(): i32 {\n    return add(1);\n}\n<!define>\n");
       await fresh.waitForFunction(() => /_main:/.test(document.querySelector("#explorer-body")?.textContent ?? ""));
       assert.equal(await fresh.locator("#explorer-note").isHidden(), true);
@@ -1626,7 +1734,7 @@ try {
     const first = page.locator(".cp-item").first();
     assert.equal(await first.locator(".cp-title").textContent(), "Toggle Navigator");
     assert.equal(await first.locator(".cp-path").textContent(), "View");
-    assert.equal(await first.locator(".cp-keys").textContent(), "⌘0");
+    assert.equal(await first.locator(".cp-keys").textContent(), process.platform === "darwin" ? "⌘0" : "Ctrl+0"); // the platform's way
     await shot("palette");
     const hidden = () => page.evaluate(() => document.getElementById("app").classList.contains("sidebar-hidden"));
     const before = await hidden();

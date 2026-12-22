@@ -237,10 +237,10 @@ function compilerHelp(view: EditorView, name: NameEntry) {
   code.textContent = d ? describeDefinition(d) : `${view.state.sliceDoc(name.from, name.to)}: ${name.type}`;
   dom.append(code);
   if (d) {
-    // Documentation comments come from the source when it's this file.
+    // Documentation: the compiler's (`///`), else the comment above it in the source.
     const local = symbolAt(view.state, name.from);
     const other = local ? undefined : projectSymbolFor(d);
-    const doc = local && local.symbol.name === d.name ? docComment(view.state, local.symbol) : (other?.doc ?? "");
+    const doc = d.doc ?? (local && local.symbol.name === d.name ? docComment(view.state, local.symbol) : (other?.doc ?? ""));
     if (doc) {
       const text = document.createElement("div");
       text.className = "cm-quick-help-doc";
@@ -399,8 +399,10 @@ const bannerTooltip = hoverTooltip((view, pos, side) => {
       }
       const actions = found.flatMap((d) => d.actions ?? []);
       const fix = actions.find((a) => a.name === "Fix with Claude");
-      // The compiler's own fixes (e.g. Add Missing Arms) come first.
-      const own = actions.filter((a) => a.name !== "Fix with Claude");
+      // The compiler's own fixes (e.g. Add Missing Arms) come first; what an error code means, last.
+      const isExplain = (a: { name: string }) => a.name.startsWith("Explain ");
+      const own = actions.filter((a) => a.name !== "Fix with Claude" && !isExplain(a));
+      const explain = [...new Map(actions.filter(isExplain).map((a) => [a.name, a])).values()];
       const footer = document.createElement("li");
       footer.className = "cm-issue-actions";
       const button = (label: string, apply: () => void, primary = false) => {
@@ -415,6 +417,7 @@ const bannerTooltip = hoverTooltip((view, pos, side) => {
       };
       for (const a of own) button(a.name, () => a.apply(view, line.from, line.to), true);
       if (fix) button(found.length > 1 ? "Fix All with Claude" : "Fix with Claude", () => fix.apply(view, line.from, line.to), !own.length);
+      for (const a of explain) button(a.name, () => a.apply(view, line.from, line.to));
       if (footer.childElementCount) list.append(footer);
       return { dom: list };
     },

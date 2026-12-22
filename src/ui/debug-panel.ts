@@ -11,11 +11,15 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
  */
 export class DebugPanel {
   private expanded = new Set<string>();
+  /** A value is being edited: redraws wait until it's done (they'd remove the field). */
+  private editing = false;
+  private redraw = false;
 
-  /** `saveWatches`: the watch expressions changed (to keep them). */
+  /** `saveWatches`: the watch expressions changed (to keep them); `problem`: say why a value couldn't be set. */
   constructor(
     private session: DebugSession,
     private saveWatches: (watches: string[]) => void = () => {},
+    private problem: (text: string) => void = () => {},
   ) {
     const controls: [string, Parameters<typeof icon>[0], () => unknown][] = [
       ["debug-continue", "debugContinue", () => (session.state === "running" ? session.pause() : session.continue())],
@@ -34,6 +38,10 @@ export class DebugPanel {
 
   /** Redraw from the session's state. */
   render() {
+    if (this.editing) {
+      this.redraw = true;
+      return;
+    }
     const s = this.session;
     const stopped = s.state === "stopped";
     const running = s.state === "running";
@@ -135,6 +143,42 @@ export class DebugPanel {
     into.append(input);
   }
 
+  /** Change a value in place: Enter sets it, Escape (or leaving) cancels. */
+  private editValue(node: ValueNode, value: HTMLElement) {
+    if (this.session.state !== "stopped") return;
+    const input = document.createElement("input");
+    input.className = "debug-value-input";
+    input.spellcheck = false;
+    // A u8 shows its character too (65 'A'): edit the number.
+    input.value = node.value.replace(/ '.*'$/, "");
+    input.setAttribute("aria-label", `New value of ${node.name}`);
+    value.replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    this.editing = true;
+    const finish = (text: string | null) => {
+      if (done) return;
+      done = true;
+      this.editing = false;
+      input.replaceWith(value);
+      if (this.redraw) {
+        this.redraw = false;
+        this.render();
+      }
+      if (text === null || text.trim() === input.defaultValue) return;
+      void this.session.setValue(node, text).catch((e) => this.problem(e instanceof Error ? e.message : String(e)));
+    };
+    input.defaultValue = input.value;
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") finish(input.value);
+      else if (e.key === "Escape") finish(null);
+    });
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("blur", () => finish(null));
+  }
+
   private errorRow(expression: string, error: string) {
     const box = document.createElement("div");
     const row = document.createElement("div");
@@ -172,6 +216,14 @@ export class DebugPanel {
     type.textContent = node.type;
     row.append(toggle, name, value, type);
     box.append(row);
+    if (node.editable) {
+      value.classList.add("editable");
+      value.title = "Double-click to change";
+      value.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        this.editValue(node, value);
+      });
+    }
     if (!node.children) return box;
     const open = this.expanded.has(key);
     toggle.classList.toggle("open", open);

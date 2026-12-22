@@ -224,7 +224,7 @@ function visibleNames(context: CompletionContext): Completion[] {
     const type = LIBRARY_KINDS[d.kind];
     if (!type || d.container || seen.has(d.name) || d.name.includes(".")) continue;
     seen.add(d.name);
-    options.push({ label: d.name, type, detail: describeDefinition(d), boost: -2 });
+    options.push({ label: d.name, type, detail: describeDefinition(d), info: d.doc, boost: -2 });
   }
   return options;
 }

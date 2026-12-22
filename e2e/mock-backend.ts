@@ -34,6 +34,11 @@ interface TestHooks {
   debugRequests: [string, any][];
   /** The project's "Std" as the editor set it (fractal_project_set_std). */
   stdSet: boolean[];
+  /** Build settings the editor saved (fractal_project_configure), and Clean Build Folder requests. */
+  configured: { architecture: string | null; std: boolean | null }[];
+  cleans: { root: string | null; file: string | null }[];
+  /** Files renamed (rename_path): [from, to]. */
+  renamed: [string, string][];
   /** Window buttons pressed (minimize, toggle_maximize, close). */
   windowCalls: string[];
 }
@@ -52,6 +57,9 @@ const hooks: TestHooks = {
   projectChecks: [],
   debugRequests: [],
   stdSet: [],
+  configured: [],
+  cleans: [],
+  renamed: [],
   windowCalls: [],
   searches: [],
   settings: (patch) => emit("settings-changed", { ...defaultSettings, ...patch }),
@@ -109,6 +117,8 @@ const DEBUG_MAP = {
   globals: [],
 };
 const RBP = 0x7000;
+/** The program's memory: x = 5 at [rbp - 4]; everything else is 0. */
+const debugMemory = new Map<number, number>([[RBP - 4, 5]]);
 let debugLine = 0;
 let launched: (() => void) | null = null;
 let debugBreakpoints: number[] = [];
@@ -143,11 +153,15 @@ function debugRequest(command: string, args: any): unknown {
       };
     case "evaluate":
       return { result: "0x" + RBP.toString(16) };
+    case "writeMemory": {
+      const address = Number(args.memoryReference);
+      [...atob(args.data)].forEach((c, i) => debugMemory.set(address + i, c.charCodeAt(0)));
+      return { bytesWritten: atob(args.data).length };
+    }
     case "readMemory": {
-      // x = 5 at [rbp - 4]; everything else is 0.
       const address = Number(args.memoryReference);
       const bytes = new Uint8Array(args.count);
-      for (let i = 0; i < args.count; i++) if (address + i === RBP - 4) bytes[i] = 5;
+      for (let i = 0; i < args.count; i++) bytes[i] = debugMemory.get(address + i) ?? 0;
       return { address: args.memoryReference, data: btoa(String.fromCharCode(...bytes)) };
     }
     case "next":
@@ -169,7 +183,8 @@ const isProject = () => !!(window as { __e2eProject?: boolean }).__e2eProject;
 const PROJECT_BASE = { root: "/q", sourceDir: "/q/src", mainFile: "/q/src/app.frc", name: "app" };
 /** The project's "Std" (build_config.json): off until the editor turns it on. */
 let projectStd = false;
-const project = () => ({ ...PROJECT_BASE, std: projectStd });
+let projectArchitecture = "x86_64-intel-win";
+const project = () => ({ ...PROJECT_BASE, std: projectStd, architecture: projectArchitecture, buildDir: "/q/build/intermediate" });
 
 /** A small standard library, like the compiler's std/. */
 const STD_FILES = [
@@ -379,6 +394,9 @@ mockIPC(
       case "file_size":
         return SOURCE.length; // also: "the build produced the program"
       case "read_file":
+        if (isProject() && a.path === "/q/build_config.json") {
+          return { text: JSON.stringify({ Name: "app", SourcePath: "src", BuildPath: "build", Architecture: projectArchitecture, Std: projectStd }), encoding: "utf8", line_ending: "lf" };
+        }
         return { text: files[String(a.path)] ?? SOURCE, encoding: "utf8", line_ending: "lf" };
       case "fractal_project":
         return isProject() && String(a.path).startsWith("/q") ? project() : null;
@@ -388,6 +406,17 @@ mockIPC(
         return project();
       case "fractal_std_library":
         return STD_FILES;
+      case "fractal_project_configure":
+        hooks.configured.push({ architecture: a.architecture ?? null, std: a.std ?? null });
+        if (a.architecture) projectArchitecture = String(a.architecture);
+        if (typeof a.std === "boolean") projectStd = a.std;
+        return project();
+      case "fractal_clean_build":
+        hooks.cleans.push({ root: a.root ?? null, file: a.file ?? null });
+        return a.root ? "/q/build/intermediate" : null;
+      case "fractal_explain":
+        if (String(a.code).toUpperCase() !== "E0010") throw "The compiler has no explanation for " + a.code + ".";
+        return { code: "E0010", title: "Undefined name", explanation: "The name isn't a variable, parameter or function that can be seen here.\n\n    let total = count + 1;   // 'count' isn't defined" };
       case "check_fractal_project": {
         // The whole project: an error in each file that has `undefinedName`.
         const overlays = (a.overlays ?? []) as { path: string; text: string }[];
@@ -411,7 +440,7 @@ mockIPC(
           { id: 0, kind: "class", name: "Vec", place: { path: "/q/src/square.frc", line: 4, col: 6, len: 3 }, layout: { size: 16, alignment: 8, fields: [{ name: "x", type: "i32", offset: 0, size: 4 }, { name: "y", type: "i64", offset: 8, size: 8 }] } },
           { id: 1, kind: "field", name: "x", type: "i32", container: "Vec", place: { path: "/q/src/square.frc", line: 5, col: 11, len: 1 } },
           { id: 2, kind: "file", name: "square", type: "i32", signature: "square(x: i32): i32", place: { path: "/q/src/square.frc", line: 1, col: 0, len: 7 } },
-          { id: 3, kind: "local", name: "v", type: "Vec", place: { path: "/q/src/app.frc", line: 1, col: 4, len: 1 } },
+          { id: 3, kind: "local", name: "v", type: "Vec", doc: "The vector we square.", place: { path: "/q/src/app.frc", line: 1, col: 4, len: 1 } },
         ];
         const words: Record<string, { definition: number; type?: string }> = { Vec: { definition: 0 }, x: { definition: 1, type: "i32" }, square: { definition: 2, type: "i32" }, v: { definition: 3, type: "Vec" } };
         const symbolFiles = Object.keys(PROJECT_FILES).map((path) => {
@@ -438,7 +467,7 @@ mockIPC(
         hooks.fileChecks++;
         const text = String(a.text ?? "");
         const diagnostics = [
-          ...(text.includes("undefinedName") ? [{ severity: "error", message: "Undefined name 'undefinedName'", line: 4, col: 11, len: 13 }] : []),
+          ...(text.includes("undefinedName") ? [{ severity: "error", message: "Undefined name 'undefinedName'", line: 4, col: 11, len: 13, code: "E0010" }] : []),
           ...[...text.matchAll(/\/\/ warn/g)].map(() => ({ severity: "warning", message: "Unused value", line: 1, col: 0, len: 1 })),
         ];
         return { compiler: "/fake/Fractal", diagnostics, failure: null, problem: null };
@@ -512,9 +541,22 @@ mockIPC(
         const registers = names.map((n) => `fn ${n}: t0=rbx`).join("\n");
         return { compiler: "/fake/Fractal", problem: null, failure: null, success: true, asm, ir, registers, diagnostics: [] };
       }
+      case "rename_path": {
+        // A file renamed in place (the project's sources move with it).
+        const from = String(a.path);
+        const to = from.slice(0, from.lastIndexOf("/") + 1) + String(a.name);
+        if (to in files || to in PROJECT_FILES) throw `“${a.name}” already exists.`;
+        for (const store of [files, PROJECT_FILES]) {
+          if (!(from in store)) continue;
+          store[to] = store[from];
+          delete store[from];
+        }
+        hooks.renamed.push([from, to]);
+        return to;
+      }
       case "list_dir":
         if (a.path === "/q") return [{ name: "build_config.json", path: "/q/build_config.json", is_dir: false, ignored: false }, { name: "src", path: "/q/src", is_dir: true, ignored: false }];
-        if (a.path === "/q/src") return ["app.frc", "square.frc"].map((name) => ({ name, path: `/q/src/${name}`, is_dir: false, ignored: false }));
+        if (a.path === "/q/src") return Object.keys(PROJECT_FILES).sort().map((path) => ({ name: path.slice(7), path, is_dir: false, ignored: false }));
         return a.path === "/p" ? SAMPLE_TREE : [];
       case "list_recovered":
         return [];
@@ -523,7 +565,7 @@ mockIPC(
       case "debug_permission":
         return true;
       case "debug_start":
-        return { session: 1, capabilities: { supportsConfigurationDoneRequest: true } };
+        return { session: 1, capabilities: { supportsConfigurationDoneRequest: true, supportsWriteMemoryRequest: true } };
       case "debug_request":
         return debugRequest(String(a.command), a.arguments);
       case "debug_stop":

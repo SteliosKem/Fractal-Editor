@@ -47,6 +47,9 @@ struct JsonDefinition {
     range: Option<JsonRange>,
     #[serde(default)]
     layout: Option<serde_json::Value>,
+    /// The `///` comment above it (compilers that report it).
+    #[serde(default)]
+    doc: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +88,8 @@ pub struct SymbolDefinition {
     place: Option<Place>,
     #[serde(skip_serializing_if = "Option::is_none")]
     layout: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doc: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Clone)]
@@ -192,6 +197,7 @@ pub fn read_symbols(
             private: d.private,
             external: d.external,
             layout: d.layout,
+            doc: d.doc,
         })
         .collect();
 
@@ -255,7 +261,7 @@ mod tests {
                 "definitions": [
                     {"id": 0, "kind": "class", "name": "Vec", "file": "/t/src/lib.frc",
                      "range": {"start": {"offset": 15}, "end": {"offset": 18}},
-                     "layout": {"size": 4, "alignment": 4, "fields": []}},
+                     "layout": {"size": 4, "alignment": 4, "fields": []}, "doc": "A vector."},
                     {"id": 1, "kind": "field", "name": "x", "type": "i32", "container": "Vec", "file": "/t/src/lib.frc",
                      "range": {"start": {"offset": 28}, "end": {"offset": 29}}},
                     {"id": 2, "kind": "local", "name": "v", "type": "Vec", "file": "/t/src/app.frc",
@@ -302,6 +308,8 @@ mod tests {
             })
         );
         assert!(vec.layout.is_some());
+        assert_eq!(vec.doc.as_deref(), Some("A vector."));
+        assert_eq!(symbols.definitions[1].doc, None);
         assert_eq!(symbols.definitions[3].place, None);
         let app = &symbols.files[0];
         assert_eq!(

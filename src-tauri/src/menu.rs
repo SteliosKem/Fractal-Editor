@@ -567,6 +567,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, "test", "Test", "CmdOrCtrl+U")?)
         .item(&item(app, "stop", "Stop", "CmdOrCtrl+.")?)
         .separator()
+        .item(&item(
+            app,
+            "clean-build",
+            "Clean Build Folder",
+            "CmdOrCtrl+Shift+K",
+        )?)
+        .item(&MenuItemBuilder::with_id("build-settings", "Build Settings…").build(app)?)
+        .separator()
         .item(&debug)
         .separator()
         .item(&MenuItemBuilder::with_id("standard-library", "Standard Library…").build(app)?);

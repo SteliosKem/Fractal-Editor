@@ -111,6 +111,13 @@ describe("Fractal symbols", () => {
     expect(docComment(doc, found!.symbol)).toBe("Squares a number.\nFast.");
   });
 
+  it("reads /// doc comments, without the slashes", () => {
+    const doc = EditorState.create({ doc: "<define>\n/// Squares a number.\n///\n///   Indented.\nfn sq(x: i32): i32 { return x * x; }\n<!define>\nsq(2);", extensions: [fractal()] });
+    ensureSyntaxTree(doc, doc.doc.length, 5000);
+    const found = symbolAt(doc, doc.doc.toString().lastIndexOf("sq"));
+    expect(docComment(doc, found!.symbol)).toBe("Squares a number.\n\n  Indented.");
+  });
+
   it("nothing for keywords, literals or unknown names", () => {
     expect(symbolAt(state, at("return total", 1, 2))).toBeNull();
     expect(symbolAt(state, at('"%d"', 1, 1))).toBeNull();

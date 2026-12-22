@@ -23,6 +23,8 @@ interface CompilerDiagnostic {
   len: number;
   /** The pass that reported it: lexer, parser, analyzer, codegen (JSON output only). */
   stage?: string;
+  /** The error code (E0010, W0001); `Fractal explain <code>` says what it means. */
+  code?: string;
   /** Related places, e.g. where a name was first defined (`path` when in another file). */
   notes?: { message: string; line: number; col: number; path?: string }[];
 }
@@ -35,6 +37,10 @@ export interface ProjectInfo {
   name: string;
   /** Built with the standard library (`"Std": true`). */
   std: boolean;
+  /** What it's built for (`"Architecture"`, e.g. x86_64-intel-win). */
+  architecture?: string;
+  /** Where the compiler writes the program (`<BuildPath>/intermediate`). */
+  buildDir?: string;
 }
 
 export interface ProjectCheckResult {
@@ -55,6 +61,17 @@ export const inProject = (project: ProjectInfo, path: string) =>
   isWithin(path, project.sourceDir) && path !== project.sourceDir && isFractalFile(path);
 
 let openLocation: (path: string, line: number, col: number) => void = () => {};
+let explainCode: (code: string) => void = () => {};
+
+/** How to show what an error code means (the code in an issue is a link). */
+export function setExplainCode(explain: (code: string) => void) {
+  explainCode = explain;
+}
+
+/** The error code of a compiler diagnostic (it's at the end of its source: "Fractal analyzer · E0010"). */
+export function diagnosticCode(d: Pick<Diagnostic, "source">): string | undefined {
+  return /· ([EW]\d{4})$/.exec(d.source ?? "")?.[1];
+}
 
 /** How to show a place in another file (notes that point at another file). */
 export function setOpenLocation(open: (path: string, line: number, col: number) => void) {
@@ -122,13 +139,15 @@ export function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnosti
     const line = doc.line(Math.min(Math.max(d.line, 1), doc.lines));
     const from = Math.min(line.from + d.col, line.to);
     const fix = missingArmsAction(d.message, from);
+    const code = d.code;
+    const actions = [...(fix ? [fix] : []), ...(code ? [{ name: `Explain ${code}`, apply: () => explainCode(code) }] : [])];
     return {
-      ...(fix ? { actions: [fix] } : {}),
+      ...(actions.length ? { actions } : {}),
       from,
       to: Math.min(from + d.len, line.to),
       severity: d.severity,
       message: d.message,
-      source: d.stage ? `Fractal ${d.stage}` : "Fractal",
+      source: (d.stage ? `Fractal ${d.stage}` : "Fractal") + (d.code ? ` · ${d.code}` : ""),
       ...(d.notes?.length ? { renderMessage: renderWithNotes(d) } : {}),
     };
   });

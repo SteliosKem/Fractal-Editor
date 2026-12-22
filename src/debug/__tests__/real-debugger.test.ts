@@ -277,4 +277,72 @@ return 0;
       client.child.kill();
     }
   }, 120000);
+
+  it("ignores a breakpoint the first times, and sets a variable the program then uses", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fe-dbg-set-"));
+    const source = join(dir, "count.frc");
+    writeFileSync(source, `<define>
+let counter: i64 = 100;
+<!define>
+
+let i: i32 = 0;
+let sum: i64 = 0;
+while i < 6 => {
+    sum = sum + i;
+    counter = counter + 1;
+    i = i + 1;
+}
+return 0;
+`);
+    execFileSync(compiler, ["-f", source, "-o", join(dir, "out"), "-g"], { stdio: "ignore" });
+    const program = join(dir, "out", windows ? "count.exe" : "count");
+    const map = JSON.parse(readFileSync(join(dir, "out", "count.debug.json"), "utf8")) as DebugMap;
+    const client = adapterClient();
+    const output: string[] = [];
+    const session = new DebugSession({
+      start: async () => ({ session: 1, capabilities: await client.request("initialize", { adapterID: windows ? "gdb" : "lldb", clientID: "test", pathFormat: "path", linesStartAt1: true, columnsStartAt1: true }) }),
+      request: (command, args) => client.request(command, args),
+      stop: async () => void (await client.request("disconnect", { terminateDebuggee: true }).catch(() => undefined)),
+      listen: async (handler) => {
+        client.listeners.push(handler);
+        return () => void client.listeners.splice(client.listeners.indexOf(handler), 1);
+      },
+      breakpoints: () => new Map([[source, [8]]]),
+      breakpointOptions: (_path, line) => (line === 8 ? { ignore: 2 } : null),
+      setUnverified: () => {},
+      showExecution: () => {},
+      output: (text) => output.push(text),
+      types: () => typesFrom(source),
+      changed: () => {},
+    });
+    const until = async (check: () => boolean, ms = 30000) => {
+      const end = Date.now() + ms;
+      while (!check()) {
+        if (Date.now() > end) throw new Error(`timed out (state ${session.state}, output ${JSON.stringify(output.join(""))})`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    try {
+      await session.launch(program, dir, map);
+      await until(() => session.state === "stopped" && session.variables.length > 0);
+      // The first two turns went by: i == 2, the third hit.
+      expect(await flatten(session.variables, 0)).toEqual(["i = 2", "sum = 1"]);
+      expect(session.reason).toBe("breakpoint, hit 3 times");
+      const i = session.variables.find((v) => v.name === "i")!;
+      const counter = session.globals.find((g) => g.name === "counter")!;
+      // Skip ahead: the program goes on from i = 4, and counter starts over.
+      await session.setValue(i, "4");
+      await session.setValue(counter, "0");
+      expect(await flatten(session.variables, 0)).toEqual(["i = 4", "sum = 1"]);
+      expect(await flatten(session.globals, 0)).toEqual(["counter = 0"]);
+      await session.continue();
+      await until(() => session.state === "stopped" && session.variables.some((v) => v.value === "5"));
+      expect(await flatten(session.variables, 0)).toEqual(["i = 5", "sum = 5"]);
+      expect(await flatten(session.globals, 0)).toEqual(["counter = 1"]);
+      expect(session.reason).toBe("breakpoint, hit 4 times");
+    } finally {
+      await session.terminate();
+      client.child.kill();
+    }
+  }, 120000);
 });

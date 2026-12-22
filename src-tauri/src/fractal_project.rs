@@ -40,6 +40,10 @@ pub struct ProjectInfo {
     pub name: String,
     /// Built with the standard library (`"Std": true`).
     pub std: bool,
+    /// What it's built for (`"Architecture"`, e.g. x86_64-intel-win).
+    pub architecture: String,
+    /// Where the compiler writes the program (`<BuildPath>/intermediate`).
+    pub build_dir: PathBuf,
     /// The whole build_config.json, so a copy keeps every setting (e.g. Std).
     #[serde(skip)]
     config: serde_json::Value,
@@ -53,7 +57,18 @@ struct Config {
     source: String,
     #[serde(rename = "Std", default)]
     std: bool,
+    #[serde(rename = "Architecture", default)]
+    architecture: String,
+    #[serde(rename = "BuildPath", default = "default_build")]
+    build: String,
 }
+
+fn default_build() -> String {
+    "build".into()
+}
+
+/// The architectures the compiler builds for (`"Architecture"` in build_config.json).
+pub const ARCHITECTURES: &[&str] = &["x86_64-intel-win", "x86_64-intel-mac"];
 
 fn default_source() -> String {
     "src".into()
@@ -80,6 +95,8 @@ pub fn project_for(path: &Path) -> Option<ProjectInfo> {
             source_dir,
             name: config.name,
             std: config.std,
+            architecture: config.architecture,
+            build_dir: dir.join(&config.build).join("intermediate"),
             config: raw,
         });
     }
@@ -184,6 +201,18 @@ impl Copy {
         }
         config["SourcePath"] = "src".into();
         config["BuildPath"] = "build".into();
+        // Packages stay where they are: the copy points at the project's.
+        let packages = config
+            .get("PackagesPath")
+            .and_then(|p| p.as_str())
+            .unwrap_or("packages")
+            .to_string();
+        config["PackagesPath"] = project
+            .root
+            .join(packages)
+            .to_string_lossy()
+            .into_owned()
+            .into();
         std::fs::write(copy.dir.join("build_config.json"), config.to_string())
             .map_err(|e| e.to_string())?;
         for rel in files {
@@ -327,6 +356,7 @@ fn read_results(
             col,
             len,
             stage: d.stage,
+            code: d.code,
             notes,
         });
     }
@@ -396,6 +426,24 @@ pub fn fractal_project(path: PathBuf) -> Option<ProjectInfo> {
 /// Turns the standard library on or off for a project (`"Std"` in
 /// build_config.json; every other setting is kept).
 pub fn set_project_std(root: &Path, enabled: bool) -> Result<ProjectInfo, String> {
+    configure_project(root, None, Some(enabled))
+}
+
+/// Change a project's build settings in its build_config.json (the other
+/// keys and their order stay); `None` leaves a setting as it is.
+pub fn configure_project(
+    root: &Path,
+    architecture: Option<&str>,
+    std: Option<bool>,
+) -> Result<ProjectInfo, String> {
+    if let Some(arch) = architecture
+        && !ARCHITECTURES.contains(&arch)
+    {
+        return Err(format!(
+            "'{arch}' isn't an architecture the compiler builds for ({}).",
+            ARCHITECTURES.join(", ")
+        ));
+    }
     let config = root.join("build_config.json");
     let text = std::fs::read_to_string(&config)
         .map_err(|e| format!("Couldn't read {}: {e}", config.display()))?;
@@ -404,7 +452,12 @@ pub fn set_project_std(root: &Path, enabled: bool) -> Result<ProjectInfo, String
     let object = raw
         .as_object_mut()
         .ok_or_else(|| format!("{} isn't a JSON object", config.display()))?;
-    object.insert("Std".into(), serde_json::Value::Bool(enabled));
+    if let Some(arch) = architecture {
+        object.insert("Architecture".into(), arch.into());
+    }
+    if let Some(enabled) = std {
+        object.insert("Std".into(), serde_json::Value::Bool(enabled));
+    }
     let mut out = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
     out.push('\n');
     std::fs::write(&config, out)
@@ -415,6 +468,49 @@ pub fn set_project_std(root: &Path, enabled: bool) -> Result<ProjectInfo, String
 #[tauri::command]
 pub fn fractal_project_set_std(root: PathBuf, enabled: bool) -> Result<ProjectInfo, String> {
     set_project_std(&root, enabled)
+}
+
+/// Product › Build Settings: the project's architecture and standard library.
+#[tauri::command]
+pub fn fractal_project_configure(
+    root: PathBuf,
+    architecture: Option<String>,
+    std: Option<bool>,
+) -> Result<ProjectInfo, String> {
+    configure_project(&root, architecture.as_deref(), std)
+}
+
+/// Delete what the compiler built for a project (`<BuildPath>/intermediate`,
+/// the only folder it writes). Returns the folder, or `None` if there was
+/// nothing to clean.
+pub fn clean_project(root: &Path) -> Result<Option<PathBuf>, String> {
+    let project =
+        project_for(root).ok_or_else(|| format!("{} isn't a Fractal project.", root.display()))?;
+    let build = project
+        .build_dir
+        .strip_prefix(&project.root)
+        .unwrap_or(&project.build_dir);
+    // Only a folder inside the project (a BuildPath like ".." or "/" is left alone).
+    if project.build_dir.is_absolute() && !project.build_dir.starts_with(&project.root)
+        || build
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "The build folder ({}) isn't inside the project, so it wasn't deleted.",
+            project.build_dir.display()
+        ));
+    }
+    remove_build_dir(&project.build_dir)
+}
+
+/// Delete a build folder, if there is one.
+pub fn remove_build_dir(dir: &Path) -> Result<Option<PathBuf>, String> {
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    std::fs::remove_dir_all(dir).map_err(|e| format!("Couldn't delete {}: {e}", dir.display()))?;
+    Ok(Some(dir.to_path_buf()))
 }
 
 /// Check a whole project with the compiler, using `overlays` (the editor's
@@ -572,6 +668,47 @@ mod tests {
     }
 
     #[test]
+    fn sets_the_architecture_only_to_one_the_compiler_knows() {
+        let dir = std::env::temp_dir().join("fe-project-arch");
+        project(&dir, &[("app.frc", "")]);
+        let p = configure_project(&dir, Some("x86_64-intel-mac"), None).unwrap();
+        assert_eq!(p.architecture, "x86_64-intel-mac");
+        assert!(!p.std);
+        let err = configure_project(&dir, Some("arm64"), Some(true)).unwrap_err();
+        assert!(err.contains("isn't an architecture"), "{err}");
+        assert!(
+            !project_for(&dir).unwrap().std,
+            "nothing changes on an error"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleaning_deletes_only_the_compilers_folder() {
+        let dir = std::env::temp_dir().join("fe-project-clean");
+        let p = project(&dir, &[("app.frc", "")]);
+        assert_eq!(p.build_dir, dir.join("build").join("intermediate"));
+        assert_eq!(clean_project(&dir).unwrap(), None, "nothing built yet");
+        std::fs::create_dir_all(&p.build_dir).unwrap();
+        std::fs::write(p.build_dir.join("app.asm"), "").unwrap();
+        std::fs::write(dir.join("build").join("notes.txt"), "mine").unwrap();
+        assert_eq!(clean_project(&dir).unwrap(), Some(p.build_dir.clone()));
+        assert!(!p.build_dir.exists());
+        assert!(dir.join("build").join("notes.txt").exists());
+        assert!(dir.join("src").join("app.frc").exists());
+
+        // A build folder outside the project is left alone.
+        let config = dir.join("build_config.json");
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        raw["BuildPath"] = "..".into();
+        std::fs::write(&config, raw.to_string()).unwrap();
+        let err = clean_project(&dir).unwrap_err();
+        assert!(err.contains("isn't inside the project"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn finds_the_project_of_a_source_file() {
         let dir = std::env::temp_dir().join("fe-project-for");
         let p = project(&dir, &[("app.frc", ""), ("lib/math.frc", "")]);
@@ -620,6 +757,15 @@ mod tests {
         );
         assert!(copy.dir.join("src/new.frc").exists());
         assert_eq!(copy.texts.len(), 3);
+        // Packages are read from the project, not copied.
+        let config: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(copy.dir.join("build_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            config["PackagesPath"],
+            dir.join("packages").to_string_lossy().as_ref()
+        );
         let src = copy.real.join("src");
         let json = serde_json::json!({
             "version": 1, "success": false, "errorCount": 2, "warningCount": 0,
@@ -665,6 +811,42 @@ mod tests {
 
     /// With the real compiler (FRACTAL_COMPILER): a call into another file
     /// isn't an error, and an error in one file is reported in that file.
+    #[test]
+    fn checks_a_project_with_a_package() {
+        let Ok(compiler) = std::env::var("FRACTAL_COMPILER") else {
+            return;
+        };
+        let compiler = PathBuf::from(compiler);
+        let dir = std::env::temp_dir().join("fe-project-package");
+        project(&dir, &[("app.frc", "let x: i64 = twice(21);\nreturn 0;\n")]);
+        // A fetched package (as `Fractal add` leaves it), listed in build_config.json.
+        std::fs::create_dir_all(dir.join("packages/vec/src")).unwrap();
+        std::fs::write(
+            dir.join("packages/vec/src/vec.frc"),
+            "<define>\nfn twice(n: i64): i64 {\n    return n * 2;\n}\n<!define>\n",
+        )
+        .unwrap();
+        let config = dir.join("build_config.json");
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        raw["Packages"] = serde_json::json!({ "vec": { "git": "https://example.com/vec.git" } });
+        std::fs::write(&config, raw.to_string()).unwrap();
+        let p = project_for(&dir).unwrap();
+        let result = check(&compiler, &p, &[]);
+        let problems: Vec<_> = result
+            .files
+            .iter()
+            .flat_map(|f| f.diagnostics.iter().map(|d| d.message.clone()))
+            .chain(result.general.iter().map(|g| g.message.clone()))
+            .collect();
+        // An older compiler doesn't know packages: twice is undefined there.
+        if problems.iter().any(|m| m.contains("twice")) {
+            return;
+        }
+        assert!(result.success, "{problems:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn checks_a_real_project() {
         let Ok(compiler) = std::env::var("FRACTAL_COMPILER") else {

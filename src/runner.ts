@@ -96,12 +96,18 @@ export class Runner {
   async findTarget(): Promise<BuildTarget | string> {
     const root = this.deps.workspace();
     if (root) {
-      const config = await readFile(join(root, "build_config.json")).then(
-        (file) => JSON.parse(file.text) as BuildConfig,
+      const text = await readFile(join(root, "build_config.json")).then(
+        (file) => file.text,
         () => null,
       );
-      if (config) {
-        if (!config.Name) return "build_config.json has no \"Name\".";
+      if (text !== null) {
+        let config: BuildConfig;
+        try {
+          config = JSON.parse(text) as BuildConfig;
+        } catch (err) {
+          return `build_config.json isn't valid JSON (${err instanceof Error ? err.message : String(err)}).`;
+        }
+        if (!config?.Name) return "build_config.json has no \"Name\".";
         return {
           kind: "project",
           name: config.Name,
@@ -284,6 +290,39 @@ export class Runner {
   }
 
   /** Stop the build or the running program. */
+  /**
+   * Product › Clean Build Folder (Xcode's ⇧⌘K): delete what was built for
+   * the target, so the next build starts over. A project's
+   * `<BuildPath>/intermediate`; a single file's folder in the app's cache.
+   */
+  async clean() {
+    if (this.busy) await this.stop();
+    const generation = ++this.generation;
+    const { output } = this.deps;
+    output.clear();
+    this.deps.showOutput();
+    const target = await this.findTarget();
+    if (typeof target === "string") {
+      output.line(`${RED}${BOLD}✗ ${target}${RESET}`);
+      return this.set("failed", "Clean Failed");
+    }
+    const where = target.kind === "project" ? { root: target.cwd, file: null } : { root: null, file: target.args[1] };
+    try {
+      const removed = await invoke<string | null>("fractal_clean_build", where);
+      if (generation !== this.generation) return;
+      output.line(
+        removed
+          ? `${GREEN}${BOLD}✓ Clean Finished${RESET}  ${DIM}deleted ${removed}${RESET}`
+          : `${GREEN}${BOLD}✓ Clean Finished${RESET}  ${DIM}nothing was built for ${target.name}${RESET}`,
+      );
+      this.set("succeeded", "Clean Finished");
+    } catch (err) {
+      if (generation !== this.generation) return;
+      output.line(`${RED}${BOLD}✗ ${String(err)}${RESET}`);
+      this.set("failed", "Clean Failed");
+    }
+  }
+
   async stop() {
     if (!this.busy) return;
     this.generation++;

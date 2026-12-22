@@ -33,7 +33,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (c: string, a?: any) => invoke(
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn(), open: vi.fn(), save: vi.fn() }));
 
 const { TabbedEditor } = await import("../editor/tabbed");
-const { FractalChecker } = await import("../checker");
+const { FractalChecker, diagnosticCode, setExplainCode } = await import("../checker");
 
 const file = (text: string): LoadedFile => ({ text, encoding: "utf8", line_ending: "lf" });
 const program = "<define>\nfn main(): i32 {\n    return y;\n}\n<!define>\n";
@@ -108,6 +108,26 @@ describe("FractalChecker", () => {
     expect(found[0].el?.textContent).toBe("Variable 'y' is already definedNote: 'y' was first defined here, line 2");
     found[0].el!.querySelector("a")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     expect(editor.view.state.selection.main.head).toBe(buffer.state.doc.line(2).from + 3);
+  });
+
+  it("shows an error code in the source, with an action that explains it", async () => {
+    respond = () => ({
+      compiler: "/usr/local/bin/Fractal",
+      diagnostics: [{ severity: "error", message: "Undefined name 'y'", line: 3, col: 11, len: 1, stage: "analyzer", code: "E0010" }],
+      failure: null,
+    });
+    const explained: string[] = [];
+    setExplainCode((code) => explained.push(code));
+    const buffer = editor.open("/p/main.frc", file(program));
+    await vi.runAllTimersAsync();
+    const found: Parameters<Parameters<typeof forEachDiagnostic>[1]>[0][] = [];
+    forEachDiagnostic(buffer.state, (d) => found.push(d));
+    expect(found[0].source).toBe("Fractal analyzer · E0010");
+    expect(diagnosticCode(found[0])).toBe("E0010");
+    const explain = found[0].actions?.find((a) => a.name === "Explain E0010");
+    explain!.apply(editor.view, 0, 0);
+    expect(explained).toEqual(["E0010"]);
+    expect(diagnosticCode({ source: "Fractal analyzer" })).toBeUndefined();
   });
 
   it("ignores other files", async () => {

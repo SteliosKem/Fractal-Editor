@@ -46,13 +46,13 @@ export function symbolsIn(path: string, text: string, isMain = false): Workspace
   return out;
 }
 
-/** The `//` comment lines directly above position `start`. */
+/** The `///` (or `//`) comment lines directly above position `start`. */
 function docAbove(state: EditorState, start: number): string {
   const lines: string[] = [];
   for (let n = state.doc.lineAt(start).number - 1; n >= 1; n--) {
     const text = state.doc.line(n).text.trim();
     if (!text.startsWith("//")) break;
-    lines.unshift(text.replace(/^\/\/\s?/, ""));
+    lines.unshift(text.replace(/^\/\/\/?\s?/, ""));
   }
   return lines.join("\n");
 }

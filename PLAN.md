@@ -154,9 +154,21 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   (⌘-click with link underline, ⌃⌘J), Quick Help on hover (signature, `//`
   doc comments, kind and line), scope-aware completion and members after
   `.` / `->`.
+- Doc comments are `///` (the compiler's convention; the standard library
+  uses them). The compiler gives each definition's as `doc` in `--symbols`,
+  so Quick Help and completion show it for any file and the library; a
+  plain `//` block above a definition still counts in the editor.
 - Done since: the compiler's `--check` and `--json` are what checks use
   (see fractal.rs `check_flags`); the text formats remain for old compilers.
-- Later: a language server so other editors can share this.
+- Other editors: the compiler now has a language server (`Fractal lsp`:
+  diagnostics with codes, definition, references, hover with docs, symbols,
+  rename; set-ups for Neovim and Helix in its README). The editor keeps its
+  own checks (they do more: inlay hints, call hierarchy, refactorings).
+- Packages (`Fractal add <git-url>`, `fetch`, `remove`; build_config.json
+  "Packages" + fractal.lock, cloned into packages/): a project check's temp
+  copy points "PackagesPath" at the project's own packages folder. Not yet:
+  package definitions in completion and Quick Help without a check, or a UI
+  for adding packages.
 
 
 ## Compiler Explorer ✅
@@ -209,7 +221,15 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   Homebrew's `nasm` etc. are found when the app is launched from Finder —
   also used for compiler checks.
 - Verified with the real compiler: builds and runs (`return 42` → exit 42).
-- Not done: Clean Build Folder; build settings (architecture) in the UI.
+- Product › Clean Build Folder (⇧⌘K, as in Xcode; it takes CodeMirror's
+  Delete Line shortcut): deletes `<BuildPath>/intermediate` (the only folder
+  the compiler writes; a BuildPath outside the project is refused) or a single
+  file's folder in the app's cache.
+- Product › Build Settings…: a project's architecture (x86_64-intel-win /
+  x86_64-intel-mac, with a note when the program won't run on this computer)
+  and standard library, saved in build_config.json keeping its other keys;
+  single files: the standard library setting. A malformed build_config.json
+  makes Build say so instead of failing silently.
 
 ## Polish: file icons and run buttons ✅
 - Per-type file icons (navigator, tabs, jump bar, Open Quickly, Find): a
@@ -479,6 +499,12 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   with Errors / Warnings filters; click one to open the file there.
 - The toolbar's issue count covers the whole project when a folder is open
   (the current file otherwise); clicking it shows the Issue navigator.
+- **Error codes:** the compiler gives every error and warning a code
+  (`E0010`, `W0001`; `Error[E0010]:` in text, `"code"` in JSON). An issue's
+  tooltip shows it after the stage (`Fractal analyzer · E0010`) with an
+  Explain E0010 button, and the Issue navigator shows it beside the message;
+  both open a sheet with `Fractal explain <code> --json`'s title and
+  explanation (an older compiler: a sheet saying it explains no codes).
 
 ## Fractal projects, classes and objects ✅
 Follows the compiler's multi-file projects, classes, methods and object
@@ -518,8 +544,10 @@ literals (December 2026).
   check). Quick Help shows the compiler's description and types (and its
   class layouts); Jump to Definition uses what the name resolves to, in this
   file or another; Find References and Rename cover every file of the
-  project (closed files are opened with the change, unsaved; a file's code
-  can't be renamed — rename the file); member completion uses the
+  project (closed files are opened with the change, unsaved). Renaming a
+  file's code (`square()`, the top-level code of square.frc) renames the file
+  first — refused if the name is taken — then its calls; the main file is
+  named after the project, so it says so instead; member completion uses the
   compiler's type of the name before `.` / `->`. Without it, the syntax-based
   navigation above.
   Class names in type annotations (`let p: (Vec)`, parameter, field and
@@ -696,7 +724,19 @@ compiler-hardening) and `init()` / `destroy()`.
 - A stop (or picking a frame) reads the frame's variables, globals and
   watches before showing any of it, so the view never shows one frame with
   the previous one's values.
-- Next: setting a variable's value; hit counts.
+- **Setting values:** double-click a number, bool or plain enum in the
+  Variables view (watches too: `p->x`), type the new value (`-3`, `0xff`,
+  `'A'` for a u8, `1.5`, `true`, `Red` / `Color.Red`), Enter. It's
+  checked against the type (a value that doesn't fit says its range),
+  written with DAP `writeMemory` (gdb and recent lldb-dap; others say they
+  can't), and the frame is read again. The view doesn't redraw while a
+  value is being edited.
+- **Hit counts:** each breakpoint counts its hits in the session (only
+  those where its condition holds); a stop says "breakpoint, hit 3 times".
+  Right-click › Ignore Before Stopping… goes on the first N hits (as
+  Xcode's "Ignore N times"); kept with the breakpoint and in its tooltip.
+- Verified against gdb on Windows (real-debugger test: ignored hits, then
+  `i` and a global set and used by the program).
 
 ## Windows: title bar and menus ✅
 The window has no frame on Windows (`tauri.windows.conf.json`:
@@ -788,7 +828,9 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
 - ✅ Windows / Linux: a second launch (e.g. opening a file) hands its paths
   to the running app (tauri-plugin-single-instance); macOS does this itself.
 - ✅ GitHub Actions: CI on main, native-shell and pull requests (types, unit tests, build, rustfmt, clippy, Rust
-  tests on macOS + Linux + Windows, e2e on macOS) and a release workflow that builds
+  tests on macOS + Linux + Windows, e2e on macOS + Windows: the e2e press
+  ControlOrMeta for the platform's shortcuts; E2E_ONLY=<text> runs matching
+  checks only) and a release workflow that builds
   macOS (Apple Silicon + Intel), Windows and Linux installers for `v*` tags
   into a draft release.
 - ✅ `tauri dev` on macOS runs from a generated "Fractal Editor.app" wrapper

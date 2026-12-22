@@ -5,7 +5,7 @@ import { forEachDiagnostic } from "@codemirror/lint";
 import { fractal, syntaxDiagnostics } from "./language/fractal";
 import type { Buffer } from "./editor/buffer";
 import type { Settings } from "./settings";
-import { inProject, type ProjectCheckResult, type ProjectInfo } from "./checker";
+import { diagnosticCode, inProject, type ProjectCheckResult, type ProjectInfo } from "./checker";
 
 export interface IssueCount {
   errors: number;
@@ -18,11 +18,13 @@ export interface ProjectIssue {
   message: string;
   line: number;
   col: number;
+  /** The compiler's error code (E0010), which `Fractal explain` explains. */
+  code?: string;
 }
 
 interface CheckResult {
   compiler: string | null;
-  diagnostics: { severity: string; message: string; line: number; col: number }[];
+  diagnostics: { severity: string; message: string; line: number; col: number; code?: string }[];
   failure: string | null;
 }
 
@@ -132,12 +134,13 @@ export class ProjectIssues {
       forEachDiagnostic(buffer.state, (d, from) => {
         if (!isProblem(d.severity)) return;
         const line = doc.lineAt(Math.min(from, doc.length));
-        list.push({ severity: d.severity, message: d.message, line: line.number, col: from - line.from });
+        const code = diagnosticCode(d);
+        list.push({ severity: d.severity, message: d.message, line: line.number, col: from - line.from, ...(code ? { code } : {}) });
       });
       issues.set(buffer.path, list);
     }
     const signature = [...issues]
-      .map(([p, list]) => `${p}:${list.map((i) => `${i.severity}${i.line}:${i.col}${i.message}`).join(",")}`)
+      .map(([p, list]) => `${p}:${list.map((i) => `${i.severity}${i.line}:${i.col}${i.code ?? ""}${i.message}`).join(",")}`)
       .join("|");
     if (signature === this.signature) return;
     this.signature = signature;
@@ -159,7 +162,7 @@ export class ProjectIssues {
         file.path,
         file.diagnostics
           .filter((d) => isProblem(d.severity))
-          .map((d) => ({ severity: d.severity, message: d.message, line: d.line, col: d.col })),
+          .map((d) => ({ severity: d.severity, message: d.message, line: d.line, col: d.col, ...(d.code ? { code: d.code } : {}) })),
       );
     }
     // Problems outside the sources (no main file, a bad build_config.json) go on the config file.
@@ -213,7 +216,7 @@ export class ProjectIssues {
     if (result?.compiler && !result.failure) {
       return result.diagnostics
         .filter((d) => isProblem(d.severity))
-        .map((d) => ({ severity: d.severity as "error" | "warning", message: d.message, line: d.line, col: d.col }));
+        .map((d) => ({ severity: d.severity as "error" | "warning", message: d.message, line: d.line, col: d.col, ...(d.code ? { code: d.code } : {}) }));
     }
     const state = EditorState.create({ doc: text, extensions: fractal() });
     ensureSyntaxTree(state, state.doc.length, 2000);

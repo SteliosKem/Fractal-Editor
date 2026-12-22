@@ -12,6 +12,8 @@ export interface IssueNavigatorDeps {
   /** Why there may be nothing to show (no folder, checking off…), or null. */
   note(): string | null;
   open(path: string, line: number, col: number): void;
+  /** Show what an error code means (absent: codes aren't links). */
+  explain?(code: string): void;
   /** Ask Claude to fix the issues on this line (absent: no button). */
   fix?(path: string, line: number): void;
 }
@@ -98,14 +100,29 @@ export class IssueNavigator {
         for (const issue of file.issues) {
           const row = document.createElement("div");
           row.className = `issue-row ${issue.severity}`;
-          row.title = `${rel}:${issue.line}:${issue.col + 1}: ${issue.severity}: ${issue.message}`;
+          row.title = `${rel}:${issue.line}:${issue.col + 1}: ${issue.severity}${issue.code ? ` [${issue.code}]` : ""}: ${issue.message}`;
           const message = document.createElement("span");
           message.className = "issue-message";
           message.textContent = issue.message;
           const where = document.createElement("span");
           where.className = "issue-where";
           where.textContent = `${issue.line}:${issue.col + 1}`;
-          row.append(icon(issue.severity, `issue-icon ${issue.severity}`), message, where);
+          row.append(icon(issue.severity, `issue-icon ${issue.severity}`), message);
+          if (issue.code) {
+            const code = document.createElement("span");
+            code.className = "issue-code";
+            code.textContent = issue.code;
+            const explain = this.deps.explain;
+            if (explain) {
+              code.title = `What ${issue.code} means`;
+              code.addEventListener("click", (e) => {
+                e.stopPropagation();
+                explain(issue.code!);
+              });
+            }
+            row.append(code);
+          }
+          row.append(where);
           if (this.deps.fix) {
             const fix = document.createElement("button");
             fix.className = "issue-fix";

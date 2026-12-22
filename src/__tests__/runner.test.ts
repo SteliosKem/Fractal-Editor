@@ -128,3 +128,37 @@ describe("Product › Test", () => {
     expect(runner.message).toBe("No Tests");
   });
 });
+
+describe("Product › Clean Build Folder", () => {
+  const cleans = () => invoke.mock.calls.filter(([cmd]) => cmd === "fractal_clean_build").map(([, args]) => args);
+
+  it("a single file: deletes its folder in the cache", async () => {
+    invoke.mockImplementation(async (cmd: string) => (cmd === "fractal_clean_build" ? "/cache/math" : undefined));
+    const runner = new Runner(deps);
+    await runner.clean();
+    expect(cleans()).toEqual([{ root: null, file: "/w/math.frc" }]);
+    expect(lines.join("\n")).toContain("deleted /cache/math");
+    expect(runner.message).toBe("Clean Finished");
+  });
+
+  it("a project: names the project root, and says when nothing was built", async () => {
+    files["/w/build_config.json"] = JSON.stringify({ Name: "app" });
+    const plain = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (cmd: string, args?: any) => (cmd === "fractal_clean_build" ? null : plain(cmd, args)));
+    const runner = new Runner({ ...deps, workspace: () => "/w" });
+    await runner.clean();
+    expect(cleans()).toEqual([{ root: "/w", file: null }]);
+    expect(lines.join("\n")).toContain("nothing was built for app");
+  });
+
+  it("a folder it won't delete: Clean Failed with the reason", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "fractal_clean_build") throw "The build folder (/) isn't inside the project, so it wasn't deleted.";
+      if (cmd === "fractal_build_dir") return "/cache/math";
+    });
+    const runner = new Runner(deps);
+    await runner.clean();
+    expect(runner.message).toBe("Clean Failed");
+    expect(lines.join("\n")).toContain("isn't inside the project");
+  });
+});

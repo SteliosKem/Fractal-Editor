@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { frameVariables, parseType, sizeOf, type DebugMapFunction, type TypeSource, type ValueNode } from "../values";
+import { encodeValue, frameVariables, parseType, sizeOf, type DebugMapFunction, type TypeSource, type ValueNode } from "../values";
 
 /** A little fake memory: little-endian writes at addresses. */
 class Memory {
@@ -148,5 +148,41 @@ describe("debugger values", () => {
       "f: f32 = 1.5",
       "d: f64 = -2.25",
     ]);
+  });
+});
+
+describe("setting values", () => {
+  const bytes = (text: string, type: string) => [...encodeValue(text, parseType(type), types)];
+
+  it("encodes numbers as the compiler lays them out (little-endian)", () => {
+    expect(bytes("-2", "i32")).toEqual([0xfe, 0xff, 0xff, 0xff]);
+    expect(bytes("0x1_00", "u16")).toEqual([0, 1]);
+    expect(bytes("'A'", "u8")).toEqual([65]);
+    expect(bytes("9007199254740993", "i64")).toEqual([1, 0, 0, 0, 0, 0, 0x20, 0]);
+    expect(bytes("1.5", "f64")).toEqual([0, 0, 0, 0, 0, 0, 0xf8, 0x3f]);
+    expect(bytes("1.5", "f32")).toEqual([0, 0, 0xc0, 0x3f]);
+  });
+
+  it("encodes bools and plain enums by name", () => {
+    expect(bytes("true", "bool")).toEqual([1, 0, 0, 0]);
+    expect(bytes("Green", "Color")).toEqual([5, 0, 0, 0]);
+    expect(bytes("Color.Red", "Color")).toEqual([0, 0, 0, 0]);
+  });
+
+  it("refuses what doesn't fit, with the reason", () => {
+    expect(() => bytes("256", "u8")).toThrow("doesn't fit in u8 (0 to 255)");
+    expect(() => bytes("-1", "u32")).toThrow("doesn't fit in u32");
+    expect(() => bytes("two", "i64")).toThrow("isn't a whole number");
+    expect(() => bytes("yes", "bool")).toThrow("true or false");
+    expect(() => bytes("Blue", "Color")).toThrow("Color has no variant “Blue” (Red, Green)");
+    expect(() => bytes("1", "Node")).toThrow("can't be set");
+    expect(() => bytes("x", "str")).toThrow("can't be set");
+  });
+
+  it("marks numbers, bools and plain enums as settable, at their address", async () => {
+    const mem = new Memory();
+    const nodes = await frameVariables({ ...fn, variables: fn.variables.filter((v) => ["n", "c", "s", "node"].includes(v.name)) }, 30, RBP, types, mem.read);
+    const settable = Object.fromEntries(nodes.map((n) => [n.name, n.editable?.address ?? null]));
+    expect(settable).toEqual({ n: RBP - 4n, c: RBP - 44n, s: null, node: null });
   });
 });

@@ -1,4 +1,4 @@
-import { decode, frameVariables, parseType, type DebugMap, type ReadMemory, type TypeSource, type ValueNode } from "./values";
+import { decode, encodeValue, frameVariables, parseType, type DebugMap, type ReadMemory, type TypeSource, type ValueNode } from "./values";
 import { conditionHolds, evaluateExpression, formatLogMessage, show } from "./expressions";
 import type { BreakpointOptions } from "./breakpoints";
 
@@ -118,6 +118,10 @@ export class DebugSession {
   private threadId = 1;
   /** Breakpoints the adapter has given an id: where they are. */
   private placed = new Map<number, { path: string; line: number }>();
+  /** How many times each breakpoint (path:line) was hit with its condition holding, this session. */
+  private hits = new Map<string, number>();
+  /** What the adapter can do (`initialize`'s answer). */
+  private capabilities: Record<string, unknown> = {};
   /** Ids of breakpoints gdb set as pending (before the program loaded). */
   private pending = new Set<number>();
   /** Per file, the lines the adapter couldn't place a breakpoint on. */
@@ -150,6 +154,8 @@ export class DebugSession {
     this.globals = [];
     this.watchResults = [];
     this.globalAddresses.clear();
+    this.hits.clear();
+    this.capabilities = {};
     this.placed.clear();
     this.pending.clear();
     this.unverified.clear();
@@ -166,6 +172,7 @@ export class DebugSession {
     try {
       const started = await this.deps.start();
       this.session = started.session;
+      this.capabilities = started.capabilities ?? {};
       const waiting = early;
       early = null;
       for (const e of waiting) if (e.session === this.session) void this.onEvent(e);
@@ -306,7 +313,8 @@ export class DebugSession {
 
   /**
    * The program stopped. At a breakpoint with a condition that doesn't
-   * hold, or a logpoint, it goes on without showing the stop.
+   * hold, one still ignored, or a logpoint, it goes on without showing the
+   * stop. A breakpoint hit again says how many times.
    */
   private async stopped(reason: string) {
     const generation = ++this.generation;
@@ -323,17 +331,26 @@ export class DebugSession {
     Object.assign(this, view);
     const frame = frames[index];
     if (frame) this.deps.showExecution(frame.path, frame.path ? frame.line : null);
-    this.set("stopped", reason);
+    const hits = reason.includes("breakpoint") && frame?.path ? this.hitCount(frame.path, frame.line) : 0;
+    this.set("stopped", hits > 1 ? `${reason}, hit ${hits} times` : reason);
   }
 
-  /** At a breakpoint: true if its condition is false, or it's a logpoint (then it continued). */
+  /** How many times the breakpoint at `path`:`line` was hit this session (with its condition holding). */
+  hitCount(path: string, line: number) {
+    return this.hits.get(`${path}:${line}`) ?? 0;
+  }
+
+  /**
+   * At a breakpoint: true if it went on — its condition is false, it's
+   * still being ignored, or it's a logpoint. Counts the hit otherwise.
+   */
   private async passBreakpoint(frames: Frame[]): Promise<boolean> {
     const frame = frames.find((f) => f.path);
-    const options = frame?.path ? this.deps.breakpointOptions?.(frame.path, frame.line) : null;
-    if (!frame?.path || (!options?.condition && !options?.log)) return false;
-    const roots = await this.valuesAt(frame);
+    if (!frame?.path) return false;
+    const options = this.deps.breakpointOptions?.(frame.path, frame.line) ?? null;
+    const roots = options?.condition || options?.log ? await this.valuesAt(frame) : [];
     const where = `${frame.path.slice(Math.max(frame.path.lastIndexOf("/"), frame.path.lastIndexOf("\\")) + 1)}:${frame.line}`;
-    if (options.condition) {
+    if (options?.condition) {
       try {
         if (!(await conditionHolds(options.condition, roots))) return this.goOn();
       } catch (e) {
@@ -341,9 +358,31 @@ export class DebugSession {
         return false;
       }
     }
-    if (!options.log) return false;
+    const key = `${frame.path}:${frame.line}`;
+    const hits = (this.hits.get(key) ?? 0) + 1;
+    this.hits.set(key, hits);
+    if (options?.ignore && hits <= options.ignore) return this.goOn();
+    if (!options?.log) return false;
     this.deps.output(`${await formatLogMessage(options.log, roots)}\n`, "info");
     return this.goOn();
+  }
+
+  /**
+   * Set a variable (a number, bool or plain enum: a node with `editable`)
+   * to `text`, by writing its memory; then read the frame again. Throws
+   * with the reason if it can't.
+   */
+  async setValue(node: ValueNode, text: string) {
+    if (this.state !== "stopped") throw new Error("The program isn't paused.");
+    if (!node.editable) throw new Error(`${node.name} can't be set: only numbers, bools and enums without values can.`);
+    const bytes = encodeValue(text, node.editable.type, this.deps.types());
+    if (!this.capabilities.supportsWriteMemoryRequest) {
+      throw new Error("This debugger can't change the program's memory (it has no writeMemory).");
+    }
+    let data = "";
+    for (const b of bytes) data += String.fromCharCode(b);
+    await this.deps.request("writeMemory", { memoryReference: "0x" + node.editable.address.toString(16), offset: 0, data: btoa(data) });
+    await this.selectFrame(this.selected);
   }
 
   private async goOn() {

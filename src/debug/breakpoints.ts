@@ -6,7 +6,8 @@ import { Decoration, EditorView, GutterMarker, gutter, type DecorationSet } from
  * program is stopped on. A breakpoint is kept per line and follows edits;
  * clicking the gutter, or ⌘\, toggles it. A breakpoint may have a
  * condition (it stops only when that holds) or a log message (a logpoint:
- * it prints and goes on); right-click the gutter to set them.
+ * it prints and goes on), and be ignored the first N times it's hit;
+ * right-click the gutter to set them.
  */
 
 /** What a breakpoint does besides stopping (both evaluated by the editor; see expressions.ts). */
@@ -15,6 +16,8 @@ export interface BreakpointOptions {
   condition?: string;
   /** A logpoint: print this (`{expression}` replaced by its value) and don't stop. */
   log?: string;
+  /** Go on the first this many times it's hit (with its condition holding), as Xcode's "Ignore N times". */
+  ignore?: number;
 }
 
 /** A breakpoint at a position (a line start), with its options. */
@@ -30,6 +33,7 @@ export interface BreakpointLine extends BreakpointOptions {
 const clean = (o: BreakpointOptions): BreakpointOptions => ({
   ...(o.condition?.trim() ? { condition: o.condition.trim() } : {}),
   ...(o.log?.trim() ? { log: o.log.trim() } : {}),
+  ...(o.ignore && o.ignore > 0 ? { ignore: Math.floor(o.ignore) } : {}),
 });
 
 class BreakpointMarker extends GutterMarker {
@@ -41,16 +45,20 @@ class BreakpointMarker extends GutterMarker {
   }
   eq(other: BreakpointMarker) {
     return (
-      other.verified === this.verified && other.options.condition === this.options.condition && other.options.log === this.options.log
+      other.verified === this.verified &&
+      other.options.condition === this.options.condition &&
+      other.options.log === this.options.log &&
+      other.options.ignore === this.options.ignore
     );
   }
   toDOM() {
     const el = document.createElement("div");
-    const { condition, log } = this.options;
-    el.className = "cm-breakpoint" + (this.verified ? "" : " unverified") + (log ? " logpoint" : condition ? " conditional" : "");
+    const { condition, log, ignore } = this.options;
+    el.className = "cm-breakpoint" + (this.verified ? "" : " unverified") + (log ? " logpoint" : condition || ignore ? " conditional" : "");
     const what = log ? `Logpoint: ${log}` : condition ? `Breakpoint when ${condition}` : "Breakpoint";
+    const skip = ignore ? `, ignored the first ${ignore === 1 ? "time" : `${ignore} times`}` : "";
     el.title = this.verified
-      ? `${what}${log && condition ? ` (when ${condition})` : ""}\nClick to remove, right-click to edit.`
+      ? `${what}${log && condition ? ` (when ${condition})` : ""}${skip}\nClick to remove, right-click to edit.`
       : `${what} (the debugger couldn't place it here)`;
     return el;
   }

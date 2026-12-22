@@ -872,7 +872,7 @@ export function signature(state: EditorState, symbol: FractalSymbol): string {
   return sig.length > MAX_SIGNATURE ? sig.slice(0, MAX_SIGNATURE - 1) + "…" : sig;
 }
 
-/** `//` comment lines directly above a definition (Quick Help–style docs). */
+/** `///` (or `//`) comment lines directly above a definition (Quick Help–style docs). */
 export function docComment(state: EditorState, symbol: FractalSymbol): string {
   let start = symbol.node.from;
   if (symbol.node.parent?.name === "DecoratedDefinition" || symbol.node.parent?.name === "Member") {
@@ -882,7 +882,7 @@ export function docComment(state: EditorState, symbol: FractalSymbol): string {
   for (let n = state.doc.lineAt(start).number - 1; n >= 1; n--) {
     const text = state.doc.line(n).text.trim();
     if (!text.startsWith("//")) break;
-    lines.unshift(text.replace(/^\/\/\s?/, ""));
+    lines.unshift(text.replace(/^\/\/\/?\s?/, ""));
   }
   return lines.join("\n");
 }

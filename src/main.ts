@@ -10,7 +10,9 @@ import {
 } from "@codemirror/commands";
 import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
 import { forEachDiagnostic, nextDiagnostic, previousDiagnostic } from "@codemirror/lint";
-import { FractalChecker, inProject, isFractalFile, setOpenLocation, type ProjectInfo } from "./checker";
+import { FractalChecker, inProject, isFractalFile, setExplainCode, setOpenLocation, type ProjectInfo } from "./checker";
+import { showExplanation } from "./ui/explain";
+import { ARCHITECTURES, buildSettings } from "./ui/build-settings";
 import { BottomPanel } from "./ui/panel";
 import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
 import { OutputView, TerminalView } from "./ui/terminal";
@@ -28,6 +30,7 @@ import {
   setBreakpointOptionsEffect,
   toggleBreakpointEffect,
   type BreakpointLine,
+  type BreakpointOptions,
   setBreakpointsEffect,
   setExecutionLine,
   setUnverifiedEffect,
@@ -607,6 +610,7 @@ function refreshProjectSymbols() {
 }
 setOpenDefinition((path, line, col) => void guard(() => openMatch({ path, line, col, colEnd: col })));
 setOpenLocation((path, line, col) => void guard(() => openMatch({ path, line, col, colEnd: col })));
+setExplainCode((code) => void showExplanation(code, settings.fractalCompiler));
 /** One read of the workspace per Open Quickly session (not per keystroke). */
 let symbolSnapshot: { at: number; symbols: ReturnType<WorkspaceSymbols["all"]> } | null = null;
 
@@ -834,21 +838,53 @@ async function showCompilerReferences(definition: CompilerDefinition, uses: Map<
 
 /** Rename with the compiler's symbols: every file of the project (closed ones are opened, unsaved). */
 async function renameWithCompiler(definition: CompilerDefinition, uses: Map<string, Use[]>) {
-  if (definition.kind === "file" || definition.external || !definition.place) {
-    const why =
-      definition.kind === "file"
-        ? `“${definition.name}” is the code of ${definition.name}.frc: rename the file instead.`
-        : `“${definition.name}” is defined outside the project's sources (a C function).`;
-    await message(why, { title: "Can't rename", kind: "info" });
+  if (definition.kind === "file") return renameFileFunction(definition, uses);
+  if (definition.external || !definition.place) {
+    await message(`“${definition.name}” is defined outside the project's sources (a C function).`, { title: "Can't rename", kind: "info" });
     return;
   }
   const answer = await prompt({ title: `Rename ${definition.kind} “${definition.name}”`, value: definition.name, confirm: "Rename" });
   const name = answer?.value.trim();
   if (!name || name === definition.name) return;
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || KEYWORDS.has(name)) {
-    await message(`“${name}” can't be a name: use letters, digits and _, not a keyword.`, { title: "Can't rename", kind: "warning" });
+  if (!(await usableName(name))) return;
+  await renameUses(definition.name, name, uses);
+}
+
+/** Whether `name` can be a Fractal name (says why not). */
+async function usableName(name: string) {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !KEYWORDS.has(name)) return true;
+  await message(`“${name}” can't be a name: use letters, digits and _, not a keyword.`, { title: "Can't rename", kind: "warning" });
+  return false;
+}
+
+/**
+ * A file's top-level code is a function named after the file (square.frc →
+ * square()): renaming it renames the file, then its calls. The project's
+ * main file is named after the project, so it isn't renamed here.
+ */
+async function renameFileFunction(definition: CompilerDefinition, uses: Map<string, Use[]>) {
+  const path = definition.place?.path;
+  if (!path) return;
+  const project = await checker.projectOf(path);
+  if (project?.mainFile === path) {
+    await message(`${baseName(path)} is the program's main file: it's named after the project (“Name” in build_config.json).`, {
+      title: "Can't rename",
+      kind: "info",
+    });
     return;
   }
+  const answer = await prompt({ title: `Rename “${definition.name}” and ${baseName(path)}`, value: definition.name, confirm: "Rename" });
+  const name = answer?.value.trim();
+  if (!name || name === definition.name || !(await usableName(name))) return;
+  const to = await renameEntry(path, `${name}.frc`);
+  // The file's own place isn't a use: nothing in it spells its name.
+  const calls = new Map([...uses].map(([p, list]) => [p === path ? to : p, p === path ? list.filter((u) => !(u.line === definition.place!.line && u.col === definition.place!.col)) : list]));
+  await renameUses(definition.name, name, calls);
+  output.line(`Renamed ${baseName(path)} to ${name}.frc.`);
+}
+
+/** Replace `from` with `name` at each use (opening files as needed). */
+async function renameUses(from: string, name: string, uses: Map<string, Use[]>) {
   const start = editor.active;
   let skipped = 0;
   for (const [path, list] of uses) {
@@ -858,10 +894,10 @@ async function renameWithCompiler(definition: CompilerDefinition, uses: Map<stri
     const doc = buffer.state.doc;
     const changes = list.flatMap((u) => {
       if (u.line > doc.lines) return [];
-      const from = doc.line(u.line).from + u.col;
+      const at = doc.line(u.line).from + u.col;
       // The file changed since the check: leave this one alone.
-      if (doc.sliceString(from, from + u.len) !== definition.name) return (skipped++, []);
-      return [{ from, to: from + u.len, insert: name }];
+      if (doc.sliceString(at, at + u.len) !== from) return (skipped++, []);
+      return [{ from: at, to: at + u.len, insert: name }];
     });
     if (changes.length) buffer.dispatch({ changes, userEvent: "input.rename" });
   }
@@ -1484,16 +1520,52 @@ function hideLibraryOffer() {
   noticeBar.key = null;
 }
 
+/** build_config.json changed: forget what we knew about projects and check again. */
+function projectConfigured(updated: ProjectInfo, said: string) {
+  if (workspaceProject?.root === updated.root) workspaceProject = updated;
+  checker.forgetProjects();
+  knownProjects.clear();
+  output.line(said);
+  checker.recheckAll();
+  if (gitReady) projectIssues.scanSoon(0);
+}
+
+/** Product › Build Settings: a project's architecture and standard library (single files: the library). */
+async function editBuildSettings() {
+  const path = editor.active?.path ?? tree.rootPath;
+  const project = path ? await checker.projectOf(path) : null;
+  const host = isWindows ? "x86_64-intel-win" : "x86_64-intel-mac";
+  const choice = await buildSettings({
+    project: project?.name ?? null,
+    architecture: project?.architecture ?? host,
+    std: project ? project.std : settings.fractalStdForFiles,
+    buildDir: project?.buildDir ?? "The app's cache (outside your folders)",
+    host,
+  });
+  if (!choice) return;
+  if (!project) {
+    if (choice.std !== settings.fractalStdForFiles) await setLibrary(null, choice.std);
+    return;
+  }
+  const architecture = choice.architecture !== project.architecture ? choice.architecture : null;
+  const std = choice.std !== project.std ? choice.std : null;
+  if (architecture === null && std === null) return;
+  const updated = await invoke<ProjectInfo>("fractal_project_configure", { root: project.root, architecture, std });
+  const label = ARCHITECTURES.find((a) => a.value === updated.architecture)?.label ?? updated.architecture;
+  const changes = [
+    ...(architecture !== null ? [`builds for ${label}`] : []),
+    ...(std !== null ? [updated.std ? "uses the standard library" : "doesn't use the standard library"] : []),
+  ];
+  projectConfigured(updated, `${updated.name} now ${changes.join(" and ")} (build_config.json).`);
+  if (std !== null) hideLibraryOffer();
+  refresh();
+}
+
 /** Turn the standard library on or off: in build_config.json for a project, else the single-file setting. */
 async function setLibrary(project: ProjectInfo | null, enabled: boolean) {
   if (project) {
     const updated = await invoke<ProjectInfo>("fractal_project_set_std", { root: project.root, enabled });
-    if (workspaceProject?.root === updated.root) workspaceProject = updated;
-    checker.forgetProjects();
-    knownProjects.clear();
-    output.line(`${enabled ? "Added the standard library to" : "Removed the standard library from"} ${updated.name} (build_config.json).`);
-    checker.recheckAll();
-    if (gitReady) projectIssues.scanSoon(0);
+    projectConfigured(updated, `${enabled ? "Added the standard library to" : "Removed the standard library from"} ${updated.name} (build_config.json).`);
   } else {
     await updateSettings({ fractalStdForFiles: enabled }); // rechecks when applied
   }
@@ -2013,6 +2085,8 @@ const menuActions: Record<string, () => unknown> = {
   "next-issue": () => runEditor(nextDiagnostic),
   "previous-issue": () => runEditor(previousDiagnostic),
   build: () => runner.build(false),
+  "clean-build": () => runner.clean(),
+  "build-settings": () => editBuildSettings(),
   test: () => runner.test(),
   run: () => runner.build(true),
   debug: () => runner.debug(),
@@ -2671,8 +2745,22 @@ function breakpointOptionsAt(path: string, line: number) {
 /** Right-click in the breakpoint gutter: add or edit a breakpoint there. */
 onBreakpointMenu((view, pos) => {
   const existing = breakpointAt(view.state, pos);
-  const set = (options: { condition?: string; log?: string }) =>
-    view.dispatch({ effects: setBreakpointOptionsEffect.of({ from: pos, ...options }) });
+  const set = (options: BreakpointOptions) => view.dispatch({ effects: setBreakpointOptionsEffect.of({ from: pos, ...options }) });
+  const askIgnore = async () => {
+    const answer = await prompt({
+      title: "Ignore how many times before stopping?",
+      placeholder: "0 stops every time",
+      value: String(existing?.ignore ?? ""),
+      confirm: "Set",
+    });
+    if (!answer) return;
+    const text = answer.value.trim();
+    if (text && !/^\d+$/.test(text)) {
+      await message(`“${text}” isn't a count: a whole number, like 3.`, { title: "Breakpoint", kind: "warning" });
+      return;
+    }
+    set({ ...existing, ignore: text ? Number(text) : 0 });
+  };
   const ask = async (kind: "condition" | "log") => {
     const answer = await prompt(
       kind === "condition"
@@ -2691,7 +2779,8 @@ onBreakpointMenu((view, pos) => {
     ? [
         { text: existing.condition ? "Edit Condition…" : "Add Condition…", action: () => void guard(() => ask("condition")) },
         { text: existing.log ? "Edit Log Message…" : "Make Logpoint…", action: () => void guard(() => ask("log")) },
-        ...(existing.condition || existing.log
+        { text: existing.ignore ? `Ignore ${existing.ignore}× Before Stopping…` : "Ignore Before Stopping…", action: () => void guard(() => askIgnore()) },
+        ...(existing.condition || existing.log || existing.ignore
           ? [{ text: "Make Plain Breakpoint", action: () => set({}) }]
           : []),
         { item: "Separator" as const },
@@ -2795,7 +2884,11 @@ const debugSession = new DebugSession({
     refresh();
   },
 });
-const debugPanel = new DebugPanel(debugSession, (watches) => localStorage.setItem("watches", JSON.stringify(watches)));
+const debugPanel = new DebugPanel(
+  debugSession,
+  (watches) => localStorage.setItem("watches", JSON.stringify(watches)),
+  (problem) => void message(problem, { title: "Can't set the value", kind: "warning" }),
+);
 void debugSession.setWatches(JSON.parse(localStorage.getItem("watches") ?? "[]") as string[]);
 isDebugging = () => debugSession.active;
 
@@ -2841,6 +2934,7 @@ const issueNavigator = new IssueNavigator({
         ? "Checking is off (Settings › Fractal)."
         : null,
   open: (path, line, col) => void guard(() => openMatch({ path, line, col, colEnd: col })),
+  explain: (code) => void showExplanation(code, settings.fractalCompiler),
   fix: (path, line) => askClaudeToFix(path, line),
 });
 

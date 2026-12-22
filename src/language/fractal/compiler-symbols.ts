@@ -34,6 +34,8 @@ export interface CompilerDefinition {
   external?: boolean;
   place?: CompilerPlace;
   layout?: CompilerLayout;
+  /** Its `///` documentation (compilers that report it). */
+  doc?: string;
 }
 
 export interface CompilerName {
