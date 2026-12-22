@@ -21,7 +21,7 @@ const integer = (bits: number, signed: boolean, range: string, how: string, exam
 });
 
 const SMALL = "Takes less memory in arrays and fields, but arithmetic and comparisons are done in i32. Storing a result back keeps only the low bits, so it can wrap around.";
-const UNSIGNED = "Widens to a larger type with zeros. Arithmetic is signed, so very large values can give unexpected results in / % and comparisons.";
+const UNSIGNED = "It can't be negative: 0 - 1 wraps around to the largest value, so n >= 0 is always true. Mixed with a signed number of the same size, both are treated as unsigned.";
 const reserved = (instead: string): KeywordHelp => ({
   title: "Reserved word",
   what: "Reserved by the language, but it doesn't do anything yet.",
@@ -95,7 +95,7 @@ const HELP: Record<string, KeywordHelp> = {
   internal: {
     title: "Decorator",
     what: "Marks a definition as meant only for the file it's in.",
-    how: "Written @internal before the definition. The compiler doesn't enforce it yet: other files can still use the definition.",
+    how: "Written @internal before the definition. Using it from another file is an error. Its name is still taken, so no other file can define the same one.",
     example: "@internal\nfn helper(): i32 { return 0; }",
   },
 

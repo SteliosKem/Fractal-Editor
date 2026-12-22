@@ -77,7 +77,7 @@ function stdLibrary() {
 function stateOf(doc: string) {
   const state = EditorState.create({ doc, extensions: [fractal()] });
   ensureSyntaxTree(state, doc.length, 5000);
-  return state;
+  return state.update({}).state; // takes the finished tree
 }
 
 async function complete(doc: string): Promise<Completion[]> {

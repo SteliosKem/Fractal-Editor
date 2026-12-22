@@ -7,7 +7,7 @@ import { outline, outlinePath, references, renameProblem, symbolAt } from "../sy
 function state(doc: string) {
   const s = EditorState.create({ doc, extensions: fractal() });
   ensureSyntaxTree(s, s.doc.length, 5000);
-  return s;
+  return s.update({}).state; // takes the finished tree
 }
 /** Position of the n-th occurrence of `text`. */
 const at = (doc: string, text: string, n = 0) => {

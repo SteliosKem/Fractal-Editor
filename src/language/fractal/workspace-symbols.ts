@@ -27,6 +27,7 @@ export function symbolsIn(path: string, text: string, isMain = false): Workspace
     out.push({
       ...(doc ? { doc } : {}),
       ...(params ? { typeParams: params } : {}),
+      ...(item.inherits ? { inherits: item.inherits } : {}),
       name: item.name,
       kind: item.kind,
       path,

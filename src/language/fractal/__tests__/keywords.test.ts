@@ -13,7 +13,7 @@ import { KEYWORDS } from "../symbols";
 function at(doc: string, find: string, offset = 1) {
   const state = EditorState.create({ doc, extensions: [fractal()] });
   ensureSyntaxTree(state, doc.length, 5000);
-  return keywordAt(state, doc.indexOf(find) + offset);
+  return keywordAt(state.update({}).state, doc.indexOf(find) + offset);
 }
 
 describe("keyword explanations", () => {

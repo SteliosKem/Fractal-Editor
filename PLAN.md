@@ -156,7 +156,12 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   `.` / `->`.
 - Hovering a keyword, built-in type or block tag explains what it does and how
   it works, with an example (src/language/fractal/keywords.ts; the tests
-  compile every example and require an entry for each grammar keyword).
+  compile every example and require an entry for each grammar keyword). The
+  compiler's language server shows the same texts (Lsp/Keywords.cpp): change
+  both together.
+- Inheritance (`inherits`, `virtual`, `override`, `super`) is in the grammar;
+  inherited members, across files and generic parents, resolve, complete and
+  are laid out without the compiler (a test compares with its layouts).
 - Doc comments are `///` (the compiler's convention; the standard library
   uses them). The compiler gives each definition's as `doc` in `--symbols`,
   so Quick Help and completion show it for any file and the library; a

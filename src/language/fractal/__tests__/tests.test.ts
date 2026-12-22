@@ -28,7 +28,7 @@ test = 3;
 const stateOf = (doc: string) => {
   const state = EditorState.create({ doc, extensions: [fractal()] });
   ensureSyntaxTree(state, state.doc.length, 5000);
-  return state;
+  return state.update({}).state; // takes the finished tree
 };
 
 describe("finding tests", () => {

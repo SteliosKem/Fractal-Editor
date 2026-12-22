@@ -212,7 +212,7 @@ function layoutTable(layout: ClassLayout): HTMLElement {
     for (const f of layout.fields) {
       const row = table.insertRow();
       row.insertCell().textContent = `+${f.offset}`;
-      row.insertCell().textContent = f.name;
+      row.insertCell().textContent = f.name === "$vtable" ? "vtable" : f.name; // hidden: its virtual methods
       row.insertCell().textContent = `${f.type} (${f.size})`;
     }
     box.append(table);

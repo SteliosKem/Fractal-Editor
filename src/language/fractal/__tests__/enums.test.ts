@@ -38,7 +38,7 @@ let bad = n.extract(Num);
 function stateOf(doc: string) {
   const state = EditorState.create({ doc, extensions: [fractal()] });
   ensureSyntaxTree(state, doc.length, 5000);
-  return state;
+  return state.update({}).state; // takes the finished tree
 }
 const state = stateOf(SRC);
 const at = (text: string, offset = 0) => {

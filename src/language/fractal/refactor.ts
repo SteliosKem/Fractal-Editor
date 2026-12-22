@@ -327,7 +327,7 @@ function statementsTarget(state: EditorState, selFrom: number, selTo: number): S
       while (loop && loop.name !== "WhileStatement" && loop.name !== "LoopStatement") loop = loop.parent;
       if (!loop || !inside(loop.from)) return { problem: `It has a ${jump.name === "BreakStatement" ? "break" : "continue"} for a loop outside the selection.` };
     }
-    if (body.name === "MethodDefinition" && all(s, "This").length) return { problem: "It uses this: only code without it can leave the method." };
+    if (body.name === "MethodDefinition" && all(s, new Set(["This", "Super"])).length) return { problem: "It uses this or super: only code without it can leave the method." };
   }
 
   // What the code refers to: variables declared before it become parameters.

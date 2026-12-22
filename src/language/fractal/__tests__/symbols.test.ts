@@ -39,8 +39,9 @@ p.x;
 printf("%d", result);
 `;
 
-const state = EditorState.create({ doc: code, extensions: [fractal()] });
-ensureSyntaxTree(state, state.doc.length, 5000);
+const created = EditorState.create({ doc: code, extensions: [fractal()] });
+ensureSyntaxTree(created, created.doc.length, 5000);
+const state = created.update({}).state; // takes the finished tree
 
 /** Position of the n-th occurrence of `text` (plus `offset`). */
 function at(text: string, n = 1, offset = 0) {

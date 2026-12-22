@@ -91,11 +91,18 @@ VariableDefinition {
   (kw<"let"> | kw<"const">) VariableDefinitionName (":" type)? ("=" expression)? ";"
 }
 
-ClassDefinition { kw<"class"> ClassName TypeParams? ClassBody }
+ClassDefinition { kw<"class"> ClassName TypeParams? InheritsClause? ClassBody }
+
+// `class Rect inherits Shape`, `class Named<T> inherits Box<T>`: one parent.
+InheritsClause { kw<"inherits"> (TypeName | GenericType) }
 
 ClassBody { "{" Member* "}" }
 
-Member { (kw<"public"> | kw<"private">) (FieldDefinition | MethodDefinition) }
+// Methods may be `virtual` (children can replace them) or `override` one.
+Member {
+  (kw<"public"> | kw<"private">)
+  (FieldDefinition | (kw<"virtual"> | kw<"override">)? MethodDefinition)
+}
 
 // `public x: i32 = 0;`
 FieldDefinition { FieldName ":" type ("=" expression)? ";" }
@@ -183,6 +190,7 @@ expression {
   Boolean |
   Null |
   This |
+  Super |
   VariableName |
   ParenthesizedExpression |
   ArrayExpression |
@@ -202,6 +210,9 @@ Boolean { kw<"true"> | kw<"false"> }
 Null { kw<"null"> }
 
 This { kw<"this"> }
+
+// `super.area()`: the parent class's method (the compiler takes only that).
+Super { kw<"super"> }
 
 ParenthesizedExpression { "(" expression ")" }
 

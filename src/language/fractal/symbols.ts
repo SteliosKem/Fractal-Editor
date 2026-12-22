@@ -102,6 +102,30 @@ function symbolFor(state: EditorState, def: SyntaxNode, inClass = false): Fracta
   return { name: state.sliceDoc(nameNode.from, nameNode.to), kind, from: nameNode.from, to: nameNode.to, node: def };
 }
 
+/** The parent a class is written to inherit from, e.g. `Shape` or `Box<i64>`. */
+function writtenParent(state: EditorState, classDef: SyntaxNode): string | null {
+  const type = classDef.getChild("InheritsClause")?.lastChild;
+  return type && !type.type.isError && type.name !== "inherits" ? state.sliceDoc(type.from, type.to) : null;
+}
+
+/** Members of the classes that `classDef` inherits from, as far as they're in this file (nearest first). */
+function inheritedLocally(state: EditorState, classDef: SyntaxNode): FractalSymbol[] {
+  const out: FractalSymbol[] = [];
+  const seen = new Set<number>([classDef.from]);
+  for (let at: SyntaxNode | null = classDef; at; ) {
+    const parent = writtenParent(state, at);
+    const symbol: FractalSymbol | null = parent ? classSymbol(state, className(parent)) : null;
+    if (!symbol || seen.has(symbol.node.from)) break;
+    seen.add(symbol.node.from);
+    out.push(...classMembers(state, symbol.node).filter((m) => !isPrivate(m.node)));
+    at = symbol.node;
+  }
+  return out;
+}
+
+/** `Box` for `Box<i64>`. */
+const className = (type: string) => type.replace(/\s*<[\s\S]*$/, "");
+
 function classMembers(state: EditorState, classDef: SyntaxNode): FractalSymbol[] {
   const body = classDef.getChild("ClassBody");
   if (!body) return [];
@@ -175,7 +199,7 @@ export function visibleSymbols(state: EditorState, pos: number): FractalSymbol[]
         }
         break;
       case "ClassDefinition":
-        out.push(...classMembers(state, node));
+        out.push(...classMembers(state, node), ...inheritedLocally(state, node));
         break;
       case "Program":
         program = node;
@@ -293,6 +317,8 @@ export interface ProjectSymbol {
   doc?: string;
   /** A generic class's, enum's or function's type parameters (`T`, `K`…). */
   typeParams?: string[];
+  /** The parent class as written (`Shape`, `Box<i64>`), for a class that inherits. */
+  inherits?: string;
   /** Part of the standard library (std/), not of the project. */
   library?: boolean;
 }
@@ -311,6 +337,9 @@ export function projectSymbols(): ProjectSymbol[] {
 export function setProjectSymbols(source: () => ProjectSymbol[]) {
   projectSource = source;
 }
+
+/** Marked `@internal`: only its own file can use it. */
+export const isInternal = (s: ProjectSymbol) => /^(@external )?@internal\b/.test(s.detail);
 
 /** A top-level definition named `name` in another file (the project's own before the library's). */
 function projectGlobal(name: string): ProjectSymbol | undefined {
@@ -343,7 +372,7 @@ export function projectSymbolAt(state: EditorState, pos: number): { symbol: Proj
   let symbol: ProjectSymbol | undefined;
   switch (nameNode.name) {
     case "VariableName":
-      symbol = projectGlobal(name) ?? variantAt(state, nameNode)?.external;
+      symbol = inheritedAt(state, nameNode, name)?.external ?? projectGlobal(name) ?? variantAt(state, nameNode)?.external;
       break;
     case "TypeName":
       symbol = projectType(name);
@@ -621,8 +650,95 @@ function isPrivate(def: SyntaxNode) {
   return def.parent?.name === "Member" && def.parent.firstChild?.name === "private";
 }
 
-/** The members of class `name` (this file first, then the project's other files). */
+/** Whether a method can be replaced by children (from how it's written). */
+const isVirtual = (m: MemberInfo) => m.kind === "method" && /^(public|private) virtual\b/.test(m.detail);
+
+/** The type parameters and written parent of class `name`, in this file or another one. */
+function classHeader(state: EditorState, name: string): { typeParams: string[]; parent: string | null } | null {
+  const local = classSymbol(state, name);
+  if (local) {
+    const params = local.node.getChild("TypeParams")?.getChildren("TypeParamName") ?? [];
+    return { typeParams: params.map((p) => state.sliceDoc(p.from, p.to)), parent: writtenParent(state, local.node) };
+  }
+  const other = projectType(name);
+  return other?.kind === "class" ? { typeParams: other.typeParams ?? [], parent: other.inherits ?? null } : null;
+}
+
+/**
+ * The members of class `name`: its own, then those it inherits, nearest
+ * parent first, without the ones it overrides. `className` says which class
+ * declares each. A generic parent's (`inherits Box<i64>`) have their types
+ * filled in.
+ */
 export function membersOf(state: EditorState, name: string): MemberInfo[] {
+  const out = ownMembersOf(state, name);
+  const names = new Set(out.map((m) => m.name));
+  const seen = new Set([name]);
+  let header = classHeader(state, name);
+  // What the type parameters of the class being looked at stand for.
+  let resolve = (text: string) => text;
+  while (header?.parent) {
+    const written = resolve(header.parent);
+    const parent = className(written);
+    if (seen.has(parent)) break; // inherits itself
+    seen.add(parent);
+    header = classHeader(state, parent);
+    const params = header?.typeParams ?? [];
+    const args = typeArguments(written);
+    resolve = (text) => substituteTypes(text, params, args);
+    for (const m of ownMembersOf(state, parent)) {
+      if (names.has(m.name)) continue;
+      names.add(m.name);
+      const type = m.type && params.length ? parseType(resolve(typeText(m.type))) : m.type;
+      out.push({ ...m, type, detail: resolve(m.detail) });
+    }
+  }
+  return out;
+}
+
+/** The inherited member that a name alone means inside a method, when its class is in another file. */
+function inheritedAt(state: EditorState, node: SyntaxNode, name: string): MemberInfo | null {
+  const inside = enclosingClass(state, node);
+  if (!inside) return null;
+  return membersOf(state, inside).find((m) => m.name === name && m.external && !m.private) ?? null;
+}
+
+/** Inherited members from other files, usable by name at `pos` (inside a class). */
+export function inheritedFromFiles(state: EditorState, pos: number): MemberInfo[] {
+  const inside = enclosingClass(state, syntaxTree(state).resolveInner(pos, -1));
+  return inside ? membersOf(state, inside).filter((m) => m.external && !m.private) : [];
+}
+
+/** `List<i64>` → `["i64"]`: the type arguments in a type's text (top level only). */
+export function typeArguments(text: string): string[] {
+  const open = text.indexOf("<");
+  if (open < 0 || !text.trimEnd().endsWith(">")) return [];
+  const inner = text.slice(open + 1, text.trimEnd().length - 1);
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if ("<([".includes(c)) depth++;
+    else if (">)]".includes(c)) depth--;
+    else if (c === "," && depth === 0) {
+      out.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(inner.slice(start).trim());
+  return out.filter(Boolean);
+}
+
+/** `push(value: T)` with T as `i64`: a generic class's members for one instance. */
+export function substituteTypes(text: string, params: string[], args: string[]): string {
+  if (!params.length || params.length !== args.length) return text;
+  const map = new Map(params.map((p, i) => [p, args[i]]));
+  return text.replace(/\b[A-Za-z_]\w*\b/g, (word) => map.get(word) ?? word);
+}
+
+/** The members class `name` declares itself (this file first, then the project's other files). */
+function ownMembersOf(state: EditorState, name: string): MemberInfo[] {
   const local = classSymbol(state, name);
   if (local) {
     return classMembers(state, local.node).map((m) => {
@@ -683,12 +799,20 @@ export function typeOf(state: EditorState, node: SyntaxNode, depth = 0): TypeInf
       const name = state.sliceDoc(node.from, node.to);
       const symbol = visibleSymbols(state, node.from).find((s) => s.name === name);
       if (symbol) return typeOfSymbol(state, symbol, depth);
+      const inherited = inheritedAt(state, node, name);
+      if (inherited) return inherited.type;
       const other = projectGlobal(name);
       return other?.type ? parseType(other.type) : null;
     }
     case "This": {
       const name = enclosingClass(state, node);
       return name ? { kind: "pointer", to: { kind: "class", name } } : null;
+    }
+    case "Super": {
+      // `super.f()`: the parent, reached with a dot.
+      const name = enclosingClass(state, node);
+      const parent = name && classHeader(state, name)?.parent;
+      return parent ? { kind: "class", name: className(parent) } : null;
     }
     case "ObjectLiteral": {
       const name = node.getChild("TypeName");
@@ -810,7 +934,7 @@ export function memberClassAt(state: EditorState, pos: number): { className: str
 }
 
 const EXPRESSIONS = new Set([
-  "VariableName", "This", "ObjectLiteral", "ParenthesizedExpression", "UnaryExpression",
+  "VariableName", "This", "Super", "ObjectLiteral", "ParenthesizedExpression", "UnaryExpression",
   "IndexExpression", "MemberExpression", "CallExpression",
 ]);
 
@@ -845,6 +969,7 @@ export function signature(state: EditorState, symbol: FractalSymbol): string {
     }
     case "ClassDefinition":
       sig = `class ${symbol.name}`;
+      if (writtenParent(state, def)) sig += ` inherits ${text(def.getChild("InheritsClause")!.lastChild!.from, def.getChild("InheritsClause")!.to)}`;
       break;
     case "FieldDefinition":
       sig = text(def.from, def.to).replace(/;$/, "");
@@ -867,6 +992,8 @@ export function signature(state: EditorState, symbol: FractalSymbol): string {
   }
   if (wrapper?.name === "Member") {
     const access = wrapper.firstChild;
+    const dispatch = wrapper.getChild("virtual") ?? wrapper.getChild("override");
+    if (dispatch) sig = `${dispatch.name} ${sig}`;
     if (access && (access.name === "public" || access.name === "private")) sig = `${access.name} ${sig}`;
   }
   return sig.length > MAX_SIGNATURE ? sig.slice(0, MAX_SIGNATURE - 1) + "…" : sig;
@@ -934,6 +1061,8 @@ export interface OutlineItem {
   /** Declared type, or return type for functions and methods (as written). */
   type: string | null;
   private: boolean;
+  /** The parent class as written, for a class that inherits. */
+  inherits?: string;
   /** A variable of the file's code (outside `<define>`): not visible to other files. */
   fileLocal: boolean;
   children: OutlineItem[];
@@ -943,6 +1072,7 @@ export interface OutlineItem {
 export function outline(state: EditorState): OutlineItem[] {
   const program = syntaxTree(state).topNode;
   const item = (symbol: FractalSymbol, children: OutlineItem[] = []): OutlineItem => {
+    const inherits = symbol.kind === "class" ? writtenParent(state, symbol.node) : null;
     const whole = symbol.node.parent?.name === "DecoratedDefinition" || symbol.node.parent?.name === "Member" ? symbol.node.parent : symbol.node;
     return {
       name: symbol.name,
@@ -957,6 +1087,7 @@ export function outline(state: EditorState): OutlineItem[] {
         return type ? state.sliceDoc(type.from, type.to) : null;
       })(),
       private: isPrivate(symbol.node),
+      ...(inherits ? { inherits } : {}),
       fileLocal: symbol.node.parent?.name === "Program",
       children,
     };
@@ -1019,9 +1150,10 @@ export function outlinePath(items: OutlineItem[], pos: number): OutlineItem[] {
   return [];
 }
 
-/** Fractal's reserved words (the grammar's `kw<…>`): not usable as names. */
+/** Fractal's reserved words (the compiler's KEYWORD_MAP): not usable as names. */
 export const KEYWORDS = new Set(
   ("fn let const class enum match public private return if else while loop break continue and or true false null this expects " +
+    "inherits virtual override super for do global " + // the last three do nothing yet
     "i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str external internal").split(" "),
 );
 
@@ -1082,27 +1214,60 @@ function sizeOf(state: EditorState, type: TypeInfo, seen: Set<string>): { size: 
 /**
  * How the compiler lays out class `name` in memory (C's rules: fields in
  * order, each aligned to its own alignment, the size rounded up to the
- * strictest one). Null when a field's size can't be known here.
+ * strictest one). A child starts with its parent's whole object. The first
+ * class of a chain with virtual methods has the hidden pointer to their
+ * table before its own fields. Null when a field's size can't be known here.
  */
 export function layoutOf(state: EditorState, name: string, seen = new Set<string>()): ClassLayout | null {
   if (seen.has(name)) return null; // contains itself
   if (isEnum(state, name)) return enumLayout(state, name, seen);
-  const fields = membersOf(state, name).filter((m) => m.kind === "field");
+  return classLayout(state, name, seen, (text) => text)?.layout ?? null;
+}
+
+/** `resolve` fills in the class's type parameters (for a parent like `Box<i64>`). */
+function classLayout(
+  state: EditorState,
+  name: string,
+  seen: Set<string>,
+  resolve: (text: string) => string,
+): { layout: ClassLayout; virtual: boolean } | null {
+  if (seen.has(name)) return null;
+  const members = ownMembersOf(state, name);
+  const fields = members.filter((m) => m.kind === "field");
+  const header = classHeader(state, name);
   if (!fields.length && !classSymbol(state, name) && !projectSymbols().some((s) => s.kind === "class" && s.name === name)) return null;
   const inner = new Set(seen).add(name);
   const out: FieldLayout[] = [];
   let offset = 0;
   let alignment = 1;
+  let virtual = false;
+  if (header?.parent) {
+    const written = resolve(header.parent);
+    const params = classHeader(state, className(written))?.typeParams ?? [];
+    const parent = classLayout(state, className(written), inner, (text) => substituteTypes(text, params, typeArguments(written)));
+    if (!parent) return null;
+    out.push(...parent.layout.fields);
+    ({ size: offset, alignment } = parent.layout);
+    virtual = parent.virtual;
+  }
+  if (!virtual && members.some(isVirtual)) {
+    virtual = true;
+    offset = Math.ceil(offset / 8) * 8;
+    out.push({ name: "$vtable", type: "(null)", offset, size: 8 });
+    offset += 8;
+    alignment = 8;
+  }
   for (const field of fields) {
-    if (!field.type) return null;
-    const size = sizeOf(state, field.type, inner);
+    const type = field.type && parseType(resolve(typeText(field.type)));
+    if (!type) return null;
+    const size = sizeOf(state, type, inner);
     if (!size) return null;
     offset = Math.ceil(offset / size.alignment) * size.alignment;
-    out.push({ name: field.name, type: typeText(field.type), offset, size: size.size });
+    out.push({ name: field.name, type: typeText(type), offset, size: size.size });
     offset += size.size;
     alignment = Math.max(alignment, size.alignment);
   }
-  return { size: Math.ceil(offset / alignment) * alignment, alignment, fields: out };
+  return { layout: { size: Math.ceil(offset / alignment) * alignment, alignment, fields: out }, virtual };
 }
 
 /**

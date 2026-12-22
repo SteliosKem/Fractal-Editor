@@ -23,12 +23,16 @@ import { fractalIntelligence } from "./intelligence";
 import {
   enumVariantsAfterDot,
   extractVariantsAt,
+  inheritedFromFiles,
   isEnum,
+  isInternal,
   memberClassAt,
   membersOf,
   parseType,
   projectSymbols,
   signature,
+  substituteTypes,
+  typeArguments,
   unhandledVariantsAt,
   variantsOf,
   visibleSymbols,
@@ -44,7 +48,7 @@ import { breakpoints } from "../../debug/breakpoints";
 import { testGutter } from "./tests";
 
 export { editAllInScope, jumpToDefinition, setOpenDefinition, syntaxDiagnostics } from "./intelligence";
-export { setProjectSymbols } from "./symbols";
+export { setProjectSymbols, substituteTypes, typeArguments } from "./symbols";
 export {
   compilerNameAt,
   compilerReferencesIn,
@@ -60,8 +64,8 @@ export const fractalLanguage = LRLanguage.define({
   parser: parser.configure({
     props: [
       styleTags({
-        "fn let const class enum expects test": t.definitionKeyword,
-        "public private": t.modifier,
+        "fn let const class enum expects test inherits": t.definitionKeyword,
+        "public private virtual override": t.modifier,
         "if else while loop match break continue return": t.controlKeyword,
         "and or": t.operatorKeyword,
         "DefineOpen DefineClose ExternalOpen ExternalClose": t.processingInstruction,
@@ -79,7 +83,7 @@ export const fractalLanguage = LRLanguage.define({
         "CallExpression/VariableName": t.function(t.variableName),
         VariableName: t.variableName,
         PropertyName: t.propertyName,
-        "This/...": t.self,
+        "This/... Super/...": t.self,
         "Boolean/...": t.bool,
         "Null/...": t.null,
         Number: t.number,
@@ -138,10 +142,10 @@ function foldDefineBlock(node: SyntaxNode) {
 // ---------- Completion ----------
 
 const keywords: Completion[] = [
-  ..."fn let const class enum public private return if else while loop match break continue and or expects".split(" ").map(
+  ..."fn let const class enum public private return if else while loop match break continue and or expects inherits virtual override".split(" ").map(
     (label) => ({ label, type: "keyword" }),
   ),
-  ..."true false null this".split(" ").map((label) => ({ label, type: "constant" })),
+  ..."true false null this super".split(" ").map((label) => ({ label, type: "constant" })),
   ..."i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str".split(" ").map((label) => ({ label, type: "type" })),
 ];
 
@@ -174,6 +178,11 @@ export const snippets: Completion[] = [
   snippetCompletion("enum ${Name} { ${First}, ${Second} }", { label: "enum", detail: "definition", type: "keyword" }),
   snippetCompletion("public init(${params}) {\n\t${}\n}", { label: "init", detail: "constructor: runs on Class(…)", type: "keyword" }),
   snippetCompletion("public destroy() {\n\t${}\n}", { label: "destroy", detail: "destructor: runs at the end of the scope", type: "keyword" }),
+  snippetCompletion("class ${Name} inherits ${Parent} {\n\t${}\n}", {
+    label: "class inherits",
+    detail: "definition with a parent",
+    type: "keyword",
+  }),
   snippetCompletion("class ${Name} {\n\tpublic ${field}: ${i32};\n}", {
     label: "class",
     detail: "definition",
@@ -209,12 +218,18 @@ function visibleNames(context: CompletionContext): Completion[] {
       boost: symbol.kind === "parameter" || symbol.kind === "variable" ? 2 : symbol.kind === "function" ? 1 : 0,
     });
   }
+  // Members inherited from classes in other files.
+  for (const m of inheritedFromFiles(context.state, context.pos)) {
+    if (seen.has(m.name)) continue;
+    seen.add(m.name);
+    options.push({ label: m.name, type: completionType[m.kind], detail: m.detail, info: m.external?.doc || undefined });
+  }
   // Definitions in the project's other files (visible without imports),
   // then the standard library's.
   const own = projectSymbols().filter((s) => !s.library);
   const library = projectSymbols().filter((s) => s.library);
   for (const symbol of [...own, ...library]) {
-    if (symbol.container !== null || symbol.fileLocal || seen.has(symbol.name)) continue;
+    if (symbol.container !== null || symbol.fileLocal || isInternal(symbol) || seen.has(symbol.name)) continue;
     seen.add(symbol.name);
     options.push(symbol.library ? libraryCompletion(symbol) : { label: symbol.name, type: completionType[symbol.kind], detail: symbol.detail, info: symbol.doc || undefined, boost: -1 });
   }
@@ -249,34 +264,6 @@ function libraryCompletion(symbol: ProjectSymbol): Completion {
           libraryHooks().used(symbol.name);
         },
   };
-}
-
-/** `List<i64>` → `["i64"]`: the type arguments in a type's text (top level only). */
-export function typeArguments(text: string): string[] {
-  const open = text.indexOf("<");
-  if (open < 0 || !text.trimEnd().endsWith(">")) return [];
-  const inner = text.slice(open + 1, text.trimEnd().length - 1);
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < inner.length; i++) {
-    const c = inner[i];
-    if ("<([".includes(c)) depth++;
-    else if (">)]".includes(c)) depth--;
-    else if (c === "," && depth === 0) {
-      out.push(inner.slice(start, i).trim());
-      start = i + 1;
-    }
-  }
-  out.push(inner.slice(start).trim());
-  return out.filter(Boolean);
-}
-
-/** `push(value: T)` with T as `i64`: a generic class's members for one instance. */
-export function substituteTypes(text: string, params: string[], args: string[]): string {
-  if (!params.length || params.length !== args.length) return text;
-  const map = new Map(params.map((p, i) => [p, args[i]]));
-  return text.replace(/\b[A-Za-z_]\w*\b/g, (word) => map.get(word) ?? word);
 }
 
 /** The type written for the name before `.` / `->` (compiler's, else its declaration's), e.g. `List<i64>`. */
@@ -352,7 +339,7 @@ function memberNames(context: CompletionContext, from: number): CompletionResult
     const owner = projectSymbols().find((s) => s.kind === "class" && s.name === target.className && s.typeParams);
     const args = owner ? typeArguments(objectTypeText(context) ?? "") : [];
     for (const m of membersOf(context.state, target.className)) {
-      if (m.private && target.insideClass !== target.className) continue;
+      if (m.private && target.insideClass !== m.className) continue;
       add(m.name, m.kind, substituteTypes(m.detail, owner?.typeParams ?? [], args), m.external?.doc);
     }
   } else {
