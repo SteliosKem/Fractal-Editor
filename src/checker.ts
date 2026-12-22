@@ -41,6 +41,8 @@ export interface ProjectInfo {
   architecture?: string;
   /** Where the compiler writes the program (`<BuildPath>/intermediate`). */
   buildDir?: string;
+  /** Changes when a package is added, removed or fetched (null without packages). */
+  packages?: string | null;
 }
 
 export interface ProjectCheckResult {

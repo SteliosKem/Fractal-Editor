@@ -53,6 +53,7 @@ export {
   compilerNameAt,
   compilerReferencesIn,
   compilerRun,
+  sameName,
   setCompilerSymbols,
   type CompilerDefinition,
   type CompilerSymbols,
@@ -231,7 +232,8 @@ function visibleNames(context: CompletionContext): Completion[] {
   for (const symbol of [...own, ...library]) {
     if (symbol.container !== null || symbol.fileLocal || isInternal(symbol) || seen.has(symbol.name)) continue;
     seen.add(symbol.name);
-    options.push(symbol.library ? libraryCompletion(symbol) : { label: symbol.name, type: completionType[symbol.kind], detail: symbol.detail, info: symbol.doc || undefined, boost: -1 });
+    const info = [symbol.doc, symbol.package && librarySource(symbol)].filter(Boolean).join("\n\n");
+    options.push(symbol.library ? libraryCompletion(symbol) : { label: symbol.name, type: completionType[symbol.kind], detail: symbol.detail, info: info || undefined, boost: -1 });
   }
   // The rest the compiler knows: the standard library (println, StringBuilder…) and C functions.
   const LIBRARY_KINDS: Record<string, string> = { function: "function", class: "class", enum: "enum", constant: "variable", global: "variable" };

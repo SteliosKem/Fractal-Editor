@@ -16,9 +16,10 @@ export function librarySymbols(files: LibraryFile[]): ProjectSymbol[] {
   return files.flatMap((f) => symbolsIn(f.path, f.text, true).map((s) => ({ ...s, library: true })));
 }
 
-/** "the standard library (collections.frc)", or "C (c.frc)" for C's functions. */
+/** "Standard library · collections.frc", "C function · …" for C's, or "Package vec · vec.frc". */
 export function librarySource(symbol: ProjectSymbol): string {
   const file = baseName(symbol.path);
+  if (symbol.package) return `Package ${symbol.package} · ${file}`;
   return file === "c.frc" ? "C function · standard library" : `Standard library · ${file}`;
 }
 

@@ -9,7 +9,7 @@ import { CompletionContext, type CompletionResult, type CompletionSource } from 
 import { highlightTree, tagHighlighter, tags } from "@lezer/highlight";
 import { fractal } from "..";
 import { fractalSpacing } from "../format";
-import { layoutOf, membersOf, projectSymbolAt, renameProblem, setProjectSymbols, signature, symbolAt } from "../symbols";
+import { layoutOf, membersOf, projectSymbolAt, renameProblem, renameReferences, setProjectSymbols, signature, symbolAt } from "../symbols";
 import { symbolsIn } from "../workspace-symbols";
 
 // The compiler README's rules: "Inheritance", "Virtual methods and `super`".
@@ -170,5 +170,28 @@ describe.skipIf(!compiler)("with the real compiler", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("renaming a method", () => {
+  const lines = (pos: number) => renameReferences(state, symbolAt(state, pos)!.symbol).map((r) => state.doc.lineAt(r.from).text.trim());
+
+  it("covers the methods it overrides and that override it", () => {
+    const all = [
+      "public virtual area(): i64 { return 0; }",
+      "public describe(): i64 { return area() * 10 + id; }",
+      "public override area(): i64 { return w + super.area() + this->tag; }",
+      "public override area(): i64 { return w + super.area() + this->tag; }",
+    ];
+    expect(lines(at("virtual area", 8))).toEqual(all);
+    expect(lines(at("override area", 9))).toEqual(all);
+    expect(lines(at("super.area", 6))).toEqual(all);
+  });
+
+  it("leaves other classes' methods and other symbols alone", () => {
+    const s = stateOf("<define>\nclass A { public virtual f() { } }\nclass B inherits A { public override f() { } }\nclass C { public f() { } }\n<!define>\nlet c: C;\nc.f();\n");
+    const pos = s.doc.toString().indexOf("f() { } }\n<!");
+    expect(renameReferences(s, symbolAt(s, pos)!.symbol).map((r) => s.doc.lineAt(r.from).number)).toEqual([4, 7]);
+    expect(renameReferences(state, symbolAt(state, at("id: i32"))!.symbol)).toHaveLength(4);
   });
 });

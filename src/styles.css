@@ -1365,7 +1365,7 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 #editor .cm-review-reject { background: var(--syn-invalid); }
 
 /* ---------- Welcome screen ---------- */
-#welcome, #new-project, #prompt, #explain, #build-settings {
+#welcome, #new-project, #prompt, #explain, #build-settings, #packages {
   position: fixed;
   inset: 0;
   z-index: 50;
@@ -1375,8 +1375,8 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
-#welcome[hidden], #new-project[hidden], #prompt[hidden], #explain[hidden], #build-settings[hidden] { display: none; }
-#new-project, #prompt, #explain, #build-settings { z-index: 60; background: rgba(0, 0, 0, 0.12); backdrop-filter: none; -webkit-backdrop-filter: none; }
+#welcome[hidden], #new-project[hidden], #prompt[hidden], #explain[hidden], #build-settings[hidden], #packages[hidden] { display: none; }
+#new-project, #prompt, #explain, #build-settings, #packages { z-index: 60; background: rgba(0, 0, 0, 0.12); backdrop-filter: none; -webkit-backdrop-filter: none; }
 
 .welcome-card {
   position: relative;
@@ -1523,6 +1523,31 @@ body.resizing-panel { cursor: row-resize; user-select: none; }
 }
 .bs-select:disabled { opacity: 0.55; }
 #bs-note:empty { display: none; }
+
+/* Product › Packages */
+#packages .np-card { width: min(560px, calc(100vw - 48px)); max-height: calc(100vh - 80px); }
+#pk-list { display: flex; flex-direction: column; overflow-y: auto; border: 1px solid var(--separator); border-radius: 8px; min-height: 44px; }
+.pk-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; }
+.pk-row + .pk-row { border-top: 1px solid var(--separator); }
+.pk-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pk-text b { font-size: 13px; font-weight: 600; }
+.pk-text small { font-size: 11px; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-text small.missing { color: var(--syn-invalid); }
+.pk-empty { margin: auto; padding: 10px; font-size: 12px; color: var(--label-2); }
+.pk-add { display: flex; gap: 8px; }
+.pk-add input {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--editor-bg);
+  color: var(--label);
+  font: inherit;
+}
+#pk-url { flex: 1; }
+#pk-rev { width: 120px; }
+#pk-status { font-size: 11px; color: var(--label-2); min-height: 14px; max-height: 120px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#pk-status.failed { color: var(--syn-invalid); }
 
 /* What an error code means (Fractal explain) */
 .explain-card { width: min(620px, calc(100vw - 48px)); max-height: calc(100vh - 80px); }

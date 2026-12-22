@@ -52,6 +52,7 @@ import type { Command } from "@codemirror/view";
 import {
   compilerNameAt,
   compilerReferencesIn,
+  sameName,
   compilerRun,
   editAllInScope,
   jumpToDefinition,
@@ -59,7 +60,7 @@ import {
   setProjectSymbols,
   type CompilerDefinition,
 } from "./language/fractal";
-import { KEYWORDS, outline, outlinePath, references, renameProblem, symbolAt, type OutlineItem } from "./language/fractal/symbols";
+import { KEYWORDS, outline, outlinePath, references, renameProblem, renameReferences, symbolAt, type OutlineItem } from "./language/fractal/symbols";
 import { WorkspaceSymbols } from "./language/fractal/workspace-symbols";
 import { definitionAround, incomingCalls, labelOf, outgoingCalls, type CallFile } from "./language/fractal/calls";
 import { compilerNamesIn } from "./language/fractal/compiler-symbols";
@@ -145,6 +146,8 @@ import { CompareView } from "./editor/compare";
 import { BranchPicker, branchNameFrom, type PickerMode } from "./ui/branches";
 import { prompt } from "./ui/prompt";
 import { CommandPalette } from "./ui/palette";
+import { ProjectPackages, type Package } from "./language/fractal/packages";
+import { packagesSheet } from "./ui/packages";
 import { StdLibrary, missingLibraryNames, setLibraryHooks } from "./language/fractal/std-library";
 import type { Commit, CommitFile } from "./ui/history";
 import { isBlameShown, setBlame, type BlameLine } from "./editor/blame";
@@ -279,6 +282,8 @@ $("editors").addEventListener("focusout", (e) => {
 });
 /** The compiler's std/: completion, Quick Help and member lists for its definitions. */
 const stdLibrary = new StdLibrary();
+/** The open project's packages: the same for theirs. */
+const projectPackages = new ProjectPackages();
 /** Projects of files outside the open folder, as far as looked up. */
 const knownProjects = new Map<string, ProjectInfo | null>();
 const checker = new FractalChecker(
@@ -302,6 +307,7 @@ async function lookUpWorkspaceProject() {
   const root = tree.rootPath;
   const found = root ? await checker.projectOf(root) : null;
   if (root === tree.rootPath) workspaceProject = found;
+  void projectPackages.load(workspaceProject, settings.fractalCompiler);
 }
 const panel = new BottomPanel($("bottom-panel"));
 const terminal = new TerminalView($("terminal"), () => tree.rootPath);
@@ -600,7 +606,7 @@ const workspaceSymbols = new WorkspaceSymbols(
 setProjectSymbols(() => {
   const project = workspaceProject;
   const own = project ? workspaceSymbols.snapshot().filter((s) => inProject(project, s.path)) : [];
-  return [...own, ...stdLibrary.all()];
+  return [...own, ...(project ? projectPackages.all() : []), ...stdLibrary.all()];
 });
 let symbolsTimer: number | undefined;
 /** Re-read the project's definitions soon (after checks and changes on disk). */
@@ -692,33 +698,46 @@ interface Use {
 /**
  * What the compiler says the name at the cursor is, and every place in the
  * project that is it or uses it (from the last check; open files at their
- * current positions). Null without compiler symbols for that name.
+ * current positions). Null without compiler symbols for that name. With
+ * `overrides`, a method's uses include those of the methods it overrides
+ * and that override it (to rename them together).
  */
-function compilerUsesAtCursor(): { definition: CompilerDefinition; uses: Map<string, Use[]> } | null {
+function compilerUsesAtCursor(overrides = false): { definition: CompilerDefinition; uses: Map<string, Use[]>; library: string | null } | null {
   const buffer = editor.active;
   if (!buffer || !isFractalFile(buffer.path)) return null;
   const definition = compilerNameAt(buffer.state, buffer.state.selection.main.head)?.definition;
   const { run } = compilerRun(buffer.state);
   if (!definition || !run) return null;
+  const ids = sameName(run, definition, overrides);
   const uses = new Map<string, Use[]>();
-  const add = (path: string, use: Use) => uses.set(path, [...(uses.get(path) ?? []), use]);
+  const add = (path: string, use: Use) => {
+    const list = uses.get(path) ?? [];
+    if (!list.some((u) => u.line === use.line && u.col === use.col)) uses.set(path, [...list, use]);
+  };
   const open = new Set<string>();
   for (const b of editor.buffers) {
     if (!b.path || compilerRun(b.state).run !== run) continue;
     open.add(b.path);
-    for (const n of compilerReferencesIn(b.state, definition)) {
+    for (const n of compilerReferencesIn(b.state, definition, overrides)) {
       const line = b.state.doc.lineAt(n.from);
       add(b.path, { line: line.number, col: n.from - line.from, len: n.to - n.from });
     }
   }
   for (const file of run.files) {
     if (!file.path || open.has(file.path)) continue;
-    for (const n of file.names) if (n.definition === definition.id) add(file.path, n);
+    for (const n of file.names) if (n.definition !== undefined && ids.has(n.definition)) add(file.path, n);
   }
-  const own = definition.place;
-  if (own?.path && !open.has(own.path)) add(own.path, own);
+  const checked = new Set(run.files.map((f) => f.path));
+  let library: string | null = null;
+  for (const id of ids) {
+    const own = run.definitions[id]?.place;
+    if (!own?.path) continue;
+    // Defined outside the checked files: in the standard library or a package.
+    if (!checked.has(own.path)) library = own.path;
+    if (!open.has(own.path)) add(own.path, own);
+  }
   for (const list of uses.values()) list.sort((a, b) => a.line - b.line || a.col - b.col);
-  return { definition, uses };
+  return { definition, uses, library };
 }
 
 // ---------- Edit All in Scope across files ----------
@@ -735,10 +754,10 @@ let linkedSession: { source: Buffer; others: Buffer[]; text: string } | null = n
  */
 async function editAllInScopeAcrossFiles() {
   const buffer = editor.active;
-  const compiler = lastPane === "split" ? null : compilerUsesAtCursor();
+  const compiler = lastPane === "split" ? null : compilerUsesAtCursor(true);
   const definition = compiler?.definition;
   const otherPaths = compiler ? [...compiler.uses.keys()].filter((p) => p !== buffer?.path) : [];
-  if (!buffer?.path || !compiler || !definition || !otherPaths.length || definition.kind === "file" || definition.external) {
+  if (!buffer?.path || !compiler || !definition || compiler.library || !otherPaths.length || definition.kind === "file" || definition.external) {
     return runEditor(editAllInScope);
   }
   endLinkedEdit();
@@ -837,10 +856,14 @@ async function showCompilerReferences(definition: CompilerDefinition, uses: Map<
 }
 
 /** Rename with the compiler's symbols: every file of the project (closed ones are opened, unsaved). */
-async function renameWithCompiler(definition: CompilerDefinition, uses: Map<string, Use[]>) {
+async function renameWithCompiler(definition: CompilerDefinition, uses: Map<string, Use[]>, library: string | null) {
   if (definition.kind === "file") return renameFileFunction(definition, uses);
   if (definition.external || !definition.place) {
     await message(`“${definition.name}” is defined outside the project's sources (a C function).`, { title: "Can't rename", kind: "info" });
+    return;
+  }
+  if (library) {
+    await message(`“${definition.name}” is defined in a library (${baseName(library)}), not in this project.`, { title: "Can't rename", kind: "info" });
     return;
   }
   const answer = await prompt({ title: `Rename ${definition.kind} “${definition.name}”`, value: definition.name, confirm: "Rename" });
@@ -1067,8 +1090,8 @@ async function refactorMenu() {
 
 /** Rename Symbol…: ask for the new name, check it, change every reference (one undoable edit). */
 async function renameSymbol() {
-  const compiler = compilerUsesAtCursor();
-  if (compiler) return renameWithCompiler(compiler.definition, compiler.uses);
+  const compiler = compilerUsesAtCursor(true);
+  if (compiler) return renameWithCompiler(compiler.definition, compiler.uses, compiler.library);
   const found = await symbolAtCursor("Rename Symbol");
   if (!found) return;
   const { buffer, symbol } = found;
@@ -1080,7 +1103,7 @@ async function renameSymbol() {
     await message(problem, { title: "Can't rename", kind: "warning" });
     return;
   }
-  const refs = references(buffer.state, symbol);
+  const refs = renameReferences(buffer.state, symbol);
   buffer.dispatch({ changes: refs.map((r) => ({ from: r.from, to: r.to, insert: name })), userEvent: "input.rename" });
 }
 
@@ -1561,6 +1584,30 @@ async function editBuildSettings() {
   refresh();
 }
 
+/** Product › Packages: other people's Fractal code from git, for the active file's project. */
+async function managePackages() {
+  const path = editor.active?.path ?? tree.rootPath;
+  const project = path ? await checker.projectOf(path) : null;
+  if (!project) {
+    await message("Packages belong to a project (a folder with a build_config.json). File › New Project makes one.", { title: "Packages", kind: "info" });
+    return;
+  }
+  const { root, name } = project;
+  await packagesSheet({
+    project: name,
+    list: () => invoke<Package[]>("fractal_packages", { root, setting: settings.fractalCompiler }),
+    change: async (action, what, rev) => {
+      const said = await invoke<string>("fractal_packages_change", { root, setting: settings.fractalCompiler, action, what: what ?? null, rev: rev ?? null });
+      checker.forgetProjects();
+      const updated = await checker.projectOf(root);
+      if (updated) projectConfigured(updated, said);
+      await projectPackages.load(workspaceProject, settings.fractalCompiler);
+      return said;
+    },
+  });
+  editor.view.focus();
+}
+
 /** Turn the standard library on or off: in build_config.json for a project, else the single-file setting. */
 async function setLibrary(project: ProjectInfo | null, enabled: boolean) {
   if (project) {
@@ -1638,6 +1685,7 @@ function applySettings(next: Settings) {
   }
   if (compilerChanged || !stdLibrary.all().length) {
     void stdLibrary.load(next.fractalCompiler).then(refreshProjectSymbols);
+    void projectPackages.load(workspaceProject, next.fractalCompiler);
   }
   if (next.fractalStdForFiles && noticeBar.key === "files") hideLibraryOffer();
   if (recheck) {
@@ -2091,6 +2139,7 @@ const menuActions: Record<string, () => unknown> = {
   run: () => runner.build(true),
   debug: () => runner.debug(),
   "standard-library": () => chooseLibrary(),
+  packages: () => managePackages(),
   stop: () => (debugSession.active ? debugSession.terminate() : runner.stop()),
   "debug-continue": () => (debugSession.state === "running" ? debugSession.pause() : debugSession.continue()),
   "debug-step-over": () => debugSession.stepOver(),

@@ -5,6 +5,7 @@ mod conversations;
 mod debugger;
 mod env;
 mod fractal;
+mod fractal_packages;
 mod fractal_project;
 mod fractal_symbols;
 mod git;
@@ -150,6 +151,8 @@ pub fn run() {
             fractal_project::check_fractal_project,
             fractal::find_fractal_compiler,
             fractal::fractal_std_library,
+            fractal_packages::fractal_packages,
+            fractal_packages::fractal_packages_change,
             fractal::fractal_explain,
             fractal_project::fractal_project_set_std,
             fractal_project::fractal_project_configure,

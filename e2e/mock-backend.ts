@@ -37,6 +37,8 @@ interface TestHooks {
   /** Build settings the editor saved (fractal_project_configure), and Clean Build Folder requests. */
   configured: { architecture: string | null; std: boolean | null }[];
   cleans: { root: string | null; file: string | null }[];
+  /** Package changes asked for (fractal_packages_change): [action, what, rev]. */
+  packageChanges: (string | null)[][];
   /** Files renamed (rename_path): [from, to]. */
   renamed: [string, string][];
   /** Window buttons pressed (minimize, toggle_maximize, close). */
@@ -59,6 +61,7 @@ const hooks: TestHooks = {
   stdSet: [],
   configured: [],
   cleans: [],
+  packageChanges: [],
   renamed: [],
   windowCalls: [],
   searches: [],
@@ -184,7 +187,9 @@ const PROJECT_BASE = { root: "/q", sourceDir: "/q/src", mainFile: "/q/src/app.fr
 /** The project's "Std" (build_config.json): off until the editor turns it on. */
 let projectStd = false;
 let projectArchitecture = "x86_64-intel-win";
-const project = () => ({ ...PROJECT_BASE, std: projectStd, architecture: projectArchitecture, buildDir: "/q/build/intermediate" });
+const project = () => ({ ...PROJECT_BASE, std: projectStd, architecture: projectArchitecture, buildDir: "/q/build/intermediate", packages: projectPackages.length ? JSON.stringify(projectPackages) : null });
+/** The project's packages; adding vec brings base, which it needs. */
+let projectPackages: { name: string; git: string; rev: string | null; commit: string; neededBy: string | null; fetched: boolean; files: { path: string; text: string }[] }[] = [];
 
 /** A small standard library, like the compiler's std/. */
 const STD_FILES = [
@@ -411,6 +416,22 @@ mockIPC(
         if (a.architecture) projectArchitecture = String(a.architecture);
         if (typeof a.std === "boolean") projectStd = a.std;
         return project();
+      case "fractal_packages":
+        return projectPackages;
+      case "fractal_packages_change": {
+        hooks.packageChanges.push([String(a.action), (a.what as string) ?? null, (a.rev as string) ?? null]);
+        if (a.action === "remove") {
+          projectPackages = [];
+          return "Removed base (only vec needed it).\nRemoved vec.";
+        }
+        if (a.action === "fetch") return projectPackages.map((p) => `${p.name} ${p.commit.slice(0, 10)}`).join("\n");
+        if (!String(a.what).includes("vec")) throw `Couldn't clone it from ${a.what}:\nfatal: repository not found`;
+        projectPackages = [
+          { name: "vec", git: String(a.what), rev: (a.rev as string) ?? null, commit: "1a2b3c4d5e6f7890", neededBy: null, fetched: true, files: [{ path: "/q/packages/vec/src/vec.frc", text: "<define>\n/// Twice n.\nfn vec_twice(n: i64): i64 { return n * 2; }\n<!define>\n" }] },
+          { name: "base", git: "https://example.com/base.git", rev: null, commit: "99887766554433", neededBy: "vec", fetched: true, files: [] },
+        ];
+        return "Pinned base at 9988776655 (needed by vec).\nAdded vec (1a2b3c4d5e).";
+      }
       case "fractal_clean_build":
         hooks.cleans.push({ root: a.root ?? null, file: a.file ?? null });
         return a.root ? "/q/build/intermediate" : null;

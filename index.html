@@ -352,6 +352,23 @@
       </form>
     </div>
 
+    <div id="packages" hidden>
+      <form class="np-card" role="dialog" autocomplete="off" aria-labelledby="pk-title">
+        <h2 id="pk-title">Packages</h2>
+        <div id="pk-list"></div>
+        <div class="pk-add">
+          <input id="pk-url" type="text" placeholder="Git URL, like https://github.com/me/vec.git" aria-label="Git URL" spellcheck="false" />
+          <input id="pk-rev" type="text" placeholder="Tag or commit" aria-label="Tag, branch or commit (optional)" spellcheck="false" />
+          <button type="submit" id="pk-add">Add</button>
+        </div>
+        <div id="pk-status" role="status"></div>
+        <div class="np-buttons">
+          <button type="button" id="pk-fetch" title="Bring every package to the commit in fractal.lock">Fetch All</button>
+          <button type="button" id="pk-done" class="primary">Done</button>
+        </div>
+      </form>
+    </div>
+
     <div id="explain" hidden>
       <div class="np-card explain-card" role="dialog" aria-labelledby="explain-title">
         <h2 id="explain-title"></h2>

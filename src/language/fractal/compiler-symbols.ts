@@ -30,6 +30,8 @@ export interface CompilerDefinition {
   type?: string;
   signature?: string;
   container?: string;
+  /** The id of the method this one overrides in a parent class. */
+  overrides?: number;
   private?: boolean;
   external?: boolean;
   place?: CompilerPlace;
@@ -128,10 +130,53 @@ export function compilerRun(state: EditorState): { run: CompilerSymbols | null; 
   return { run: value?.run ?? null, path: value?.path ?? null };
 }
 
-/** Every place in this buffer that is `definition` or refers to it (current positions). */
-export function compilerReferencesIn(state: EditorState, definition: CompilerDefinition): NameEntry[] {
+/**
+ * The ids of the definitions that are the same name in the source as
+ * `definition`: a generic has one for each instance (`Box<i32>`,
+ * `Box<bool>`), all at one place. With `overrides`, also the methods it
+ * overrides and those that override it, which must all keep one name.
+ */
+export function sameName(run: CompilerSymbols, definition: CompilerDefinition, overrides = false): Set<number> {
+  const placeOf = (d: CompilerDefinition) => d.place && `${d.kind} ${d.name} ${d.place.line}:${d.place.col} ${d.place.path}`;
+  const at = new Map<string, number[]>();
+  const linked = new Map<number, number[]>();
+  const push = <K>(map: Map<K, number[]>, key: K, id: number) => void map.set(key, [...(map.get(key) ?? []), id]);
+  for (const d of run.definitions) {
+    if (d.name !== definition.name) continue;
+    const place = placeOf(d);
+    if (place) push(at, place, d.id);
+    if (overrides && d.overrides !== undefined) {
+      push(linked, d.overrides, d.id);
+      push(linked, d.id, d.overrides);
+    }
+  }
+  const out = new Set<number>();
+  const pending = [definition.id];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (out.has(id)) continue;
+    out.add(id);
+    const d = run.definitions[id];
+    const place = d && placeOf(d);
+    pending.push(...((place && at.get(place)) || []), ...(linked.get(id) ?? []));
+  }
+  return out;
+}
+
+/**
+ * Every place in this buffer that is `definition` or refers to it (current
+ * positions); with `overrides`, also the methods it shares its name with.
+ */
+export function compilerReferencesIn(state: EditorState, definition: CompilerDefinition, overrides = false): NameEntry[] {
   const value = state.field(compilerSymbolsField, false);
-  return (value?.names ?? []).filter((n) => n.definition?.id === definition.id);
+  if (!value?.run) return [];
+  const ids = sameName(value.run, definition, overrides);
+  const seen = new Set<number>();
+  return value.names.filter((n) => {
+    if (!n.definition || !ids.has(n.definition.id) || seen.has(n.from)) return false;
+    seen.add(n.from);
+    return true;
+  });
 }
 
 /** Where `definition` is in this buffer now, if it's here. */

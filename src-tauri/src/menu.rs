@@ -577,7 +577,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&debug)
         .separator()
-        .item(&MenuItemBuilder::with_id("standard-library", "Standard Library…").build(app)?);
+        .item(&MenuItemBuilder::with_id("standard-library", "Standard Library…").build(app)?)
+        .item(&MenuItemBuilder::with_id("packages", "Packages…").build(app)?);
 
     // Xcode's Source Control menu.
     let source_control = SubmenuBuilder::new(app, "Source Control")

@@ -1204,6 +1204,7 @@ try {
       if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/project.png` });
 
       // With the compiler's symbols: Quick Help shows its types; rename reaches every file.
+      await fresh.mouse.move(5, 5); // the hover popup can cover the tabs
       await fresh.click(".tab >> text=app.frc");
       await fresh.waitForFunction(() => /app\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
       const v = await hoverWord("v");
@@ -1595,6 +1596,56 @@ try {
       await fresh.evaluate(() => window.__test.emit("menu", "clean-build"));
       await fresh.waitForFunction(() => window.__test.cleans.length === 1);
       assert.deepEqual(await fresh.evaluate(() => window.__test.cleans), [{ root: "/q", file: null }]);
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  await check("Packages: add one with the package it needs, complete its names, a failed add, remove", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1300, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eProject = true;
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      await fresh.waitForFunction(() => /app\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
+      await fresh.evaluate(() => window.__test.emit("menu", "packages"));
+      await fresh.waitForSelector("#packages:not([hidden]) .pk-empty");
+      assert.equal(await fresh.textContent("#pk-title"), "Packages — app");
+      // One that can't be cloned: the reason, and the URL stays to correct.
+      await fresh.fill("#pk-url", "https://example.com/nope.git");
+      await fresh.press("#pk-url", "Enter");
+      await fresh.waitForSelector("#pk-status.failed");
+      assert.match(await fresh.textContent("#pk-status"), /repository not found/);
+      assert.equal(await fresh.inputValue("#pk-url"), "https://example.com/nope.git");
+      await fresh.fill("#pk-url", "https://github.com/me/vec.git");
+      await fresh.fill("#pk-rev", "v1");
+      await fresh.click("#pk-add");
+      await fresh.waitForFunction(() => document.querySelectorAll(".pk-row").length === 2);
+      assert.deepEqual(await fresh.locator(".pk-text small").allTextContents(), ["github.com/me/vec at v1 · 1a2b3c4d5e", "example.com/base · 9988776655 · needed by vec"]);
+      assert.equal(await fresh.locator(".pk-row button").count(), 1, "base goes with vec, not on its own");
+      assert.match(await fresh.textContent("#pk-status"), /Added vec/);
+      assert.equal(await fresh.inputValue("#pk-url"), "");
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/packages.png` });
+      await fresh.keyboard.press("Escape");
+      assert.ok(await fresh.locator("#packages").isHidden());
+      // Its definitions complete before any code uses them.
+      await fresh.click("#editor .cm-line >> nth=1");
+      await fresh.keyboard.press("End");
+      await fresh.keyboard.type("\nvec_tw");
+      await fresh.waitForFunction(() => [...document.querySelectorAll(".cm-tooltip-autocomplete li")].some((l) => l.textContent.includes("vec_twice")));
+      await fresh.waitForFunction(() => /Twice n\.\s*Package vec · vec\.frc/.test(document.querySelector(".cm-completionInfo")?.textContent ?? ""));
+      await fresh.keyboard.press("Escape");
+      await fresh.evaluate(() => window.__test.emit("menu", "packages"));
+      await fresh.click(".pk-row button");
+      await fresh.waitForSelector("#packages .pk-empty");
+      await fresh.click("#pk-done");
+      assert.deepEqual(await fresh.evaluate(() => window.__test.packageChanges), [
+        ["add", "https://example.com/nope.git", null],
+        ["add", "https://github.com/me/vec.git", "v1"],
+        ["remove", "vec", null],
+      ]);
     } finally {
       await fresh.close();
     }

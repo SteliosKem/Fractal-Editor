@@ -44,6 +44,9 @@ pub struct ProjectInfo {
     pub architecture: String,
     /// Where the compiler writes the program (`<BuildPath>/intermediate`).
     pub build_dir: PathBuf,
+    /// What says which packages it has (null without any): changes when one is
+    /// added, removed or fetched, so the editor knows to list them again.
+    pub packages: Option<String>,
     /// The whole build_config.json, so a copy keeps every setting (e.g. Std).
     #[serde(skip)]
     config: serde_json::Value,
@@ -74,6 +77,35 @@ fn default_source() -> String {
     "src".into()
 }
 
+/// Its "Packages", fractal.lock and the fetched folders, as one text (see `ProjectInfo`).
+fn packages_stamp(root: &Path, config: &serde_json::Value) -> Option<String> {
+    let listed = config
+        .get("Packages")
+        .and_then(|p| p.as_object())
+        .filter(|p| !p.is_empty())?;
+    let lock = std::fs::read_to_string(root.join("fractal.lock")).unwrap_or_default();
+    let mut folders: Vec<String> = std::fs::read_dir(root.join(packages_path(config)))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    folders.sort();
+    Some(format!(
+        "{}\n{lock}\n{}",
+        serde_json::to_string(listed).unwrap_or_default(),
+        folders.join("\n")
+    ))
+}
+
+/// Where a project's packages are ("PackagesPath"), relative to its folder or absolute.
+fn packages_path(config: &serde_json::Value) -> &str {
+    config
+        .get("PackagesPath")
+        .and_then(|p| p.as_str())
+        .unwrap_or("packages")
+}
+
 /// The project `path` belongs to: the nearest folder above it with a
 /// readable build_config.json whose sources contain `path`. A path may be
 /// the project folder itself.
@@ -97,6 +129,7 @@ pub fn project_for(path: &Path) -> Option<ProjectInfo> {
             std: config.std,
             architecture: config.architecture,
             build_dir: dir.join(&config.build).join("intermediate"),
+            packages: packages_stamp(dir, &raw),
             config: raw,
         });
     }
@@ -202,11 +235,7 @@ impl Copy {
         config["SourcePath"] = "src".into();
         config["BuildPath"] = "build".into();
         // Packages stay where they are: the copy points at the project's.
-        let packages = config
-            .get("PackagesPath")
-            .and_then(|p| p.as_str())
-            .unwrap_or("packages")
-            .to_string();
+        let packages = packages_path(&config).to_string();
         config["PackagesPath"] = project
             .root
             .join(packages)

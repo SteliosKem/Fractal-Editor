@@ -174,9 +174,14 @@ Fractal (`.frc`, https://github.com/SteliosKem/Fractal) in `src/language/fractal
   own checks (they do more: inlay hints, call hierarchy, refactorings).
 - Packages (`Fractal add <git-url>`, `fetch`, `remove`; build_config.json
   "Packages" + fractal.lock, cloned into packages/): a project check's temp
-  copy points "PackagesPath" at the project's own packages folder. Not yet:
-  package definitions in completion and Quick Help without a check, or a UI
-  for adding packages.
+  copy points "PackagesPath" at the project's own packages folder. Product ›
+  Packages… lists, adds, removes and fetches them (`fractal_packages.rs`,
+  through the compiler's `Fractal packages --json`), and their definitions
+  are in completion and Quick Help before any code uses them (listed again
+  when `ProjectInfo.packages`, a stamp of the config, lock and folders,
+  changes). A package's own packages come along.
+- Rename covers a method's overrides (the compiler's `overrides` link; from
+  the syntax tree without a compiler) and every instance of a generic.
 
 
 ## Compiler Explorer ✅

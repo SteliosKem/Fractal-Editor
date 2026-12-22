@@ -321,6 +321,8 @@ export interface ProjectSymbol {
   inherits?: string;
   /** Part of the standard library (std/), not of the project. */
   library?: boolean;
+  /** The package it's from (one of the project's packages, not its own code). */
+  package?: string;
 }
 
 let projectSource: () => ProjectSymbol[] = () => [];
@@ -1046,6 +1048,37 @@ export function references(state: EditorState, symbol: FractalSymbol): Reference
     },
   });
   return out;
+}
+
+/**
+ * Every place in the file to change when `symbol` is renamed: its
+ * references and, for a method, those of the methods it overrides and that
+ * override it (they must keep one name).
+ */
+export function renameReferences(state: EditorState, symbol: FractalSymbol): Reference[] {
+  const owner = symbol.kind === "method" ? enclosingClass(state, symbol.node) : null;
+  if (!owner) return references(state, symbol);
+  /** The class and its ancestors, nearest first. */
+  const ancestry = (name: string): string[] => {
+    const out: string[] = [];
+    for (let at: string | null = name; at && !out.includes(at); ) {
+      out.push(at);
+      const parent: string | null = classHeader(state, at)?.parent ?? null;
+      at = parent && className(parent);
+    }
+    return out;
+  };
+  const method = (name: string) => ownMembersOf(state, name).find((m) => m.kind === "method" && m.name === symbol.name);
+  // The class that introduced the method: the furthest parent that has it.
+  const root = ancestry(owner).filter(method).pop() ?? owner;
+  const family = classes(state)
+    .map((c) => symbolFor(state, c)?.name)
+    .filter((name) => name !== undefined && ancestry(name).includes(root))
+    .flatMap((name) => method(name!)?.local ?? []);
+  return family
+    .flatMap((s) => references(state, s))
+    .sort((a, b) => a.from - b.from)
+    .filter((r, i, all) => !i || all[i - 1].from !== r.from);
 }
 
 export interface OutlineItem {

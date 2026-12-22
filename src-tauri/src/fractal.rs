@@ -490,6 +490,8 @@ static CHECK_ID: AtomicU64 = AtomicU64::new(0);
 pub struct CompileOutput {
     pub stdout: String,
     pub stderr: String,
+    /// It exited with 0.
+    pub success: bool,
 }
 
 /// Compile `source` (as `file_name`) in a fresh temp folder, asking for JSON
@@ -595,9 +597,9 @@ pub(crate) fn run_in(
     });
 
     let deadline = Instant::now() + timeout;
-    loop {
-        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            break;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -608,10 +610,11 @@ pub(crate) fn run_in(
             ));
         }
         std::thread::sleep(Duration::from_millis(15));
-    }
+    };
     Ok(CompileOutput {
         stdout: out.join().unwrap_or_default(),
         stderr: err.join().unwrap_or_default(),
+        success: status.success(),
     })
 }
 
@@ -1228,12 +1231,14 @@ mod tests {
         );
         // Through diagnostics_from, JSON wins over the text on stderr.
         let output = CompileOutput {
+            success: true,
             stdout: JSON_NOTE.into(),
             stderr: "Error: something else\n".into(),
         };
         assert_eq!(diagnostics_from(&output, JSON_SOURCE, "main.frc").len(), 1);
         // Text output (an older compiler) still works.
         let old = CompileOutput {
+            success: true,
             stdout: String::new(),
             stderr: CURRENT.into(),
         };

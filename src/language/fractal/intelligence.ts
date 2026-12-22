@@ -257,7 +257,7 @@ function compilerHelp(view: EditorView, name: NameEntry) {
     }
     const where = document.createElement("div");
     where.className = "cm-quick-help-where";
-    where.textContent = other?.library ? librarySource(other) : describePlace(d, compilerRun(view.state).path);
+    where.textContent = other && (other.library || other.package) ? librarySource(other) : describePlace(d, compilerRun(view.state).path);
     dom.append(where);
   }
   return dom;
@@ -324,7 +324,7 @@ const quickHelp = hoverTooltip(
         where.className = "cm-quick-help-where";
         where.textContent = found
           ? `${capitalized(kind)} · line ${view.state.doc.lineAt(found.symbol.from).number}`
-          : other!.symbol.library
+          : other!.symbol.library || other!.symbol.package
             ? librarySource(other!.symbol)
             : `${capitalized(kind)} · ${baseName(other!.symbol.path)}, line ${other!.symbol.line}`;
         dom.append(where);

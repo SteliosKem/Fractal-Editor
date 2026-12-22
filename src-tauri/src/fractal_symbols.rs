@@ -38,6 +38,8 @@ struct JsonDefinition {
     #[serde(default)]
     container: Option<String>,
     #[serde(default)]
+    overrides: Option<usize>,
+    #[serde(default)]
     private: bool,
     #[serde(default)]
     external: bool,
@@ -78,6 +80,9 @@ pub struct SymbolDefinition {
     signature: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     container: Option<String>,
+    /// The method this one overrides in a parent class.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overrides: Option<usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     private: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -194,6 +199,7 @@ pub fn read_symbols(
             ty: d.ty,
             signature: d.signature,
             container: d.container,
+            overrides: d.overrides,
             private: d.private,
             external: d.external,
             layout: d.layout,
@@ -264,7 +270,7 @@ mod tests {
                      "layout": {"size": 4, "alignment": 4, "fields": []}, "doc": "A vector."},
                     {"id": 1, "kind": "field", "name": "x", "type": "i32", "container": "Vec", "file": "/t/src/lib.frc",
                      "range": {"start": {"offset": 28}, "end": {"offset": 29}}},
-                    {"id": 2, "kind": "local", "name": "v", "type": "Vec", "file": "/t/src/app.frc",
+                    {"id": 2, "kind": "local", "name": "v", "type": "Vec", "overrides": 1, "file": "/t/src/app.frc",
                      "range": {"start": {"offset": 4}, "end": {"offset": 5}}},
                     {"id": 3, "kind": "function", "name": "puts", "file": null, "range": null}
                 ],
@@ -310,6 +316,8 @@ mod tests {
         assert!(vec.layout.is_some());
         assert_eq!(vec.doc.as_deref(), Some("A vector."));
         assert_eq!(symbols.definitions[1].doc, None);
+        assert_eq!(symbols.definitions[1].overrides, None);
+        assert_eq!(symbols.definitions[2].overrides, Some(1));
         assert_eq!(symbols.definitions[3].place, None);
         let app = &symbols.files[0];
         assert_eq!(
