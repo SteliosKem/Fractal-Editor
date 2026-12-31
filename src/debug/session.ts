@@ -177,7 +177,10 @@ export class DebugSession {
       early = null;
       for (const e of waiting) if (e.session === this.session) void this.onEvent(e);
       // The adapter answers `launch` only after configurationDone.
-      const launched = this.deps.request("launch", { program, cwd, args: [], stopOnEntry: false });
+      // The debug information says "assembly", which recent LLDBs refuse to evaluate
+      // expressions in (the globals' addresses): use C. gdb ignores the setting.
+      const preRunCommands = ["settings set target.language c"];
+      const launched = this.deps.request("launch", { program, cwd, args: [], stopOnEntry: false, preRunCommands });
       await ready;
       for (const [path, lines] of this.deps.breakpoints()) await this.sendBreakpoints(path, lines);
       await this.deps.request("configurationDone", {});
@@ -412,8 +415,8 @@ export class DebugSession {
   }
 
   private async symbolAddress(symbol: string, frameId: number): Promise<bigint | null> {
-    // gdb: `(void*)&counter`; LLDB on macOS may need the C name (`_counter`).
-    for (const expression of [`(void*)&${symbol}`, `(void*)&_${symbol}`]) {
+    // As the map writes it (`counter`; `_counter` on macOS), or as C would: LLDB adds the `_` itself.
+    for (const expression of new Set([`(void*)&${symbol}`, `(void*)&${symbol.replace(/^_/, "")}`, `(void*)&_${symbol}`])) {
       const result = await this.deps
         .request<{ result?: string }>("evaluate", { expression, frameId, context: "watch" })
         .then((b) => /0x[0-9a-f]+/i.exec(String(b.result ?? ""))?.[0] ?? null)

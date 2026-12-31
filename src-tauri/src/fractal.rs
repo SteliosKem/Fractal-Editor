@@ -42,6 +42,8 @@ pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum Severity {
     Error,
     Warning,
+    /// What costs time in a loop (`--performance-notes`).
+    Hint,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -97,6 +99,13 @@ pub struct CompilerInfo {
     missing: Vec<&'static str>,
     /// Whether it runs tests (`Fractal test`, with `--report` for the results).
     tests: bool,
+    /// Whether it runs a file with values for its `expects` (`Fractal run <file> [args]`).
+    runs_files: bool,
+}
+
+/// Whether the compiler has `Fractal run <file>` (Product › Run with Arguments).
+fn runs_files(compiler: &Path) -> bool {
+    help_text(compiler).contains("run <file>")
 }
 
 /// Whether the compiler has `Fractal test` and `--report` (Product › Test).
@@ -434,6 +443,7 @@ fn parse_json(stdout: &str, source: &str, file_name: &str) -> Option<(bool, Vec<
         let severity = match d.severity.as_str() {
             "error" => Severity::Error,
             "warning" => Severity::Warning,
+            "hint" => Severity::Hint,
             _ => continue,
         };
         let Some(range) = d
@@ -620,7 +630,7 @@ pub(crate) fn run_in(
 
 /// The compiler's help text (`--help`), remembered per compiler and version:
 /// which options it has.
-fn help_text(compiler: &Path) -> String {
+pub(crate) fn help_text(compiler: &Path) -> String {
     type Known = HashMap<PathBuf, (Option<SystemTime>, String)>;
     static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
     let modified = std::fs::metadata(compiler).and_then(|m| m.modified()).ok();
@@ -654,6 +664,15 @@ pub(crate) fn supports_check(compiler: &Path) -> bool {
 /// in its JSON).
 pub(crate) fn supports_symbols(compiler: &Path) -> bool {
     help_text(compiler).contains("--symbols")
+}
+
+/// `--performance-notes`, if it's wanted and the compiler has it.
+pub(crate) fn notes_flag(compiler: &Path, wanted: bool) -> &'static [&'static str] {
+    if wanted && help_text(compiler).contains("--performance-notes") {
+        &["--performance-notes"]
+    } else {
+        &[]
+    }
 }
 
 /// The flags for a check: JSON, and `--check` / `--symbols` when the
@@ -695,6 +714,7 @@ pub async fn check_fractal(
 ) -> Result<CheckResult, String> {
     let current = settings.current();
     let (setting, with_std) = (current.fractal_compiler, current.fractal_std_for_files);
+    let with_notes = current.performance_notes;
     tauri::async_runtime::spawn_blocking(move || {
         let compiler = match usable_compiler(&setting, &search_dirs()) {
             Ok(compiler) => compiler,
@@ -709,8 +729,12 @@ pub async fn check_fractal(
             }
         };
         let file_name = check_file_name(path.as_deref());
-        let std = std_flag(&compiler, with_std);
-        match run_compiler_with(&compiler, &text, &file_name, CHECK_TIMEOUT, std) {
+        let extra = [
+            std_flag(&compiler, with_std),
+            notes_flag(&compiler, with_notes),
+        ]
+        .concat();
+        match run_compiler_with(&compiler, &text, &file_name, CHECK_TIMEOUT, &extra) {
             Ok(output) => CheckResult {
                 diagnostics: diagnostics_from(&output, &text, &file_name),
                 symbols: crate::fractal_symbols::read_symbols(
@@ -779,14 +803,39 @@ pub(crate) fn verbose_sections(dump: &str) -> (Option<String>, Option<String>) {
     )
 }
 
+/// What the compiler does with explored code (the switches in the explorer's bar).
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub struct ExploreOptions {
+    optimize: bool,
+    regalloc: bool,
+    bounds_checks: bool,
+    contracts: bool,
+}
+
+impl ExploreOptions {
+    /// The flags that turn the unwanted ones off; those a compiler doesn't know are left out.
+    fn flags(self, help: &str) -> Vec<&'static str> {
+        [
+            (self.optimize, "--no-optimize"),
+            (self.regalloc, "--no-regalloc"),
+            (self.bounds_checks, "--no-bounds-checks"),
+            (self.contracts, "--no-contracts"),
+        ]
+        .into_iter()
+        .filter(|(on, flag)| !on && help.contains(flag))
+        .map(|(_, flag)| flag)
+        .collect()
+    }
+}
+
 /// Compile a buffer and return what the compiler generates: assembly, IR and
 /// register assignment (View › Compiler Explorer).
 #[tauri::command]
 pub async fn fractal_explore(
     text: String,
     path: Option<PathBuf>,
-    regalloc: bool,
-    bounds_checks: bool,
+    options: ExploreOptions,
     overlays: Option<Vec<crate::fractal_project::Overlay>>,
     settings: State<'_, SettingsStore>,
 ) -> Result<ExploreResult, String> {
@@ -802,13 +851,7 @@ pub async fn fractal_explore(
                 };
             }
         };
-        let mut flags = vec![];
-        if !regalloc {
-            flags.push("--no-regalloc");
-        }
-        if !bounds_checks {
-            flags.push("--no-bounds-checks");
-        }
+        let flags = options.flags(&help_text(&compiler));
         // A file of a project is compiled with the rest of the project.
         let project = path
             .as_deref()
@@ -952,6 +995,7 @@ pub async fn find_fractal_compiler(setting: String) -> CompilerInfo {
         match usable_compiler(&setting, &dirs) {
             Ok(path) => CompilerInfo {
                 tests: runs_tests(&path),
+                runs_files: runs_files(&path),
                 path: Some(path),
                 problem: None,
                 missing,
@@ -961,6 +1005,7 @@ pub async fn find_fractal_compiler(setting: String) -> CompilerInfo {
                 problem: Some(problem),
                 missing,
                 tests: false,
+                runs_files: false,
             },
         }
     })
@@ -970,6 +1015,7 @@ pub async fn find_fractal_compiler(setting: String) -> CompilerInfo {
         problem: Some("Couldn't look for the compiler.".into()),
         missing: Vec::new(),
         tests: false,
+        runs_files: false,
     })
 }
 
@@ -1324,6 +1370,33 @@ mod tests {
         let d = parse_output(output, "let é = 1;\nlast");
         assert_eq!((d[0].line, d[0].col, d[0].len), (1, 5, 2));
         assert_eq!((d[1].line, d[1].col, d[1].len), (2, 4, 0));
+    }
+
+    #[test]
+    fn exploring_only_passes_flags_the_compiler_knows() {
+        let options = ExploreOptions {
+            optimize: false,
+            regalloc: true,
+            bounds_checks: false,
+            contracts: false,
+        };
+        assert_eq!(
+            options.flags("--no-optimize --no-regalloc --no-bounds-checks --no-contracts"),
+            ["--no-optimize", "--no-bounds-checks", "--no-contracts"]
+        );
+        assert_eq!(options.flags("--no-bounds-checks"), ["--no-bounds-checks"]);
+    }
+
+    #[test]
+    fn performance_notes_are_hints() {
+        let source = "let a = 1;\n";
+        let json = r#"{"version":1,"success":true,"diagnostics":[
+            {"severity":"hint","stage":"codegen","message":"This allocates","file":"/t/main.frc","range":{"start":{"offset":4},"end":{"offset":5}}}]}"#;
+        let (_, d) = parse_json(json, source, "main.frc").unwrap();
+        assert_eq!(
+            (d[0].severity, d[0].line, d[0].col, d[0].len),
+            (Severity::Hint, 1, 4, 1)
+        );
     }
 
     #[test]

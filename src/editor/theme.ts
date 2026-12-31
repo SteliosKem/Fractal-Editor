@@ -122,6 +122,8 @@ export const baseTheme = EditorView.theme({
   ".cm-issue-icon": { width: "7px", height: "7px", borderRadius: "50%", flex: "none" },
   ".cm-issue-error .cm-issue-icon": { backgroundColor: "var(--syn-invalid)" },
   ".cm-issue-warning .cm-issue-icon": { backgroundColor: "#e0a800" },
+  ".cm-issue-hint": { color: "var(--label-2)", backgroundColor: "color-mix(in srgb, #2f7bf6 13%, transparent)" },
+  ".cm-issue-hint .cm-issue-icon": { backgroundColor: "#2f7bf6" },
   ".cm-lint-marker": { width: "0.9em", height: "0.9em" },
   // A clear, theme-colored squiggle (the default image squiggle is very thin).
   ".cm-lintRange-error, .cm-lintRange-warning": {
@@ -134,11 +136,18 @@ export const baseTheme = EditorView.theme({
   },
   ".cm-lintRange-error": { textDecorationColor: "var(--syn-invalid)" },
   ".cm-lintRange-warning": { textDecorationColor: "#e0a800" },
+  // A performance note: quieter than a problem.
+  ".cm-lintRange-hint": {
+    backgroundImage: "none",
+    textDecoration: "underline dotted 1.5px #2f7bf6",
+    textUnderlineOffset: "3px",
+  },
   ".cm-issue-list": { margin: "0", padding: "4px 0", listStyle: "none" },
   ".cm-tooltip-lint": { padding: "4px 0" },
   ".cm-diagnostic": { fontFamily: "var(--font-ui)", fontSize: "12px", padding: "3px 10px" },
   ".cm-diagnostic-error": { borderLeft: "3px solid var(--syn-invalid)" },
   ".cm-diagnostic-warning": { borderLeft: "3px solid #e0a800" },
+  ".cm-diagnostic-hint": { borderLeft: "3px solid #2f7bf6" },
   // "Fix with Claude": CodeMirror's action button in the underline tooltip,
   // and the footer of the banner tooltip.
   ".cm-diagnosticAction, .cm-issue-fix": {

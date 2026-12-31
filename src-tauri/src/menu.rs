@@ -562,6 +562,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .build()?;
     let product = SubmenuBuilder::new(app, "Product")
         .item(&item(app, "run", "Run", "CmdOrCtrl+R")?)
+        .item(&MenuItemBuilder::with_id("run-arguments", "Run with Arguments…").build(app)?)
         .item(&item(app, "debug", "Debug", "Alt+CmdOrCtrl+R")?)
         .item(&item(app, "build", "Build", "CmdOrCtrl+B")?)
         .item(&item(app, "test", "Test", "CmdOrCtrl+U")?)
@@ -577,6 +578,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&debug)
         .separator()
+        .item(
+            &MenuItemBuilder::with_id("performance-notes", "Show or Hide Performance Notes")
+                .build(app)?,
+        )
         .item(&MenuItemBuilder::with_id("standard-library", "Standard Library…").build(app)?)
         .item(&MenuItemBuilder::with_id("packages", "Packages…").build(app)?);
 

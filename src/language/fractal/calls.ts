@@ -34,9 +34,9 @@ export interface CallGroup {
   sites: CallSite[];
 }
 
-const BODIES = ["FunctionDefinition", "MethodDefinition", "TestDefinition"];
+const BODIES = ["FunctionDefinition", "MethodDefinition", "TestDefinition", "ExampleDefinition"];
 const NAME_OF: Record<string, string> = { FunctionDefinition: "FunctionName", MethodDefinition: "MethodName", TestDefinition: "TestName" };
-const CALLABLE = new Set(["function", "method", "file", "test"]);
+const CALLABLE = new Set(["function", "method", "file", "test", "example"]);
 
 class Files {
   private parsed = new Map<string, { doc: Text; tree: Tree }>();
@@ -75,6 +75,10 @@ class Files {
     const p = this.get(path)!;
     for (let n: SyntaxNode | null = p.tree.resolveInner(pos, 1); n; n = n.parent) {
       if (!BODIES.includes(n.name)) continue;
+      if (n.name === "ExampleDefinition") {
+        const text = p.doc.sliceString(n.from, n.to).replace(/\s+/g, " ").replace(/\s*;$/, "");
+        return { definition: this.definitionAt(path, p.doc, n), label: text, body: n };
+      }
       const name = n.getChild(NAME_OF[n.name]);
       if (!name || (name.from <= pos && pos < name.to)) continue; // the definition's own name
       // At the name; a test is placed at its `test`.
@@ -92,6 +96,7 @@ const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** How a function is listed: `add`, `Point.move`, `test "adds"`, `main.frc`. */
 export function labelOf(d: CompilerDefinition): string {
   if (d.kind === "method") return `${d.container}.${d.name}`;
+  if (d.kind === "example") return `example ${d.name}`;
   if (d.kind === "test") return d.signature ?? `test "${d.name}"`;
   if (d.kind === "file") return `${d.name}.frc`;
   return d.name;
@@ -102,7 +107,7 @@ function isCallee(node: SyntaxNode): boolean {
   let callee: SyntaxNode | null = node;
   const parent = node.parent;
   if (node.name === "PropertyName" && parent?.name === "MemberExpression") callee = parent;
-  else if (node.name === "VariableName" && parent?.name === "GenericExpression") callee = parent;
+  if (callee.parent?.name === "GenericExpression") callee = callee.parent;
   const call = callee.parent;
   return call?.name === "CallExpression" && call.firstChild?.from === callee.from && call.firstChild.to === callee.to;
 }

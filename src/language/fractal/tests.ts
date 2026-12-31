@@ -4,8 +4,8 @@ import { EditorView, GutterMarker, gutter } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 
 /**
- * Fractal tests (`test "name" { ... }`) in the gutter, like Xcode's test
- * diamonds: ▶ runs the test, then it shows ✓ or ✗ (hover for the output of
+ * Fractal tests (`test "name" { ... }`) and examples (`example f(2) == 4;`)
+ * in the gutter, like Xcode's test diamonds: ▶ runs it, then it shows ✓ or ✗ (hover for the output of
  * a failed one). Results come from `Fractal test --report` (see Runner.test).
  */
 
@@ -15,13 +15,18 @@ export interface TestResult {
   exitCode?: number;
   milliseconds?: number;
   output?: string;
+  /** A failed example that compares: both sides' values. */
+  got?: string;
+  expected?: string;
 }
 
 export type TestState = TestResult | "running";
 
 export interface TestLocation {
+  /** The test's name, or the example's condition as written. */
   name: string;
-  /** Where `test "name"` starts and ends. */
+  example: boolean;
+  /** Where `test "name"` (or the example) starts and ends. */
   from: number;
   to: number;
 }
@@ -32,10 +37,32 @@ export function stringValue(literal: string): string | null {
   return literal.slice(1, -1).replace(/\\(.)/g, (_, c: string) => (c === "n" ? "\n" : c === "t" ? "\t" : c));
 }
 
+/** What its result is remembered under: a test and an example can read the same. */
+export const testKey = (t: { name: string; example: boolean }) => (t.example ? `example ${t.name}` : t.name);
+
+/** An example's text as the compiler names it: spaces, line breaks and comments between tokens become one space. */
+function exampleText(state: EditorState, tree: Tree, from: number, to: number): string {
+  let text = "";
+  let last = from;
+  tree.iterate({
+    from,
+    to,
+    enter: (n) => {
+      if (n.from < from || n.to > to || /Comment$/.test(n.name)) return n.from < from;
+      if (n.node.firstChild && n.name !== "InterpolatedString") return true;
+      if (text && n.from > last) text += " ";
+      text += state.sliceDoc(n.from, n.to);
+      last = n.to;
+      return false;
+    },
+  });
+  return text;
+}
+
 const CONTAINERS = new Set(["Program", "DefineBlock", "ExternalBlock", "DecoratedDefinition"]);
 const found = new WeakMap<Tree, TestLocation[]>();
 
-/** The tests in the file, in order. */
+/** The tests and examples in the file, in order. */
 export function testsIn(state: EditorState): TestLocation[] {
   const tree = syntaxTree(state);
   const known = found.get(tree);
@@ -46,7 +73,13 @@ export function testsIn(state: EditorState): TestLocation[] {
       if (n.name === "TestDefinition") {
         const nameNode = n.node.getChild("TestName");
         const name = nameNode ? stringValue(state.sliceDoc(nameNode.from, nameNode.to)) : null;
-        if (nameNode && name !== null) out.push({ name, from: n.from, to: nameNode.to });
+        if (nameNode && name !== null) out.push({ name, example: false, from: n.from, to: nameNode.to });
+        return false;
+      }
+      if (n.name === "ExampleDefinition") {
+        const what = n.node.getChild("example");
+        const end = n.node.getChild(";");
+        if (what && end) out.push({ name: exampleText(state, tree, what.to, end.from), example: true, from: n.from, to: end.to });
         return false;
       }
       return CONTAINERS.has(n.name);
@@ -56,7 +89,7 @@ export function testsIn(state: EditorState): TestLocation[] {
   return out;
 }
 
-/** The test whose `test "name"` is on the line at `pos`, if any. */
+/** The test or example that starts on the line at `pos`, if any. */
 export function testAt(state: EditorState, pos: number): TestLocation | null {
   const line = state.doc.lineAt(pos);
   return testsIn(state).find((t) => t.from >= line.from && t.from <= line.to) ?? null;
@@ -79,10 +112,10 @@ export const testResultsField = StateField.define<Map<string, TestState>>({
   },
 });
 
-let runListener: (name: string) => void = () => {};
+let runListener: (name: string, example: boolean) => void = () => {};
 
-/** Called with a test's name when its marker is clicked. */
-export function onRunTest(listener: (name: string) => void) {
+/** Called with a test's name (or an example's text) when its marker is clicked. */
+export function onRunTest(listener: (name: string, example: boolean) => void) {
   runListener = listener;
 }
 
@@ -95,12 +128,13 @@ function excerpt(output: string, lines = 12): string {
 class TestMarker extends GutterMarker {
   constructor(
     readonly name: string,
+    readonly example: boolean,
     readonly state: TestState | undefined,
   ) {
     super();
   }
   eq(other: TestMarker) {
-    return other.name === this.name && other.state === this.state;
+    return other.name === this.name && other.example === this.example && other.state === this.state;
   }
   toDOM() {
     const el = document.createElement("div");
@@ -108,7 +142,8 @@ class TestMarker extends GutterMarker {
     const kind = s === "running" ? "running" : s?.status === "passed" ? "passed" : s?.status === "failed" ? "failed" : "idle";
     el.className = `cm-test-marker ${kind}`;
     const quoted = `"${this.name}"`;
-    if (s === "running") el.title = `Running test ${quoted}…`;
+    if (this.example) el.title = this.exampleTitle(s);
+    else if (s === "running") el.title = `Running test ${quoted}…`;
     else if (kind === "passed") el.title = `Test ${quoted} passed (${Math.round((s as TestResult).milliseconds ?? 0)} ms). Click to run it again.`;
     else if (kind === "failed") {
       const r = s as TestResult;
@@ -117,14 +152,23 @@ class TestMarker extends GutterMarker {
     } else el.title = `Run test ${quoted}`;
     el.addEventListener("mousedown", (event) => {
       event.preventDefault(); // keep the editor's selection
-      runListener(this.name);
+      runListener(this.name, this.example);
     });
     return el;
+  }
+  private exampleTitle(s: TestState | undefined): string {
+    const what = `example ${this.name}`;
+    if (s === "running") return `Checking ${what}…`;
+    if (s?.status === "passed") return `Holds: ${what}. Click to check it again.`;
+    if (s?.status !== "failed") return `Check ${what}`;
+    const values = s.got !== undefined ? `\n\nGot ${s.got}, expected ${s.expected ?? "?"}` : s.output ? `\n\n${excerpt(s.output)}` : "";
+    return `Doesn't hold: ${what}. Click to check it again.${values}`;
   }
 }
 
 const theme = EditorView.baseTheme({
-  ".cm-test-gutter .cm-gutterElement": { position: "relative" },
+  // The marker is positioned, so it gives its column no width by itself.
+  ".cm-test-gutter .cm-gutterElement": { position: "relative", width: "14px" },
   ".cm-test-marker": {
     position: "absolute",
     inset: "0",
@@ -176,7 +220,7 @@ export function testGutter(): Extension {
           const line = view.state.doc.lineAt(test.from);
           if (line.from === last) continue; // one per line
           last = line.from;
-          builder.add(line.from, line.from, new TestMarker(test.name, results.get(test.name)));
+          builder.add(line.from, line.from, new TestMarker(test.name, test.example, results.get(testKey(test))));
         }
         return builder.finish();
       },

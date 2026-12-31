@@ -35,7 +35,13 @@ export function parameterNames(signature: string): string[] {
   let start = open + 1;
   for (let i = open + 1; i < signature.length; i++) {
     const c = signature[i];
-    if (c === "(" || c === "[" || c === "<") depth++;
+    if (c === '"') {
+      // A default's text: skip it.
+      while (++i < signature.length && signature[i] !== '"') if (signature[i] === "\\") i++;
+      continue;
+    }
+    // `<` opens type arguments (`Map<K, V>`); in a condition (`n < 5`) it compares.
+    if (c === "(" || c === "[" || (c === "<" && /\w/.test(signature[i - 1]) && signature[i + 1] !== " " && signature[i + 1] !== "=")) depth++;
     else if ((c === ")" || c === "]" || c === ">") && depth > 0) depth--;
     else if ((c === "," || c === ")") && depth === 0) {
       const name = /^\s*([A-Za-z_]\w*)\s*:/.exec(signature.slice(start, i))?.[1];
@@ -48,10 +54,10 @@ export function parameterNames(signature: string): string[] {
 }
 
 /** The name a callee is called by: `f`, `obj.f`, `p->f`, `f::<T>`. */
-function calleeName(callee: SyntaxNode): SyntaxNode | null {
+export function calleeName(callee: SyntaxNode): SyntaxNode | null {
   if (callee.name === "VariableName") return callee;
   if (callee.name === "MemberExpression") return callee.getChild("PropertyName");
-  if (callee.name === "GenericExpression") return callee.getChild("VariableName");
+  if (callee.name === "GenericExpression") return callee.firstChild && calleeName(callee.firstChild);
   return null;
 }
 
@@ -77,10 +83,17 @@ export function inlayHintsIn(state: EditorState, from = 0, to = state.doc.length
       if (n.name === "VariableDefinition") {
         const name = n.node.getChild("VariableDefinitionName");
         if (!name || n.node.getChild(":")) return;
-        if (n.node.getChild("ObjectLiteral")) return;
+        if (n.node.getChild("ObjectLiteral") || n.node.getChild("LambdaExpression")) return;
         const entry = compilerNameAt(state, name.from);
         if (name.to < from || name.to > to) return;
         if (entry?.own && entry.from === name.from && entry.to === name.to && entry.definition?.type) {
+          hints.push({ pos: name.to, text: `: ${entry.definition.type}`, kind: "type" });
+        }
+      } else if (n.name === "Param" && n.node.parent?.parent?.name === "LambdaExpression") {
+        // `fn(x) => …`: the type it gets from where it's used.
+        const name = n.node.getChild("ParamName");
+        const entry = name && !n.node.getChild(":") ? compilerNameAt(state, name.from) : null;
+        if (name && entry?.own && entry.from === name.from && entry.definition?.type && name.from >= from && name.to <= to) {
           hints.push({ pos: name.to, text: `: ${entry.definition.type}`, kind: "type" });
         }
       } else if (n.name === "CallExpression") {
@@ -93,6 +106,7 @@ export function inlayHintsIn(state: EditorState, from = 0, to = state.doc.length
         const parameters = parameterNames(definition.signature);
         const argumentNodes: SyntaxNode[] = [];
         for (let a = args.firstChild; a; a = a.nextSibling) {
+          if (a.name === "NamedArgument") break; // says its parameter itself; so do those after it
           if (!PUNCTUATION.has(a.name) && !a.type.isError && !/Comment$/.test(a.name)) argumentNodes.push(a);
         }
         argumentNodes.forEach((argument, i) => {

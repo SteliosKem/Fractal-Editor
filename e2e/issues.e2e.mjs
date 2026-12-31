@@ -1310,6 +1310,8 @@ try {
         await fresh.waitForTimeout(200);
       }
       assert.equal(await fresh.locator("#editor .cm-linked-name").count(), 0, "Escape ends linked editing");
+      await fresh.mouse.move(5, 5); // away, so no Quick Help covers the tabs
+      await fresh.waitForSelector(".cm-tooltip-hover", { state: "detached" });
       await fresh.click(".tab >> text=square.frc");
       await fresh.waitForFunction(() => /square\.frc/.test(document.querySelector(".tab.active")?.textContent ?? ""));
       const squareText = await docText();
@@ -1759,7 +1761,7 @@ try {
       // Register allocation off: compiled again with --no-regalloc.
       await fresh.click("#explorer-regalloc");
       await fresh.waitForFunction(() => /; spill/.test(document.querySelector("#explorer-body")?.textContent ?? ""));
-      assert.deepEqual((await fresh.evaluate(() => window.__test.explores)).at(-1), [false, true]);
+      assert.deepEqual((await fresh.evaluate(() => window.__test.explores)).at(-1), { optimize: true, regalloc: false, boundsChecks: true, contracts: true });
 
       // An error: the last version that compiled stays, dimmed, with the reason.
       await fresh.locator("#editor .cm-line", { hasText: "return a;" }).click();
@@ -1778,6 +1780,65 @@ try {
       await fresh.evaluate(() => window.__test.emit("menu", "toggle-split"));
       await fresh.waitForSelector("#split-pane:not([hidden])");
       assert.equal(await fresh.locator("#explorer-pane").isHidden(), true);
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  await check("examples in the gutter, a file's expects, and performance notes", async () => {
+    const fresh = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    fresh.on("pageerror", (e) => pageErrors.push(e.message));
+    await fresh.addInitScript(() => {
+      window.__e2eReport = {
+        success: true,
+        tests: [{ name: "adds", file: "/p/hello.frc", status: "passed", milliseconds: 2 }],
+        examples: [
+          { text: "sq(3) == 9", file: "/p/hello.frc", status: "passed" },
+          { text: "sq(2) == 5", file: "/p/hello.frc", status: "failed", got: "4", expected: "5" },
+        ],
+      };
+      window.__e2eFiles = {
+        "/p/hello.frc":
+          'expects(name: str, times: i32 = 1);\n<define>\nfn sq(x: i32): i32 { return x * x; }\nexample sq(3) == 9;\nexample sq(2) == 5;\ntest "adds" { }\n<!define>\nfor i in 0..times => {\n    let p = malloc(8);\n    println($"{i}: hi {name}");\n}\n',
+      };
+    });
+    try {
+      await fresh.goto("http://localhost:5199/e2e/app.html");
+      const markers = fresh.locator("#editor .cm-test-marker");
+      await fresh.waitForFunction(() => document.querySelectorAll("#editor .cm-test-marker").length === 3);
+      assert.equal(await markers.first().getAttribute("title"), "Check example sq(3) == 9");
+
+      // Every test and example: the failed one says what it gave.
+      await fresh.evaluate(() => window.__test.emit("menu", "test"));
+      await fresh.waitForSelector("#editor .cm-test-marker.failed");
+      assert.equal(await fresh.locator("#editor .cm-test-marker.passed").count(), 2);
+      assert.match(await markers.nth(1).getAttribute("title"), /Got 4, expected 5/);
+      assert.match(await fresh.locator("#activity-status").textContent(), /1 Example Failed/);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/examples.png` });
+      // A click: only that one.
+      await markers.nth(1).click();
+      await fresh.waitForFunction(() => window.__test.commands.at(-1).includes("--exact"));
+      assert.deepEqual((await fresh.evaluate(() => window.__test.commands)).at(-1).slice(-3), ["--filter", "sq(2) == 5", "--exact"]);
+
+      // Run asks for what the file expects.
+      await fresh.evaluate(() => window.__test.emit("menu", "run"));
+      await fresh.waitForSelector("#prompt:not([hidden])");
+      assert.equal(await fresh.locator("#prompt-title").textContent(), "Run hello.frc with (name: str, times: i32 = 1)");
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/run-expects.png` });
+      await fresh.fill("#prompt-input", '"Ada L" --times 3');
+      await fresh.press("#prompt-input", "Enter");
+      await fresh.waitForFunction(() => window.__test.commands.at(-1)[1] === "run");
+      assert.deepEqual((await fresh.evaluate(() => window.__test.commands)).at(-1), ["/fake/Fractal", "run", "--std", "/p/hello.frc", "Ada L", "--times", "3"]);
+
+      // Performance notes: off until asked for, and not counted as problems.
+      assert.equal(await fresh.locator(".cm-issue-hint").count(), 0);
+      await fresh.evaluate(() => window.__test.emit("menu", "performance-notes"));
+      await fresh.waitForSelector(".cm-issue-hint");
+      assert.match(await fresh.locator(".cm-issue-hint").textContent(), /allocates memory/);
+      assert.equal(await fresh.locator("#activity-issues").isHidden(), true);
+      if (process.env.E2E_SHOTS) await fresh.screenshot({ path: `${process.env.E2E_SHOTS}/new-features.png` });
+      await fresh.evaluate(() => window.__test.emit("menu", "performance-notes"));
+      await fresh.waitForFunction(() => !document.querySelector(".cm-issue-hint"));
     } finally {
       await fresh.close();
     }

@@ -41,6 +41,7 @@ import {
 } from "./symbols";
 import { compilerNameAt, compilerRun, compilerSymbolsField, describeDefinition } from "./compiler-symbols";
 import { inlayHints } from "./inlay";
+import { formatSpecs, namedArgumentsAt } from "./arguments";
 import { libraryHooks, librarySource } from "./std-library";
 import type { ProjectSymbol } from "./symbols";
 import { linkedNamesExtension } from "../../editor/linked-names";
@@ -65,9 +66,9 @@ export const fractalLanguage = LRLanguage.define({
   parser: parser.configure({
     props: [
       styleTags({
-        "fn let const class enum expects test inherits": t.definitionKeyword,
+        "fn let const class enum expects test example inherits operator": t.definitionKeyword,
         "public private virtual override": t.modifier,
-        "if else while loop match break continue return": t.controlKeyword,
+        "if else while for in loop match break continue return defer where": t.controlKeyword,
         "and or": t.operatorKeyword,
         "DefineOpen DefineClose ExternalOpen ExternalClose": t.processingInstruction,
         // "/..." styles the keyword inside these nodes too.
@@ -75,20 +76,29 @@ export const fractalLanguage = LRLanguage.define({
         "PrimitiveType/...": t.standard(t.typeName),
         TypeName: t.typeName,
         ClassName: t.definition(t.typeName),
+        UnitName: t.unit,
         "FunctionName MethodName": t.definition(t.function(t.variableName)),
         FieldName: t.definition(t.propertyName),
         EnumName: t.definition(t.typeName),
         TypeParamName: t.definition(t.typeName),
         VariantName: t.definition(t.constant(t.propertyName)),
-        "VariableDefinitionName ParamName": t.definition(t.variableName),
+        "VariableDefinitionName ParamName LoopVariableName BindingName": t.definition(t.variableName),
         "CallExpression/VariableName": t.function(t.variableName),
+        "VariantPattern/VariableName": t.constant(t.propertyName),
         VariableName: t.variableName,
+        ArgumentName: t.propertyName,
+        "OperatorSymbol/...": t.definition(t.function(t.variableName)),
         PropertyName: t.propertyName,
         "This/... Super/...": t.self,
         "Boolean/...": t.bool,
         "Null/...": t.null,
         Number: t.number,
         String: t.string,
+        "InterpolatedString StringText": t.string,
+        StringEscape: t.escape,
+        "Interpolation/}": t.special(t.brace),
+        InterpolationOpen: t.special(t.brace),
+        "FormatSpec!": t.special(t.string),
         Character: t.character,
         LineComment: t.lineComment,
         BlockComment: t.blockComment,
@@ -97,6 +107,8 @@ export const fractalLanguage = LRLanguage.define({
         LogicOp: t.logicOperator,
         BitOp: t.bitwiseOperator,
         CompareOp: t.compareOperator,
+        "RangeOp/...": t.operator,
+        "?": t.controlOperator,
         AssignOp: t.updateOperator,
         "=>": t.controlOperator,
         ". ->": t.derefOperator,
@@ -111,7 +123,7 @@ export const fractalLanguage = LRLanguage.define({
         "ParamList ArgList ParenthesizedExpression": delimitedIndent({ closing: ")" }),
         ArrayExpression: delimitedIndent({ closing: "]" }),
         // A body on the next line (`if x =>⏎ stmt`) is indented; `{` and `else` aren't.
-        "IfStatement WhileStatement LoopStatement FunctionDefinition": continuedIndent({
+        "IfStatement WhileStatement ForStatement LoopStatement DeferStatement FunctionDefinition": continuedIndent({
           except: /^\s*(\{|else\b)/,
         }),
         // Definitions sit at the left margin inside <define> … <!define>.
@@ -143,7 +155,7 @@ function foldDefineBlock(node: SyntaxNode) {
 // ---------- Completion ----------
 
 const keywords: Completion[] = [
-  ..."fn let const class enum public private return if else while loop match break continue and or expects inherits virtual override".split(" ").map(
+  ..."fn let const class enum public private return if else while for loop match break continue and or expects inherits virtual override".split(" ").map(
     (label) => ({ label, type: "keyword" }),
   ),
   ..."true false null this super".split(" ").map((label) => ({ label, type: "constant" })),
@@ -174,6 +186,14 @@ export const snippets: Completion[] = [
     type: "keyword",
   }),
   snippetCompletion("while ${condition} => {\n\t${}\n}", { label: "while", detail: "loop", type: "keyword" }),
+  snippetCompletion("for ${i} in 0..${n} => {\n\t${}\n}", { label: "for", detail: "count from 0", type: "keyword" }),
+  snippetCompletion("for ${value} in ${values} => {\n\t${}\n}", { label: "for in", detail: "each element", type: "keyword" }),
+  snippetCompletion("for ${i}, ${value} in ${values} => {\n\t${}\n}", { label: "for index in", detail: "each index and element", type: "keyword" }),
+  snippetCompletion("defer ${statement};", { label: "defer", detail: "run when the block ends", type: "keyword" }),
+  snippetCompletion("where ${condition}", { label: "where", detail: "a parameter's condition", type: "keyword", boost: -1 }),
+  snippetCompletion("fn(${x}) => ${value}", { label: "fn =>", detail: "function value", type: "keyword" }),
+  snippetCompletion("example ${call} == ${value};", { label: "example", detail: "checked by Product › Test", type: "keyword" }),
+  snippetCompletion("public operator ${+}(other: ${Type}): ${Type} {\n\t${}\n}", { label: "operator", detail: "what + (or another) does", type: "keyword" }),
   snippetCompletion("loop {\n\t${}\n}", { label: "loop", detail: "infinite loop", type: "keyword" }),
   snippetCompletion("match ${value} {\n\t${arm} => ${};\n\telse => ;\n}", { label: "match", detail: "match arms", type: "keyword" }),
   snippetCompletion("enum ${Name} { ${First}, ${Second} }", { label: "enum", detail: "definition", type: "keyword" }),
@@ -342,6 +362,7 @@ function memberNames(context: CompletionContext, from: number): CompletionResult
     const args = owner ? typeArguments(objectTypeText(context) ?? "") : [];
     for (const m of membersOf(context.state, target.className)) {
       if (m.private && target.insideClass !== m.className) continue;
+      if (m.name.startsWith("operator")) continue; // used as `a + b`, `a[i]`
       add(m.name, m.kind, substituteTypes(m.detail, owner?.typeParams ?? [], args), m.external?.doc);
     }
   } else {
@@ -349,7 +370,7 @@ function memberNames(context: CompletionContext, from: number): CompletionResult
       enter: (node) => {
         if (node.name !== "FieldDefinition" && node.name !== "MethodDefinition") return;
         const name = node.node.getChild(node.name === "FieldDefinition" ? "FieldName" : "MethodName");
-        if (!name) return;
+        if (!name || name.firstChild) return; // `operator +` isn't called by name
         const text = context.state.sliceDoc(node.node.parent!.from, node.to).replace(/\s+/g, " ");
         add(context.state.sliceDoc(name.from, name.to), node.name === "FieldDefinition" ? "field" : "method", text.replace(/\s*(\{.*|;)$/, ""));
       },
@@ -361,7 +382,7 @@ function memberNames(context: CompletionContext, from: number): CompletionResult
   return { from, options: [...seen.values()], validFor: /^[A-Za-z0-9_]*$/ };
 }
 
-const NOT_IN_TEXT = ["String", "Character", "LineComment", "BlockComment"];
+const NOT_IN_TEXT = ["String", "StringText", "StringEscape", "FormatSpec", "Character", "LineComment", "BlockComment"];
 const staticCompletions = completeFromList([...snippets, ...keywords]);
 
 /** Keywords and snippets, but not right after `.` / `->`. */
@@ -386,6 +407,10 @@ function completeNames(context: CompletionContext): CompletionResult | null {
   // At the start of a match arm: the matched enum's variants not handled yet, first.
   const unhandled = unhandledVariantsAt(context.state, context.pos);
   const options = visibleNames(context);
+  // In a call: the parameters that can be given by name.
+  for (const p of namedArgumentsAt(context.state, context.pos)) {
+    options.push({ label: `${p.name}:`, type: "property", detail: p.detail, apply: `${p.name}: `, boost: 1 });
+  }
   if (unhandled) options.unshift(...variantOptions(unhandled, 3));
   return { from: word.from, options, validFor: /^[A-Za-z0-9_]*$/ };
 }
@@ -394,6 +419,7 @@ export function fractal() {
   return new LanguageSupport(fractalLanguage, [
     fractalLanguage.data.of({ autocomplete: ifNotIn(NOT_IN_TEXT, completeStatic) }),
     fractalLanguage.data.of({ autocomplete: ifNotIn(NOT_IN_TEXT, completeNames) }),
+    fractalLanguage.data.of({ autocomplete: formatSpecs }),
     fractalIntelligence(),
     compilerSymbolsField,
     linkedNamesExtension(),

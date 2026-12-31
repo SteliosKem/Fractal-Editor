@@ -47,6 +47,10 @@ const EXPRESSIONS = new Set([
   "UnaryExpression",
   "BinaryExpression",
   "AssignmentExpression",
+  "InterpolatedString",
+  "TryExpression",
+  "SliceExpression",
+  "LambdaExpression",
 ]);
 /** Expressions that need no parentheses wherever they're put. */
 const ATOMS = new Set([
@@ -64,9 +68,12 @@ const ATOMS = new Set([
   "CallExpression",
   "IndexExpression",
   "MemberExpression",
+  "InterpolatedString",
+  "TryExpression",
+  "SliceExpression",
 ]);
 const BODIES = new Set(["FunctionDefinition", "MethodDefinition", "TestDefinition"]);
-const TYPES = new Set(["PrimitiveType", "TypeName", "GenericType", "PointerType", "ArrayType"]);
+const TYPES = new Set(["PrimitiveType", "TypeName", "GenericType", "PointerType", "ArrayType", "UnitType", "FunctionType"]);
 const LOCAL_KINDS = new Set(["local", "parameter", "constant"]);
 
 const isName = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !KEYWORDS.has(name);
@@ -122,7 +129,7 @@ function startsLine(state: EditorState, pos: number) {
 /** Names used or declared in `scope` (a new name must not be one of them). */
 function namesIn(state: EditorState, scope: SyntaxNode): Set<string> {
   const names = new Set<string>();
-  for (const n of all(scope, new Set(["VariableName", "VariableDefinitionName", "ParamName", "FunctionName"]))) names.add(state.sliceDoc(n.from, n.to));
+  for (const n of all(scope, new Set(["VariableName", "VariableDefinitionName", "ParamName", "LoopVariableName", "BindingName", "FunctionName"]))) names.add(state.sliceDoc(n.from, n.to));
   return names;
 }
 
@@ -172,6 +179,16 @@ function hoistable(expression: SyntaxNode): { statement: SyntaxNode } | { proble
         return { problem: "It's in a while loop's condition or body, which runs again each time." };
       case "LoopStatement":
         return { problem: "Put the loop's body in { } first." };
+      case "ForStatement":
+        // What it goes over is worked out once, before the first turn.
+        if (child.prevSibling?.name === "=>") return { problem: "Put the loop's body in { } first." };
+        break;
+      case "DeferStatement":
+        return { problem: "It's in a defer, which runs when the block ends." };
+      case "LambdaExpression":
+        return { problem: "It's in a function value, which runs when it's called: put its body in { } first." };
+      case "WhereClause":
+        return { problem: "It's a parameter's condition, checked at each call." };
       case "IfStatement":
         if (child.prevSibling?.name !== "if") return { problem: "Put this branch in { } first: it only runs sometimes." };
         break;
@@ -183,6 +200,9 @@ function hoistable(expression: SyntaxNode): { statement: SyntaxNode } | { proble
         return { problem: "Put the function's body in { } first." };
       case "DefineBlock":
       case "ExternalBlock":
+      case "ExampleDefinition":
+      case "ExpectsClause":
+      case "Param":
       case "FieldDefinition":
       case "EnumVariant":
       case "ClassBody":
@@ -197,7 +217,7 @@ function suggestName(state: EditorState, expression: SyntaxNode): string {
   switch (expression.name) {
     case "CallExpression": {
       const callee = expression.firstChild;
-      const name = callee?.name === "MemberExpression" ? text(callee.getChild("PropertyName")) : callee?.name === "GenericExpression" ? text(callee.getChild("VariableName")) : text(callee);
+      const name = callee?.name === "MemberExpression" ? text(callee.getChild("PropertyName")) : callee?.name === "GenericExpression" ? text(callee.getChild("VariableName") ?? callee.getChild("MemberExpression")?.getChild("PropertyName") ?? null) : text(callee);
       const stripped = name.replace(/^(get|make|compute|calculate|read|load)_?(?=[A-Za-z])/, "");
       return stripped ? stripped[0].toLowerCase() + stripped.slice(1) : "result";
     }
@@ -206,7 +226,10 @@ function suggestName(state: EditorState, expression: SyntaxNode): string {
     case "IndexExpression":
       return "item";
     case "String":
+    case "InterpolatedString":
       return "text";
+    case "LambdaExpression":
+      return "action";
     case "Boolean":
       return "flag";
     case "BinaryExpression": {
@@ -225,6 +248,7 @@ function expressionTarget(state: EditorState, selFrom: number, selTo: number): E
   if (from === to) return { problem: "Select the expression to extract." };
   const expression = selectedExpression(state, from, to);
   if (!expression) return { problem: "The selection isn't a whole expression." };
+  if (expression.name === "SliceExpression") return { problem: "A slice can't be stored in a variable." };
   if (expression.name === "AssignmentExpression") return { problem: "An assignment can't be a variable's value." };
   const parent = expression.parent!;
   if (parent.name === "AssignmentExpression" && parent.firstChild?.from === expression.from && parent.firstChild.to === expression.to) {
@@ -322,9 +346,11 @@ function statementsTarget(state: EditorState, selFrom: number, selTo: number): S
 
   for (const s of statements) {
     if (all(s, "ReturnStatement").length) return { problem: "It returns: only code that runs to its end can be a function." };
+    if (all(s, "TryExpression").length) return { problem: "It has a ?, which can return: only code that runs to its end can be a function." };
+    if (s.name === "DeferStatement") return { problem: "It has a defer, which would run when the new function ends instead." };
     for (const jump of all(s, new Set(["BreakStatement", "ContinueStatement"]))) {
       let loop: SyntaxNode | null = jump.parent;
-      while (loop && loop.name !== "WhileStatement" && loop.name !== "LoopStatement") loop = loop.parent;
+      while (loop && loop.name !== "WhileStatement" && loop.name !== "ForStatement" && loop.name !== "LoopStatement") loop = loop.parent;
       if (!loop || !inside(loop.from)) return { problem: `It has a ${jump.name === "BreakStatement" ? "break" : "continue"} for a loop outside the selection.` };
     }
     if (body.name === "MethodDefinition" && all(s, new Set(["This", "Super"])).length) return { problem: "It uses this or super: only code without it can leave the method." };
@@ -334,7 +360,7 @@ function statementsTarget(state: EditorState, selFrom: number, selTo: number): S
   const params = new Map<number, { name: string; type: string; first: number }>();
   const ownDefinition = (def: CompilerDefinition) => compilerDefinitionIn(state, def);
   const declaredOutside = new Set(
-    all(body, new Set(["VariableDefinitionName", "ParamName"]))
+    all(body, new Set(["VariableDefinitionName", "ParamName", "LoopVariableName", "BindingName"]))
       .filter((n) => !inside(n.from))
       .map((n) => state.sliceDoc(n.from, n.to)),
   );
@@ -485,7 +511,7 @@ function standsAlone(use: SyntaxNode): boolean {
   const p = use.parent;
   if (!p) return true;
   if (p.name === "AssignmentExpression") return p.lastChild?.from === use.from;
-  return /^(ArgList|VariableDefinition|ReturnStatement|ParenthesizedExpression|ExpressionStatement|ArrayExpression|FieldValue|IfStatement|WhileStatement|MatchStatement|IndexExpression)$/.test(p.name) &&
+  return /^(ArgList|VariableDefinition|ReturnStatement|ParenthesizedExpression|ExpressionStatement|ArrayExpression|FieldValue|IfStatement|WhileStatement|ForStatement|MatchStatement|IndexExpression|NamedArgument|Interpolation)$/.test(p.name) &&
     !(p.name === "IndexExpression" && p.firstChild?.from === use.from);
 }
 

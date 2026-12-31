@@ -824,6 +824,34 @@ The window has no frame on Windows (`tauri.windows.conf.json`:
   green or red; hover a red one for what it printed. Results are kept per
   file and come back when the file is reopened. Needs a compiler with
   `Fractal test` and `--report` (`CompilerInfo.tests`).
+- ✅ **The language additions of December 2026**: `for`, ranges, `defer`,
+  `$"…{x:.2}"`, function values and types, slices, `?`, `operator` methods,
+  methods with type parameters, named and default arguments, `where`, units,
+  arms that name a value (`Num(v) =>`), `example`.
+  - Grammar: the new words are keywords only where the compiler reads them as
+    such, so `in`, `where`, `defer`, `operator` and `example` stay usable as
+    names. The tests parse the compiler's `Tests/programs` and `Tests/features`.
+  - Loop variables, arm bindings, function values' parameters and named
+    arguments work with jump, references, rename, completion and Quick Help.
+    Types follow loops, slices, `$"…"`, function values and operator methods.
+  - Completion: a call's parameters by name (arguments.ts), formats after
+    `{x:`, snippets for the new statements. Hints stop at a named argument.
+  - Refactoring refuses what would change the meaning: moving `?` or `defer` to
+    another function, or a value out of a `defer`, a function value or `where`.
+  - **Examples** have diamonds in the gutter too: a click checks one, and a
+    failed one says "Got 4, expected 5".
+  - **Product › Run with Arguments…**: values for a program's command line. A
+    file with `expects` is run with `Fractal run <file> …`; Run asks for them.
+  - **Performance notes** (Product, or Settings › Fractal; off at first): what
+    the compiler couldn't move out of a loop, and why (`--performance-notes`),
+    as quiet blue notes that don't count as problems.
+  - Compiler Explorer: Optimize and Contracts switches. With Optimize on, a
+    small function is part of its callers and has no code of its own.
+  - Keyword explanations are the same text as the compiler's
+    `Lsp/Keywords.cpp`: change both together.
+- ✅ Fixed on the way: the gutter's test diamonds had no width in WebKit, so they
+  couldn't be seen; recent LLDBs refuse expressions in code marked as
+  assembly, so the debugger showed no globals (session.ts sets the language).
 - Files: preview tabs; the history of deleted files; highlighted code in the
   preview.
 - App: multiple windows, themes, LSP for other languages, extensions.

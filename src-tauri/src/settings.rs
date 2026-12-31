@@ -123,6 +123,8 @@ pub struct Settings {
     pub sticky_scroll: bool,
     /// Fractal: inferred types and parameter names shown in the code.
     pub inlay_hints: bool,
+    /// Fractal: say in the code what costs time in loops (`--performance-notes`).
+    pub performance_notes: bool,
     /// Show spaces and tabs: "none", "trailing" or "all".
     pub show_whitespace: WhitespaceMode,
     /// A vertical line at this column (0 = none).
@@ -170,6 +172,7 @@ impl Default for Settings {
             indent_guides: true,
             sticky_scroll: true,
             inlay_hints: true,
+            performance_notes: false,
             show_whitespace: WhitespaceMode::None,
             ruler: 0,
             format_on_save: false,

@@ -25,8 +25,8 @@ interface TestHooks {
   /** Commands run in the Output pane, and files saved. */
   commands: string[][];
   saved: string[];
-  /** Compiler Explorer requests: [regalloc, boundsChecks]. */
-  explores: [boolean, boolean][];
+  /** Compiler Explorer requests: what was on. */
+  explores: { optimize: boolean; regalloc: boolean; boundsChecks: boolean; contracts: boolean }[];
   /** Single-file checks, and whole-project checks (their overlay paths). */
   fileChecks: number;
   projectChecks: string[][];
@@ -302,6 +302,7 @@ const gitRepo = {
 };
 
 /** File contents written by the app or the fake agent (others read as SOURCE). */
+let currentSettings = { ...defaultSettings };
 const files: Record<string, string> = { ...((window as { __e2eFiles?: Record<string, string> }).__e2eFiles ?? {}) };
 if ((window as { __e2eConflict?: boolean }).__e2eConflict) {
   files["/p/main.frc"] = CONFLICTED;
@@ -379,6 +380,10 @@ mockIPC(
   (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
+      case "update_settings":
+        currentSettings = { ...currentSettings, ...(a.patch as object) };
+        void emit("settings-changed", currentSettings);
+        return currentSettings;
       case "get_settings":
         return { settings: defaultSettings, path: "/tmp/settings.json", error: null };
       case "take_pending_opens":
@@ -490,6 +495,10 @@ mockIPC(
         const diagnostics = [
           ...(text.includes("undefinedName") ? [{ severity: "error", message: "Undefined name 'undefinedName'", line: 4, col: 11, len: 13, code: "E0010" }] : []),
           ...[...text.matchAll(/\/\/ warn/g)].map(() => ({ severity: "warning", message: "Unused value", line: 1, col: 0, len: 1 })),
+          // --performance-notes: each malloc.
+          ...(currentSettings.performanceNotes && text.includes("malloc")
+            ? [{ severity: "hint", stage: "codegen", message: "This allocates memory on every turn of a loop", line: text.slice(0, text.indexOf("malloc")).split("\n").length, col: 0, len: 6 }]
+            : []),
         ];
         return { compiler: "/fake/Fractal", diagnostics, failure: null, problem: null };
       }
@@ -497,7 +506,8 @@ mockIPC(
         // Fake codegen: a block per `fn name` with `; line N` markers like the
         // compiler's: one per body line (a "; spill" line without register allocation).
         const text = String(a.text ?? "");
-        hooks.explores.push([Boolean(a.regalloc), Boolean(a.boundsChecks)]);
+        const options = a.options as (typeof hooks.explores)[number];
+        hooks.explores.push(options);
         if (isProject() && String(a.path ?? "").startsWith("/q/src/")) {
           // The whole project: each file's code is a function (main for app.frc),
           // its markers name the file (`; line N square.frc`).
@@ -542,7 +552,7 @@ mockIPC(
           };
         }
         const names = [...text.matchAll(/fn (\w+)\(/g)].map((m) => m[1]);
-        const spill = a.regalloc ? "" : "    mov [rbp - 4], edi ; spill\n";
+        const spill = options.regalloc ? "" : "    mov [rbp - 4], edi ; spill\n";
         let asm = "section .text\n";
         let inFunction = false;
         text.split("\n").forEach((line, i) => {
@@ -582,7 +592,7 @@ mockIPC(
       case "list_recovered":
         return [];
       case "find_fractal_compiler":
-        return { path: "/fake/Fractal", problem: null, missing: [], tests: true };
+        return { path: "/fake/Fractal", problem: null, missing: [], tests: true, runs_files: true };
       case "debug_permission":
         return true;
       case "debug_start":
@@ -594,6 +604,10 @@ mockIPC(
         return null;
       case "fractal_build_dir":
         files["/cache/builds/main/main.debug.json"] = JSON.stringify(DEBUG_MAP); // what `-g` writes
+        {
+          const report = (window as { __e2eReport?: object }).__e2eReport; // what `test --report` writes
+          if (report) files["/cache/builds/main/test-report.json"] = JSON.stringify(report);
+        }
         return "/cache/builds/main";
       case "read_image":
         if (!String(a.path).endsWith("logo.png")) throw "Couldn't read it";

@@ -61,15 +61,52 @@ export interface RunnerDeps {
    * Product › Test: `only` (or every test) is about to run; then how they
    * went (null if the run didn't say, e.g. the tests didn't build).
    */
-  testsRunning?: (target: BuildTarget, only: string | null) => void;
-  testsFinished?: (target: BuildTarget, only: string | null, tests: ReportedTest[] | null) => void;
+  testsRunning?: (target: BuildTarget, only: TestChoice | null) => void;
+  testsFinished?: (target: BuildTarget, only: TestChoice | null, tests: ReportedTest[] | null) => void;
 }
 
-/** A test in the compiler's report (`Fractal test --report`). */
-export interface ReportedTest extends TestResult {
+/** One test, by its name, or one example, by its text. */
+export interface TestChoice {
   name: string;
+  example: boolean;
+}
+
+/** A test or example in the compiler's report (`Fractal test --report`). */
+export interface ReportedTest extends TestResult, TestChoice {
   file: string | null;
 }
+
+interface TestReport {
+  success?: boolean;
+  tests?: (TestResult & { name: string; file: string | null })[];
+  examples?: (TestResult & { text: string; file: string | null })[];
+}
+
+/** `Ada "two words" --n 3` as a shell reads it: quotes keep spaces, `\\` keeps the next character's meaning. */
+export function splitArguments(text: string): string[] {
+  const out: string[] = [];
+  let word: string | null = null;
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === quote) quote = "";
+      else if (c === "\\" && quote === '"' && /["\\]/.test(text[i + 1] ?? "")) word += text[++i];
+      else word += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      word ??= "";
+    } else if (/\s/.test(c)) {
+      if (word !== null) out.push(word);
+      word = null;
+    } else if (c === "\\" && /[\s"'\\]/.test(text[i + 1] ?? "")) word = (word ?? "") + text[++i];
+    else word = (word ?? "") + c;
+  }
+  if (word !== null) out.push(word);
+  return out;
+}
+
+const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /**
  * Build and Run (Xcode's ⌘B / ⌘R): saves Fractal files, runs the compiler
@@ -140,8 +177,44 @@ export class Runner {
     await this.build(true, true);
   }
 
+  /**
+   * Product › Run with Arguments: a single file that starts with `expects`
+   * gets them as its values (`Fractal run <file> …` converts them); any other
+   * program gets them on its command line.
+   */
+  async runWith(programArgs: string[], expects: boolean) {
+    if (!expects) return this.build(true, false, programArgs);
+    if (this.busy) await this.stop();
+    const generation = ++this.generation;
+    const { output } = this.deps;
+    output.clear();
+    this.deps.showOutput();
+    this.set("building", "Building…");
+    const target = await this.findTarget();
+    if (typeof target === "string") return this.fail(target.replace("to build it", "to run it"));
+    this.target = target;
+    const info = await invoke<CompilerInfo>("find_fractal_compiler", { setting: this.deps.settings().fractalCompiler });
+    if (!info.path) return this.fail(info.problem ?? "The Fractal compiler wasn't found.");
+    if (info.missing.length) return this.fail(missingToolsMessage(info.missing));
+    if (!info.runs_files) return this.fail("This Fractal compiler can't run a file that has `expects`: it needs `Fractal run <file>`. Update it.");
+    if (!(await this.saveFiles(target))) return this.fail("Run cancelled: a file couldn't be saved.");
+    if (generation !== this.generation) return;
+
+    const command = [info.path, "run", ...(target.args.includes("--std") ? ["--std"] : []), target.args[1], ...programArgs];
+    output.line(`${BOLD}▸ Running ${target.name}${RESET}  ${DIM}${command.join(" ")}${RESET}`);
+    this.set("running", `Running ${target.name}`);
+    output.focus();
+    const exit = await output.run(command, target.cwd).catch((err) => {
+      output.line(`${RED}${String(err)}${RESET}`);
+      return -1;
+    });
+    if (generation !== this.generation) return;
+    output.line(`\r\n${DIM}Exited with code ${exit ?? "unknown"}${RESET}`);
+    this.set("finished", `Finished · exit code ${exit ?? "?"}`);
+  }
+
   /** Build, and run the program if `run` and the build succeeds (in the debugger if `debug`). */
-  async build(run = false, debug = false) {
+  async build(run = false, debug = false, programArgs: string[] = []) {
     if (this.busy) await this.stop();
     const generation = ++this.generation;
     const { output } = this.deps;
@@ -198,10 +271,10 @@ export class Runner {
       if (generation !== this.generation) return;
       return this.set("finished", "Debugging ended");
     }
-    output.line(`${BOLD}▸ Running ${baseName(target.executable)}${RESET}`);
+    output.line(`${BOLD}▸ Running ${baseName(target.executable)}${RESET}${programArgs.length ? `  ${DIM}${programArgs.join(" ")}${RESET}` : ""}`);
     this.set("running", `Running ${baseName(target.executable)}`);
     this.deps.output.focus(); // so the program can read input
-    const exit = await output.run([target.executable], target.cwd).catch((err) => {
+    const exit = await output.run([target.executable, ...programArgs], target.cwd).catch((err) => {
       output.line(`${RED}${String(err)}${RESET}`);
       return -1;
     });
@@ -212,10 +285,10 @@ export class Runner {
 
   /**
    * Product › Test (Xcode's ⌘U): saves Fractal files, then `Fractal test`
-   * builds the tests and runs each (or only the test named `only`) in the
+   * builds the tests and examples and runs them (or only `only`) in the
    * Output tab. The results also go to the editor's gutter.
    */
-  async test(only: string | null = null) {
+  async test(only: TestChoice | null = null) {
     if (this.busy) await this.stop();
     const generation = ++this.generation;
     const { output } = this.deps;
@@ -243,12 +316,13 @@ export class Runner {
       ...(target.kind === "project" ? [] : target.args),
       "--report",
       report,
-      ...(only !== null ? ["--filter", only, "--exact"] : []),
+      ...(only !== null ? ["--filter", only.name, "--exact"] : []),
     ];
-    const what = only !== null ? `test "${only}"` : `the tests of ${target.name}`;
+    const one = only && (only.example ? `example ${only.name}` : `test "${only.name}"`);
+    const what = one ?? `the tests of ${target.name}`;
     output.line(`${BOLD}▸ Testing ${what}${RESET}  ${DIM}${[compiler, ...args].join(" ")}${RESET}`);
     this.deps.testsRunning?.(target, only);
-    this.set("running", only !== null ? `Testing "${only}"` : "Testing…");
+    this.set("running", one ? `Running ${one}` : "Testing…");
     const started = performance.now();
     const code = await output.run([compiler, ...args], target.cwd).catch((err) => {
       output.line(`${RED}${String(err)}${RESET}`);
@@ -264,11 +338,17 @@ export class Runner {
     const doc =
       code === 0 || code === 1
         ? await readFile(report).then(
-            (f) => JSON.parse(f.text) as { success?: boolean; tests?: ReportedTest[] },
+            (f) => JSON.parse(f.text) as TestReport,
             () => null,
           )
         : null;
-    const tests = doc?.success ? (doc.tests ?? null) : null;
+    const tests: ReportedTest[] | null =
+      doc?.success && doc.tests
+        ? [
+            ...doc.tests.map((t) => ({ ...t, example: false })),
+            ...(doc.examples ?? []).map((e) => ({ ...e, name: e.text, example: true })),
+          ]
+        : null;
     this.deps.testsFinished?.(target, only, tests);
 
     if (!tests) {
@@ -276,20 +356,25 @@ export class Runner {
       return this.set("failed", "Build Failed");
     }
     const ran = tests.filter((t) => t.status !== "notRun");
-    const failed = ran.filter((t) => t.status === "failed").length;
+    const failed = ran.filter((t) => t.status === "failed");
     if (!ran.length) {
-      output.line(`${DIM}No tests ran. Write one inside <define>: test "name" { ... }${RESET}`);
+      output.line(`${DIM}No tests ran. Write one inside <define>: test "name" { ... } or example f(2) == 4;${RESET}`);
       return this.set("finished", "No Tests");
     }
-    if (failed) {
-      output.line(`${RED}${BOLD}✗ ${failed} of ${ran.length} Test${ran.length > 1 ? "s" : ""} Failed${RESET}  ${DIM}${seconds} s${RESET}`);
-      return this.set("failed", `${failed} Test${failed > 1 ? "s" : ""} Failed`);
+    /** "3 Tests", "1 Example", "4 Tests and Examples". */
+    const count = (list: ReportedTest[]) => {
+      const examples = list.filter((t) => t.example).length;
+      if (examples && examples < list.length) return `${list.length} Tests and Examples`;
+      return plural(list.length, examples ? "Example" : "Test");
+    };
+    if (failed.length) {
+      output.line(`${RED}${BOLD}✗ ${failed.length} of ${count(ran)} Failed${RESET}  ${DIM}${seconds} s${RESET}`);
+      return this.set("failed", `${count(failed)} Failed`);
     }
-    output.line(`${GREEN}${BOLD}✓ ${ran.length > 1 ? `All ${ran.length} Tests` : "Test"} Passed${RESET}  ${DIM}${seconds} s${RESET}`);
-    this.set("succeeded", ran.length > 1 ? "Tests Passed" : "Test Passed");
+    output.line(`${GREEN}${BOLD}✓ ${ran.length > 1 ? `All ${count(ran)}` : ran[0].example ? "Example" : "Test"} Passed${RESET}  ${DIM}${seconds} s${RESET}`);
+    this.set("succeeded", ran.length > 1 ? "Tests Passed" : ran[0].example ? "Example Passed" : "Test Passed");
   }
 
-  /** Stop the build or the running program. */
   /**
    * Product › Clean Build Folder (Xcode's ⇧⌘K): delete what was built for
    * the target, so the next build starts over. A project's
@@ -323,6 +408,7 @@ export class Runner {
     }
   }
 
+  /** Stop the build or the running program. */
   async stop() {
     if (!this.busy) return;
     this.generation++;

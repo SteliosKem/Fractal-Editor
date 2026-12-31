@@ -23,6 +23,7 @@
   and @left,
   or @left,
   assign @right,
+  lambda,
   else @right
 }
 
@@ -48,7 +49,8 @@ definition {
   ClassDefinition |
   EnumDefinition |
   DecoratedDefinition |
-  TestDefinition
+  TestDefinition |
+  ExampleDefinition
 }
 
 // `test "name" { ... }`, run by `Fractal test`. `test` is a keyword only
@@ -56,6 +58,9 @@ definition {
 TestDefinition { ckw<"test"> TestName Block }
 
 TestName { String }
+
+// `example square(3) == 9;`, run by `Fractal test` too. Only a keyword here.
+ExampleDefinition { ckw<"example"> expression ";" }
 
 // `enum Color { Red, Green = 5, Blue }`; variants may carry a value:
 // `enum Node { Num(i32), Text(str), Empty }`. A trailing comma is allowed.
@@ -85,7 +90,10 @@ ParamList { "(" ((Param ("," Param)* ("," Ellipsis)?) | Ellipsis)? ")" }
 
 Ellipsis { "..." }
 
-Param { ParamName ":" type }
+// `n: i32 = 1 where n > 0`: a default and a condition, both optional.
+Param { ParamName ":" type ("=" expression)? WhereClause? }
+
+WhereClause { ckw<"where"> expression }
 
 VariableDefinition {
   (kw<"let"> | kw<"const">) VariableDefinitionName (":" type)? ("=" expression)? ";"
@@ -107,27 +115,54 @@ Member {
 // `public x: i32 = 0;`
 FieldDefinition { FieldName ":" type ("=" expression)? ";" }
 
-// `public len(): i32 { … }`
-MethodDefinition { MethodName ParamList (":" type)? Block }
+// `public len(): i32 { … }`, `public map<U>(f: fn(T): U): List<U> { … }`,
+// `public operator +(other: Vec): Vec { … }`
+MethodDefinition {
+  (MethodName TypeParams? | operatorName) ParamList (":" type)? Block
+}
+
+operatorName[@name=MethodName] { ckw<"operator"> OperatorSymbol }
+
+OperatorSymbol {
+  "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "~" | "!" | "<<" | ">>" |
+  "==" | "!=" | "<" | "<=" | ">" | ">=" | "[" "]" "="?
+}
 
 // ---------- Types ----------
 
-type { PrimitiveType | TypeName | GenericType | PointerType | ArrayType }
+type { PrimitiveType | UnitType | TypeName | GenericType | PointerType | ArrayType | FunctionType }
+
+// `f64<m/s^2>`: a number with a unit.
+UnitType { PrimitiveType UnitArgs }
+
+UnitArgs { "<" unitFactors ">" }
+
+unitFactors { unitFactor (("*" | "/") unitFactor)* }
+
+unitFactor { UnitName ("^" Number)? | Number }
+
+UnitName { identifier }
+
+// `fn(i32, str): bool`: a function value's type.
+FunctionType { kw<"fn"> "(" commaSep<type> ")" (":" type)? }
 
 // `Box<i64>`, `Option<(P)>`, `Box<Box<i32>>`
 GenericType { TypeName TypeArgs }
 
-TypeArgs { "<" (type ",")* (type ">" | innerGeneric ">>") }
+TypeArgs { "<" (type ",")* (type ">" | (innerGeneric | innerUnit) ">>") }
 
 // `Box<Box<i32>>`: `>>` closes the inner list and this one, as in the compiler.
 innerGeneric[@name=GenericType] { TypeName innerArgs }
 innerArgs[@name=TypeArgs] { "<" (type ",")* type }
+innerUnit[@name=UnitType] { PrimitiveType innerUnits }
+innerUnits[@name=UnitArgs] { "<" unitFactors }
 
 // (T) is a pointer to T
 PointerType { "(" type ")" }
 
-// [T, N] is an array of N T's; [T] takes its size from the initializer
-ArrayType { "[" type ("," Number)? "]" }
+// [T, N] is an array of N T's (N may be a constant's name); [T] takes its
+// size from the initializer
+ArrayType { "[" type ("," (Number | VariableName))? "]" }
 
 PrimitiveType {
   kw<"i8"> | kw<"i16"> | kw<"i32"> | kw<"i64"> |
@@ -145,7 +180,9 @@ statement {
   ReturnStatement |
   IfStatement |
   WhileStatement |
+  ForStatement |
   LoopStatement |
+  DeferStatement |
   MatchStatement |
   BreakStatement |
   ContinueStatement |
@@ -164,6 +201,21 @@ WhileStatement { kw<"while"> expression "=>" statement }
 
 LoopStatement { kw<"loop"> statement }
 
+// `for i in 0..n => …`, `for x in values => …`, `for i, x in values => …`
+ForStatement {
+  kw<"for"> LoopVariableName ("," LoopVariableName)? ckw<"in"> (RangeExpression | expression) "=>" statement
+}
+
+LoopVariableName { identifier }
+
+// `0..n`, `0..=n`; in a slice both ends are optional.
+RangeExpression { expression RangeOp expression }
+
+RangeOp { ".." | "..=" }
+
+// Runs when its block ends. `defer` is an ordinary name elsewhere.
+DeferStatement[@dynamicPrecedence=1] { ckw<"defer"> statement }
+
 // `match x { 1, 2 => stmt; Red => { … } else => stmt; }`: arms of constants
 // (or an enum's variant names alone), no fallthrough. Preferred over reading
 // `x {` as an object literal, as the compiler does.
@@ -171,7 +223,13 @@ MatchStatement[@dynamicPrecedence=1] { kw<"match"> expression MatchBody }
 
 MatchBody { "{" MatchArm* "}" }
 
-MatchArm { (kw<"else"> | expression ("," expression)*) "=>" statement }
+MatchArm { (kw<"else"> | VariantPattern | expression ("," expression)*) "=>" statement }
+
+// `Num(n) => …`: names the value the variant carries. (Reads like a call
+// until the `=>`; this reading wins.)
+VariantPattern[@dynamicPrecedence=1] { VariableName ~pattern "(" BindingName ")" }
+
+BindingName { identifier ~binding }
 
 BreakStatement { kw<"break"> ";" }
 
@@ -186,12 +244,13 @@ EmptyStatement { ";" }
 expression {
   Number |
   String |
+  InterpolatedString |
   Character |
   Boolean |
   Null |
   This |
   Super |
-  VariableName |
+  VariableName ~pattern |
   ParenthesizedExpression |
   ArrayExpression |
   ObjectLiteral |
@@ -199,6 +258,9 @@ expression {
   GenericExpression |
   CallExpression |
   IndexExpression |
+  SliceExpression |
+  TryExpression |
+  LambdaExpression |
   MemberExpression |
   UnaryExpression |
   BinaryExpression |
@@ -224,11 +286,13 @@ ObjectLiteral { literalClass ("::" TypeArgs)? ObjectFields }
 
 literalClass[@name=TypeName] { identifier ~brace }
 
-// `largest::<i64>`, `Option::<str>` (then a call or `.Variant`)
-GenericExpression { VariableName !call "::" TypeArgs }
+// `largest::<i64>`, `Option::<str>`, `list.map::<i64>` (then a call or `.Variant`)
+GenericExpression { (VariableName | MemberExpression) !call "::" TypeArgs }
 
-// `i32(x)`, `bool(n)`: conversions to a built-in type (`Color(2)` is a call).
-CastExpression { castType !call "(" expression ")" }
+// `i32(x)`, `bool(n)`, `f64<m>(x)`: conversions to a built-in type (`Color(2)` is a call).
+CastExpression { (castType | castUnit) !call "(" expression ")" }
+
+castUnit[@name=UnitType] { castType UnitArgs }
 
 castType[@name=PrimitiveType] {
   kw<"i8"> | kw<"i16"> | kw<"i32"> | kw<"i64"> |
@@ -245,7 +309,34 @@ CallExpression { expression !call ArgList }
 // a[i] on arrays and pointers
 IndexExpression { expression !call "[" expression "]" }
 
-ArgList { "(" commaSep<expression> ")" }
+// `a[1..3]`, `a[..n]`, `a[n..]`: part of an array, a slice, a pointer or a string
+SliceExpression { expression !call "[" expression? RangeOp expression? "]" }
+
+ArgList { "(" commaSep<expression | NamedArgument> ")" }
+
+// `box(4, height: 2)`
+NamedArgument { ArgumentName ":" expression }
+
+ArgumentName { identifier ~binding }
+
+// `value?`: the value, or return the None / Err
+TryExpression { expression !call "?" }
+
+// `fn(x: i32): i32 { … }`, `fn(x) => x * 2`: types may be left out where the
+// function is passed to a parameter that gives them.
+LambdaExpression { kw<"fn"> lambdaParams (":" type)? (Block | "=>" !lambda expression) }
+
+lambdaParams[@name=ParamList] { "(" commaSep<lambdaParam> ")" }
+
+lambdaParam[@name=Param] { ParamName (":" type)? }
+
+// `$"{name}: {x:.2}"`
+@skip {} {
+  InterpolatedString { interpolationStart (StringText | StringEscape | Interpolation)* (stringEnd | lineEnd) }
+  FormatSpec { ":" formatText? formatEnd }
+}
+
+Interpolation { InterpolationOpen expression (FormatSpec | "}") }
 
 // `.` on values, `->` through pointers
 MemberExpression { expression !member ("." | "->") PropertyName }
@@ -284,7 +375,7 @@ FieldName { identifier }
 EnumName { identifier }
 VariantName { identifier }
 MethodName { identifier }
-VariableName { identifier ~brace }
+VariableName { identifier ~brace ~binding }
 PropertyName { identifier }
 
 kw<term> { @specialize[@name={term}]<identifier, term> }
@@ -318,7 +409,9 @@ AssignOp<expr> { expr }
 
   identifier { (@asciiLetter | "_") (@asciiLetter | @digit | "_")* }
 
-  Number { @digit+ ("." @digit*)? }
+  // `0..n` is a range, so a `.` needs a digit after it.
+  Number { digits ("." digits)? | "0" $[xbo] (@asciiLetter | @digit | "_")* }
+  digits { @digit (@digit | "_")* }
 
   // The closing quote is optional so a string being typed (or left open)
   // ends at the line break instead of swallowing the rest of the file.
@@ -327,10 +420,28 @@ AssignOp<expr> { expr }
   Character { "'" (![\\\n'] | "\\" _)* "'"? }
 
   "(" ")" "[" "]" "{" "}"
-  "," ";" ":" "::" "." "..." "->" "=>" "@" "&"
+  "," ";" ":" "::" "." ".." "..=" "..." "->" "=>" "@" "&" "?"
+
+  interpolationStart { '$"' }
 
   @precedence { DefineOpen, DefineClose, ExternalOpen, ExternalClose, "<<=", "<<", "<=", "<" }
   @precedence { BlockComment, LineComment, "/=", "/" }
+}
+
+// Inside `$"…"`. Like String, one left open ends at the line break.
+@local tokens {
+  stringEnd { '"' }
+  lineEnd { "\n" }
+  InterpolationOpen { "{" }
+  StringEscape { "\\" _ | "{{" | "}}" }
+  @precedence { StringEscape, InterpolationOpen }
+  @else StringText
+}
+
+// After a value's `:`, up to its `}`.
+@local tokens {
+  formatEnd { "}" }
+  @else formatText
 }
 
 @detectDelim
