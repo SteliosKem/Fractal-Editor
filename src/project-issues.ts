@@ -161,8 +161,9 @@ export class ProjectIssues {
       next.set(
         file.path,
         file.diagnostics
-          .filter((d) => isProblem(d.severity))
-          .map((d) => ({ severity: d.severity, message: d.message, line: d.line, col: d.col, ...(d.code ? { code: d.code } : {}) })),
+          .flatMap(({ severity, message, line, col, code }) =>
+            isProblem(severity) ? [{ severity, message, line, col, ...(code ? { code } : {}) }] : [],
+          ),
       );
     }
     // Problems outside the sources (no main file, a bad build_config.json) go on the config file.

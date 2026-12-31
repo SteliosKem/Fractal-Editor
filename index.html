@@ -168,8 +168,10 @@
                 <button data-view="asm" title="The NASM assembly the compiler writes">Assembly</button>
                 <button data-view="ir" title="The three-address IR, with each function's registers">IR</button>
               </div>
+              <button id="explorer-optimize" class="explorer-toggle" title="The optimizer (off: --no-optimize, the code as written: small functions aren't put into their callers)">Optimize</button>
               <button id="explorer-regalloc" class="explorer-toggle" title="Register allocation (off: --no-regalloc, every value in memory)">Registers</button>
               <button id="explorer-bounds" class="explorer-toggle" title="Runtime array bounds checks (off: --no-bounds-checks)">Bounds Checks</button>
+              <button id="explorer-contracts" class="explorer-toggle" title="Checks of where conditions (off: --no-contracts)">Contracts</button>
               <span class="split-spacer"></span>
               <span id="explorer-status"></span>
               <button id="explorer-close" class="tool-button" title="Close Compiler Explorer (⌥⌘E)"></button>

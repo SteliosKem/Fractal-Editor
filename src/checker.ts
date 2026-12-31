@@ -16,7 +16,8 @@ const TYPING_DELAY_MS = 900;
 const SYNTAX_DELAY_MS = 300;
 
 interface CompilerDiagnostic {
-  severity: "error" | "warning";
+  /** hint: a performance note. */
+  severity: "error" | "warning" | "hint";
   message: string;
   line: number;
   col: number;
@@ -136,6 +137,8 @@ function renderWithNotes(d: CompilerDiagnostic) {
   };
 }
 
+const errorMessages = (found: CompilerDiagnostic[]) => found.filter((d) => d.severity !== "hint").map((d) => d.message);
+
 export function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnostic[] {
   return found.map((d) => {
     const line = doc.line(Math.min(Math.max(d.line, 1), doc.lines));
@@ -149,7 +152,7 @@ export function toDiagnostics(found: CompilerDiagnostic[], doc: Text): Diagnosti
       to: Math.min(from + d.len, line.to),
       severity: d.severity,
       message: d.message,
-      source: (d.stage ? `Fractal ${d.stage}` : "Fractal") + (d.code ? ` · ${d.code}` : ""),
+      source: d.severity === "hint" ? "Fractal performance" : (d.stage ? `Fractal ${d.stage}` : "Fractal") + (d.code ? ` · ${d.code}` : ""),
       ...(d.notes?.length ? { renderMessage: renderWithNotes(d) } : {}),
     };
   });
@@ -245,7 +248,7 @@ export class FractalChecker {
       this.lastSymbols = result.symbols ?? null;
       if (result.compiler) {
         this.onProjectChecked(project, result);
-        this.onMessages(result.files.flatMap((f) => f.diagnostics.map((d) => d.message)), project);
+        this.onMessages(result.files.flatMap((f) => errorMessages(f.diagnostics)), project);
       }
     } catch (err) {
       this.status = { ...this.status, failure: String(err) };
@@ -313,7 +316,7 @@ export class FractalChecker {
       if (result.failure) return; // keep the previous issues rather than clearing them
       buffer.dispatch(setDiagnostics(buffer.state, [...withFixAction(diagnostics), ...extractHints(buffer.state)]));
       buffer.dispatch({ effects: setCompilerSymbols.of({ run: result.symbols ?? null, path: buffer.path }) });
-      if (result.compiler) this.onMessages(result.diagnostics.map((d) => d.message), null);
+      if (result.compiler) this.onMessages(errorMessages(result.diagnostics), null);
     } catch (err) {
       this.status = { ...this.status, failure: String(err) };
       this.onStatus();

@@ -4,7 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { fractal } from "..";
-import { onRunTest, setTestResultsEffect, stringValue, testAt, testResultsField, testsIn, type TestState } from "../tests";
+import { onRunTest, setTestResultsEffect, stringValue, testAt, testKey, testResultsField, testsIn, type TestState } from "../tests";
 
 Range.prototype.getClientRects = () => Object.assign([], { item: () => null }) as unknown as DOMRectList;
 Range.prototype.getBoundingClientRect = () => new DOMRect();
@@ -80,7 +80,7 @@ describe("results", () => {
     const run = vi.fn();
     onRunTest(run);
     markers()[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-    expect(run).toHaveBeenCalledWith('say "hi"');
+    expect(run).toHaveBeenCalledWith('say "hi"', false);
 
     view.dispatch({
       effects: setTestResultsEffect.of({
@@ -97,6 +97,31 @@ describe("results", () => {
 
     view.dispatch({ effects: setTestResultsEffect.of({ results: new Map([["doubles", "running" as const]]), replace: false }) });
     expect(markers()[0].className).toBe("cm-test-marker running");
+    view.destroy();
+    parent.remove();
+  });
+
+  it("shows examples too: a click checks only that one, and a failed one says what it gave", () => {
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const doc = "<define>\nfn sq(x: i32): i32 { return x * x; }\nexample sq(3) == 9;\n  example sq( 2 ) // why\n    ==5 ;\nexample streq($\"a{1}  b\", \"a1  b\");\n<!define>\n";
+    const view = new EditorView({ state: stateOf(doc), parent });
+    const examples = testsIn(view.state);
+    // Named as the compiler does: one space where there are spaces, line breaks or comments.
+    expect(examples.map((e) => e.name)).toEqual(["sq(3) == 9", "sq( 2 ) ==5", 'streq($"a{1}  b", "a1  b")']);
+    const markers = () => [...parent.querySelectorAll<HTMLElement>(".cm-test-marker")];
+    expect(markers()[0].title).toBe("Check example sq(3) == 9");
+    const run = vi.fn();
+    onRunTest(run);
+    markers()[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(run).toHaveBeenCalledWith("sq( 2 ) ==5", true);
+    const results = new Map<string, TestState>([
+      [testKey(examples[0]), { status: "passed" }],
+      [testKey(examples[1]), { status: "failed", got: "4", expected: "5" }],
+    ]);
+    view.dispatch({ effects: setTestResultsEffect.of({ results, replace: true }) });
+    expect(markers().map((m) => m.className)).toEqual(["cm-test-marker passed", "cm-test-marker failed", "cm-test-marker idle"]);
+    expect(markers()[1].title).toContain("Got 4, expected 5");
     view.destroy();
     parent.remove();
   });

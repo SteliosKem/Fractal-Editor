@@ -8,7 +8,7 @@ import {
   toggleComment,
   undo,
 } from "@codemirror/commands";
-import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
+import { foldAll, foldCode, syntaxTree, unfoldAll, unfoldCode } from "@codemirror/language";
 import { forEachDiagnostic, nextDiagnostic, previousDiagnostic } from "@codemirror/lint";
 import { FractalChecker, inProject, isFractalFile, setExplainCode, setOpenLocation, type ProjectInfo } from "./checker";
 import { showExplanation } from "./ui/explain";
@@ -16,8 +16,8 @@ import { ARCHITECTURES, buildSettings } from "./ui/build-settings";
 import { BottomPanel } from "./ui/panel";
 import { DevConsole, collectIssues, type ConsoleStatus } from "./ui/console";
 import { OutputView, TerminalView } from "./ui/terminal";
-import { Runner, type BuildTarget, type ReportedTest } from "./runner";
-import { onRunTest, setTestResultsEffect, testResultsField, testsIn, type TestState } from "./language/fractal/tests";
+import { Runner, splitArguments, type BuildTarget, type ReportedTest, type TestChoice } from "./runner";
+import { onRunTest, setTestResultsEffect, testKey, testResultsField, testsIn, type TestState } from "./language/fractal/tests";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection, type Text } from "@codemirror/state";
 import { linkedNames, setLinkedNames } from "./editor/linked-names";
@@ -362,18 +362,18 @@ function setTestStates(buffer: Buffer, results: Map<string, TestState>) {
   buffer.dispatch({ effects: setTestResultsEffect.of({ results, replace: true }) });
 }
 
-function showTestsRunning(target: BuildTarget, only: string | null) {
+function showTestsRunning(target: BuildTarget, only: TestChoice | null) {
   for (const buffer of testBuffers(target)) {
-    const running = testsIn(buffer.state).filter((t) => only === null || t.name === only);
+    const running = testsIn(buffer.state).filter((t) => only === null || testKey(t) === testKey(only));
     if (!running.length) continue;
     const next = new Map(only === null ? [] : buffer.state.field(testResultsField, false) ?? []);
-    for (const t of running) next.set(t.name, "running");
+    for (const t of running) next.set(testKey(t), "running");
     buffer.dispatch({ effects: setTestResultsEffect.of({ results: next, replace: true }) });
   }
 }
 
 /** `tests`: the report's list, or null if the run said nothing (stopped, didn't build). */
-function showTestResults(target: BuildTarget, only: string | null, tests: ReportedTest[] | null) {
+function showTestResults(target: BuildTarget, only: TestChoice | null, tests: ReportedTest[] | null) {
   for (const buffer of testBuffers(target)) {
     const current = buffer.state.field(testResultsField, false);
     if (!current) continue;
@@ -381,7 +381,7 @@ function showTestResults(target: BuildTarget, only: string | null, tests: Report
     const next = new Map(tests && only === null ? [] : [...current].filter(([, s]) => s !== "running"));
     for (const t of tests ?? []) {
       if (t.status === "notRun" || !t.file || pathKey(t.file) !== pathKey(buffer.path!)) continue;
-      next.set(t.name, { status: t.status, exitCode: t.exitCode, milliseconds: t.milliseconds, output: t.output });
+      next.set(testKey(t), { status: t.status, exitCode: t.exitCode, milliseconds: t.milliseconds, output: t.output, got: t.got, expected: t.expected });
     }
     setTestStates(buffer, next);
   }
@@ -394,7 +394,48 @@ function restoreTestResults(buffer: Buffer) {
   }
 }
 
-onRunTest((name) => void guard(() => runner.test(name)));
+onRunTest((name, example) => void guard(() => runner.test({ name, example })));
+
+// ---------- Running with arguments (Product › Run with Arguments) ----------
+
+/** The last arguments of each program (by file or project), offered again. */
+const lastArguments = new Map<string, string>();
+
+/** The `expects` a single file starts with, as written (`(name: str, n: i32 = 2)`); null without one. */
+function expectsOf(target: BuildTarget): string | null {
+  if (target.kind !== "file") return null;
+  const state = editor.active?.state;
+  const clause = state && syntaxTree(state).topNode.getChild("ExpectsClause")?.getChild("ParamList");
+  return clause ? state.sliceDoc(clause.from, clause.to) : null;
+}
+
+/** Product › Run: a file whose `expects` needs values asks for them. */
+async function runProgram() {
+  const target = await runner.findTarget();
+  if (typeof target !== "string" && expectsOf(target) !== null) return runWithArguments();
+  return runner.build(true);
+}
+
+async function runWithArguments() {
+  const target = await runner.findTarget();
+  if (typeof target === "string") return runner.build(true); // says what's missing
+  const expects = expectsOf(target);
+  const key = target.kind === "file" ? target.args[1] : target.cwd;
+  let value = "";
+  if (expects === null || !/^\(\s*\)$/.test(expects)) {
+    const answer = await prompt({
+      title: expects ? `Run ${target.name} with ${expects}` : `Run ${target.name} with Arguments`,
+      placeholder: expects ? 'Values in order, or --name value; "quotes" keep spaces' : 'Separated by spaces; "quotes" keep them',
+      value: lastArguments.get(key) ?? "",
+      confirm: "Run",
+    });
+    if (!answer) return;
+    value = answer.value;
+    lastArguments.set(key, value);
+  }
+  return runner.runWith(splitArguments(value), expects !== null);
+}
+
 $("terminal-restart").addEventListener("click", () => void terminal.restart().then(() => terminal.focus()));
 const devConsole = new DevConsole($("console"), document.querySelectorAll<HTMLButtonElement>(".panel-filter"), (issue) => {
   if (!editor.buffers.includes(issue.buffer)) return;
@@ -535,12 +576,11 @@ $("split-close").addEventListener("click", () => closeSplit());
 
 const explorer = new CompilerExplorer({
   active: () => editor.active,
-  explore: (text, path, regalloc, boundsChecks) =>
+  explore: (text, path, options) =>
     invoke<ExploreResult>("fractal_explore", {
       text,
       path,
-      regalloc,
-      boundsChecks,
+      options,
       // A project is compiled whole, with the other open files' unsaved text.
       overlays: editor.buffers
         .filter((b) => b.path && b.path !== path && isFractalFile(b.path))
@@ -1667,6 +1707,7 @@ function applySettings(next: Settings) {
   const recheck =
     next.fractalCompiler !== settings.fractalCompiler ||
     next.fractalDiagnostics !== settings.fractalDiagnostics ||
+    next.performanceNotes !== settings.performanceNotes ||
     next.fractalStdForFiles !== settings.fractalStdForFiles;
   const bindingsChanged = JSON.stringify(next.keyBindings) !== JSON.stringify(settings.keyBindings);
   settings = next;
@@ -2136,7 +2177,9 @@ const menuActions: Record<string, () => unknown> = {
   "clean-build": () => runner.clean(),
   "build-settings": () => editBuildSettings(),
   test: () => runner.test(),
-  run: () => runner.build(true),
+  run: () => runProgram(),
+  "run-arguments": () => runWithArguments(),
+  "performance-notes": () => changeSettings({ performanceNotes: !settings.performanceNotes }),
   debug: () => runner.debug(),
   "standard-library": () => chooseLibrary(),
   packages: () => managePackages(),
@@ -3061,7 +3104,7 @@ ui.activityIssues.addEventListener("click", () => focusPane("issues"));
 ui.runButton.append(icon("play"));
 ui.debugButton.append(icon("bug"));
 ui.stopButton.append(icon("stop"));
-ui.runButton.addEventListener("click", () => void guard(() => runner.build(true)));
+ui.runButton.addEventListener("click", () => void guard(() => runProgram()));
 ui.debugButton.addEventListener("click", () => void guard(() => runner.debug()));
 ui.stopButton.addEventListener("click", () => void guard(() => (debugSession.active ? debugSession.terminate() : runner.stop())));
 

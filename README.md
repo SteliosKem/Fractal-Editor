@@ -51,7 +51,8 @@ src/                 frontend (TypeScript, Vite)
   language/nasm.ts   NASM assembly highlighting (others load lazily)
   language/fractal/  Fractal: Lezer grammar, highlighting, indentation,
                      folding, completion, snippets, symbols, hover, jump;
-                     std-library.ts: the compiler's standard library
+                     std-library.ts: the compiler's standard library;
+                     tests.ts: tests and examples in the gutter
   checker.ts         runs the Fractal compiler and shows its issues
   ui/panel.ts        bottom panel (Console / Terminal tabs)
   ui/console.ts      dev console: errors and warnings by file:line:col
@@ -136,6 +137,7 @@ src-tauri/           backend (Rust)
 | Re-Indent / Format Document | Ctrl+I / Shift+Alt+F |
 | Next / Previous Issue | Cmd/Ctrl+' / Cmd/Ctrl+Shift+' |
 | Run / Build / Stop | Cmd/Ctrl+R / Cmd/Ctrl+B / Cmd/Ctrl+. |
+| Test (tests and examples) | Cmd/Ctrl+U |
 | Show Console | Cmd/Ctrl+Shift+Y |
 | Show Terminal | Ctrl+` |
 | Toggle Navigator | Cmd/Ctrl+0 |

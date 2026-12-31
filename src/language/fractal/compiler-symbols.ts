@@ -24,7 +24,7 @@ export interface CompilerLayout {
 
 export interface CompilerDefinition {
   id: number;
-  /** function, file, method, class, field, global, constant, parameter, local */
+  /** function, file, method, class, field, enum, enumerator, global, constant, parameter, local, test, example */
   kind: string;
   name: string;
   type?: string;
@@ -205,6 +205,10 @@ export function describeDefinition(d: CompilerDefinition): string {
       return `${d.private ? "private" : "public"} ${d.container}.${d.name}: ${d.type}`;
     case "constant":
       return `const ${d.name}: ${d.type}`;
+    case "test":
+      return d.signature ?? `test "${d.name}"`;
+    case "example":
+      return `example ${d.name}`;
     case "global":
     case "local":
       return `let ${d.name}: ${d.type}`;

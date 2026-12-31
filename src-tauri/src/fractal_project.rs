@@ -20,7 +20,7 @@ use tauri::State;
 
 use crate::fractal::{
     CHECK_TIMEOUT, CompileOutput, Diagnostic, JsonDocument, Note, Severity, check_flags, locate,
-    run_in, usable_compiler, verbose_sections,
+    notes_flag, run_in, usable_compiler, verbose_sections,
 };
 use crate::settings::SettingsStore;
 
@@ -353,10 +353,14 @@ fn read_results(
         let severity = match d.severity.as_str() {
             "error" => Severity::Error,
             "warning" => Severity::Warning,
+            "hint" => Severity::Hint,
             _ => continue,
         };
         let place = d.file.as_deref().and_then(|f| copy.source_of(f));
         let (Some((path, rel)), Some(range)) = (place, d.range.as_ref()) else {
+            if severity == Severity::Hint {
+                continue; // about a package or the standard library
+            }
             general.push(GeneralProblem {
                 severity,
                 message: d.message,
@@ -404,7 +408,12 @@ fn read_results(
     Some((doc.success, files, general))
 }
 
-fn check(compiler: &Path, project: &ProjectInfo, overlays: &[Overlay]) -> ProjectCheckResult {
+fn check(
+    compiler: &Path,
+    project: &ProjectInfo,
+    overlays: &[Overlay],
+    notes: bool,
+) -> ProjectCheckResult {
     let base = ProjectCheckResult {
         compiler: Some(compiler.to_path_buf()),
         ..Default::default()
@@ -421,6 +430,7 @@ fn check(compiler: &Path, project: &ProjectInfo, overlays: &[Overlay]) -> Projec
     let flags: Vec<&str> = check_flags(compiler)
         .into_iter()
         .filter(|f| *f != "--json")
+        .chain(notes_flag(compiler, notes).iter().copied())
         .collect();
     match copy.build(compiler, &flags) {
         Err(failure) => ProjectCheckResult {
@@ -550,7 +560,8 @@ pub async fn check_fractal_project(
     overlays: Vec<Overlay>,
     settings: State<'_, SettingsStore>,
 ) -> Result<ProjectCheckResult, String> {
-    let setting = settings.current().fractal_compiler;
+    let current = settings.current();
+    let (setting, notes) = (current.fractal_compiler, current.performance_notes);
     tauri::async_runtime::spawn_blocking(move || {
         let Some(project) = project_for(&root) else {
             return ProjectCheckResult {
@@ -559,7 +570,7 @@ pub async fn check_fractal_project(
             };
         };
         match usable_compiler(&setting, &crate::fractal::search_dirs()) {
-            Ok(compiler) => check(&compiler, &project, &overlays),
+            Ok(compiler) => check(&compiler, &project, &overlays, notes),
             Err(problem) => ProjectCheckResult {
                 problem: Some(problem),
                 ..Default::default()
@@ -861,7 +872,7 @@ mod tests {
         raw["Packages"] = serde_json::json!({ "vec": { "git": "https://example.com/vec.git" } });
         std::fs::write(&config, raw.to_string()).unwrap();
         let p = project_for(&dir).unwrap();
-        let result = check(&compiler, &p, &[]);
+        let result = check(&compiler, &p, &[], false);
         let problems: Vec<_> = result
             .files
             .iter()
@@ -890,7 +901,7 @@ mod tests {
                 ("square.frc", "expects(x: i32): i32;\nreturn x * x;\n"),
             ],
         );
-        let ok = check(&compiler, &p, &[]);
+        let ok = check(&compiler, &p, &[], false);
         assert_eq!(ok.failure, None);
         assert!(ok.success, "{:?}", ok.files);
         assert!(ok.files.iter().all(|f| f.diagnostics.is_empty()));
@@ -925,6 +936,7 @@ mod tests {
                 path: dir.join("src/square.frc"),
                 text: "expects(x: i32): i32;\nreturn y;\n".into(),
             }],
+            false,
         );
         assert!(!bad.success);
         let square = bad
@@ -934,7 +946,15 @@ mod tests {
             .unwrap();
         assert_eq!(square.diagnostics[0].message, "Undefined name 'y'");
         assert_eq!(square.diagnostics[0].line, 2);
-        let explored = explore(&compiler, &p, &[], &dir.join("src/square.frc"), &[]).unwrap();
+        // An optimizing compiler puts such a small function into its caller.
+        let as_written: Vec<&str> =
+            if crate::fractal::help_text(&compiler).contains("--no-optimize") {
+                vec!["--no-optimize"]
+            } else {
+                vec![]
+            };
+        let explored =
+            explore(&compiler, &p, &[], &dir.join("src/square.frc"), &as_written).unwrap();
         assert!(explored.success, "{:?}", explored.elsewhere);
         assert!(explored.asm.unwrap().contains("; line 2 square.frc"));
         assert_eq!(explored.marker_file, "square.frc");
@@ -979,7 +999,7 @@ mod std_tests {
         std::fs::write(dir.join("src/app.frc"), "println(\"hi\");\n").unwrap();
         let p = project_for(&dir.join("src/app.frc")).unwrap();
         assert!(p.std);
-        let result = check(&compiler, &p, &[]);
+        let result = check(&compiler, &p, &[], false);
         assert!(result.success, "{:?} {:?}", result.files, result.general);
         let symbols = serde_json::to_value(result.symbols.unwrap()).unwrap();
         let println = symbols["definitions"]

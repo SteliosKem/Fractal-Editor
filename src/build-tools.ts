@@ -11,6 +11,8 @@ export interface CompilerInfo {
   missing: string[];
   /** It runs tests (`Fractal test` and `--report`). */
   tests?: boolean;
+  /** It runs a file with values for its `expects` (`Fractal run <file> [args]`). */
+  runs_files?: boolean;
 }
 
 /** Why a build can't work without `missing` (nasm assembles, gcc links), and how to get them. */

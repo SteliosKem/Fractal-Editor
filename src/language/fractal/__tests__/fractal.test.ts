@@ -125,6 +125,8 @@ fn arrays(xs: [i32]): [i32] {
  */
 const compilerPrograms = process.env.FRACTAL_PROGRAMS ?? resolve(process.cwd(), "../Fractal-1/Tests/programs");
 const compilerFiles = existsSync(compilerPrograms) ? readdirSync(compilerPrograms).filter((f) => f.endsWith(".frc")).sort() : [];
+// The language features by themselves, next to them.
+const featurePrograms = resolve(compilerPrograms, "../features");
 
 describe("Fractal grammar", () => {
   it.each(Object.entries(programs))("parses %s without errors", (_, code) => {
@@ -132,9 +134,10 @@ describe("Fractal grammar", () => {
   });
 
   it.skipIf(!compilerFiles.length)("parses every program in the compiler's tests", () => {
-    const failures = compilerFiles
+    const features = existsSync(featurePrograms) ? readdirSync(featurePrograms).filter((f) => f.endsWith(".frc")) : [];
+    const failures = [...compilerFiles.map((f) => join(compilerPrograms, f)), ...features.map((f) => join(featurePrograms, f))]
       .map((file) => {
-        const code = readFileSync(join(compilerPrograms, file), "utf8");
+        const code = readFileSync(file, "utf8");
         return { file, errors: errors(parse(code), code) };
       })
       .filter((f) => f.errors.length);

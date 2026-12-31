@@ -65,7 +65,7 @@ export function missingArmsAction(message: string, matchPos: number): Action | u
 function armVariants(state: EditorState, arm: SyntaxNode): string[] {
   const out: string[] = [];
   for (let c = arm.firstChild; c && c.name !== "=>"; c = c.nextSibling) {
-    const name = c.name === "MemberExpression" ? c.getChild("PropertyName") : c.name === "VariableName" ? c : null;
+    const name = c.name === "MemberExpression" ? c.getChild("PropertyName") : c.name === "VariantPattern" ? c.getChild("VariableName") : c.name === "VariableName" ? c : null;
     if (name) out.push(state.sliceDoc(name.from, name.to));
   }
   return out;

@@ -23,6 +23,7 @@ const BINARY_PARENTS = new Set(["BinaryExpression", "AssignmentExpression"]);
 const OPERATORS = new Set(["ArithOp", "BitOp", "CompareOp", "AssignOp", "LogicOp", "and", "or"]);
 const UNARY = new Set(["ArithOp", "BitOp", "LogicOp", "@", "&"]);
 const ANGLES = new Set(["TypeParams", "TypeArgs"]);
+const STRING_PARTS = new Set(["InterpolatedString", "FormatSpec"]);
 const COMMENTS = new Set(["LineComment", "BlockComment"]);
 
 /** The tokens in order (null if the file has a syntax error: then nothing is respaced). */
@@ -48,7 +49,8 @@ function leaves(state: EditorState): Leaf[] | null {
   for (const leaf of [...out, null]) {
     const end = leaf ? leaf.from : state.doc.length;
     const text = state.doc.sliceString(at, end);
-    for (const m of text.matchAll(/\S+/g)) {
+    // `=$"…"`: two of them, touching.
+    for (const m of text.matchAll(/\S+?(?=\$")|\S+/g)) {
       const from = at + (m.index ?? 0);
       all.push({ name: m[0], parent: tree.resolveInner(from, 1).name, from, to: from + m[0].length });
     }
@@ -67,11 +69,19 @@ const isUnary = (l: Leaf) => UNARY.has(l.name) && (l.parent === "UnaryExpression
 function spacing(prev: Leaf, cur: Leaf, gap: string): string {
   const p = prev.name;
   const c = cur.name;
+  if (STRING_PARTS.has(cur.parent) && STRING_PARTS.has(prev.parent)) return gap; // the text of a $"…"
+  if (p === "InterpolationOpen" || (c === "}" && cur.parent === "Interpolation") || cur.parent === "FormatSpec") return "";
   if (COMMENTS.has(c)) return gap.length ? gap : " ";
   if (p === "BlockComment") return gap;
   if (c === "," || c === ";") return "";
   if (p === ",") return " ";
   if (p === "(" || p === "[" || c === ")" || c === "]") return "";
+  // `operator []=(…)`: one name; `0..n`; `f64<m/s^2>`; `value?`
+  if (cur.parent === "OperatorSymbol") return prev.parent === "OperatorSymbol" ? "" : " ";
+  if (prev.parent === "OperatorSymbol") return "";
+  if (cur.parent === "RangeOp" || prev.parent === "RangeOp" || c === "?") return "";
+  if (cur.parent === "UnitArgs" || (prev.parent === "UnitArgs" && p !== ">")) return "";
+  if (c === "(" && cur.parent === "FunctionType") return "";
   if (c === "." || c === "->" || c === "::" || p === "." || p === "->" || p === "::") return "";
   if (isUnary(prev)) return "";
   if ((c === "<" || c === ">") && ANGLES.has(cur.parent)) return "";
@@ -80,7 +90,7 @@ function spacing(prev: Leaf, cur: Leaf, gap: string): string {
   if (c === ":") return "";
   if (p === ":") return " ";
   if (c === "(" && (cur.parent === "ArgList" || cur.parent === "ParamList")) return "";
-  if (c === "[" && cur.parent === "IndexExpression") return "";
+  if (c === "[" && (cur.parent === "IndexExpression" || cur.parent === "SliceExpression")) return "";
   if (p === "{" && c === "}") return gap.length ? " " : "";
   if (c === "{" || p === "{" || c === "}") return " ";
   return gap.length ? " " : "";

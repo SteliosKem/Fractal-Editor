@@ -37,6 +37,8 @@ export interface Settings {
   stickyScroll: boolean;
   /** Fractal: inferred types and parameter names shown in the code. */
   inlayHints: boolean;
+  /** Fractal: what costs time in loops, shown in the code (`--performance-notes`). */
+  performanceNotes: boolean;
   showWhitespace: "none" | "trailing" | "all";
   /** A vertical line at this column (0 = none). */
   ruler: number;
@@ -73,6 +75,7 @@ export const defaultSettings: Settings = {
   indentGuides: true,
   stickyScroll: true,
   inlayHints: true,
+  performanceNotes: false,
   showWhitespace: "none",
   ruler: 0,
   formatOnSave: false,

@@ -182,6 +182,11 @@ const panes: Pane[] = [
         note: "Without a compiler, only syntax errors are shown.",
       },
       {
+        label: "Performance:",
+        controls: [{ kind: "checkbox", key: "performanceNotes", label: "Say what costs time in loops" }],
+        note: "Underlines a call, an allocation or a check that runs on every turn, and says why the compiler couldn't remove it (Fractal --performance-notes).",
+      },
+      {
         label: "Standard library:",
         controls: [{ kind: "checkbox", key: "fractalStdForFiles", label: "Use it for single files" }],
         note: "println, printf and the rest of std/ for a file outside a project (Fractal --std). A project decides in build_config.json (\"Std\": true).",

@@ -1,7 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 
-/** What Quick Help says about a keyword. The facts follow the language reference in the compiler's README. */
+/** What Quick Help says about a keyword. The compiler's language server has the same ones (Fractal/Lsp/Keywords.cpp): change both together. */
 export interface KeywordHelp {
   /** What kind of word it is, e.g. "Loop". */
   title: string;
@@ -65,8 +65,14 @@ const HELP: Record<string, KeywordHelp> = {
   fn: {
     title: "Function",
     what: "Defines a function: code with a name that can be called with arguments.",
-    how: "The type after the parameters is what it returns; without one it returns nothing. With one, every path must return a value. Functions can be used before they are defined. Methods in a class are written without fn.",
+    how: "The type after the parameters is what it returns; without one it returns nothing. With one, every path must return a value. Functions can be used before they are defined. Arguments can be given by name, and parameters can have defaults. Without a name, fn(x) => x * 2 is a function value. Methods in a class are written without fn.",
     example: "fn add(a: i32, b: i32): i32 {\n    return a + b;\n}",
+  },
+  where: {
+    title: "Condition",
+    what: "Gives a condition a function's parameter must meet.",
+    how: "A call that surely breaks it is an error when compiling. Others are checked when they run: breaking it ends the program with a message and exit code 103.",
+    example: "fn half(n: i32 where n > 0): i32 { return n / 2; }",
   },
   class: {
     title: "Class",
@@ -85,6 +91,12 @@ const HELP: Record<string, KeywordHelp> = {
     what: "Defines a test, run by Product › Test or Fractal test.",
     how: "It passes if it finishes, and fails if a check like assert stops it or it crashes. Each test runs in its own process, so globals start fresh. Normal builds leave tests out. It's a keyword only before a name in quotes.",
     example: "test \"adds\" {\n    assert(1 + 1 == 2, \"1 + 1 should be 2\");\n}",
+  },
+  example: {
+    title: "Example",
+    what: "States something that should be true, checked by Fractal test.",
+    how: "Written in <define>, usually next to the function it's about. When it's a comparison, a failure shows the value it got. Normal builds check its types but leave it out of the program.",
+    example: "fn square(x: i32): i32 { return x * x; }\nexample square(3) == 9;",
   },
   external: {
     title: "Decorator",
@@ -117,6 +129,12 @@ const HELP: Record<string, KeywordHelp> = {
     what: "Inside a method, a pointer to the object the method was called on.",
     how: "Members are reached with ->. It can usually be left out: count means this->count, unless a parameter or local has the same name. It can't be assigned to.",
     example: "class Counter {\n    private count: i64 = 0;\n    public set(count: i64) { this->count = count; }\n}",
+  },
+  operator: {
+    title: "Operator method",
+    what: "Defines what an operator does with objects of a class.",
+    how: "Written in a class, after public or private. Works for + - * / % & | ^ << >> == != < <= > >=, for ! ~ and - without a parameter, and for [] and []= to use a[i].",
+    example: "class Vec {\n    public x: i32 = 0;\n    public operator +(other: Vec): Vec { return Vec { x: x + other.x }; }\n}",
   },
   inherits: {
     title: "Inheritance",
@@ -168,23 +186,41 @@ const HELP: Record<string, KeywordHelp> = {
     how: "It has no condition: use break to leave the loop, or return to leave the function.",
     example: "let i = 0;\nloop {\n    i += 1;\n    if i == 10 => break;\n}",
   },
+  for: {
+    title: "Loop",
+    what: "Repeats its body for each number in a range or each element of something.",
+    how: "0..n stops before n, and 0..=n includes it. Over an array, a slice, a string or an object with size() and operator [], a name before the variable is the index. The variable is a copy, and can't be assigned to.",
+    example: "for i in 0..10 => println($\"{i}\");\nfor i, name in names => println($\"{i}: {name}\");",
+  },
+  in: {
+    title: "Loop",
+    what: "Comes between a for loop's variable and what it goes over.",
+    how: "It's a keyword only there, so it can still be used as a name.",
+    example: "for i in 0..10 => println($\"{i}\");",
+  },
   break: {
     title: "Leave the loop",
-    what: "Ends the innermost while or loop; the code after it runs next.",
+    what: "Ends the innermost while, for or loop; the code after it runs next.",
     how: "Objects made inside the loop are destroyed on the way out. In a match arm it still ends the loop around the match: arms never need a break.",
     example: "loop {\n    n += 1;\n    if n > 100 => break;\n}",
   },
   continue: {
     title: "Next round",
-    what: "Skips the rest of this round of the innermost while or loop.",
-    how: "A while checks its condition again, and a loop starts over. Update a counter before continue, or the loop may never end.",
+    what: "Skips the rest of this round of the innermost while, for or loop.",
+    how: "A while checks its condition again, a for takes its next value, and a loop starts over. In a while, update the counter before continue, or the loop may never end.",
     example: "let i = 0;\nwhile i < 10 => {\n    i += 1;\n    if i % 2 == 0 => continue;\n    n += i;\n}",
   },
   match: {
     title: "Choice by value",
     what: "Compares a value with several constants and runs the arm that is equal.",
-    how: "Works on integers, bools and enums. Only one arm runs, and else runs when none is equal. An arm can list several values, and name an enum's values alone (Red =>). You get a warning when an enum's value is left out.",
+    how: "Works on integers, bools and enums. Only one arm runs, and else runs when none is equal. An arm can list several values, and name an enum's values alone (Red =>). Text(t) => names the data a value carries. You get a warning when an enum's value is left out.",
     example: "match n {\n    0 => n = 1;\n    1, 2 => n = 10;\n    else => n = 0;\n}",
+  },
+  defer: {
+    title: "Run at the end",
+    what: "Runs its code when the block it's in ends, however it ends.",
+    how: "Several run in reverse order, along with the destroy() of the block's objects. It must be directly inside a block, and can't contain return. A program that ends early, as with exit or a failed check, doesn't run it.",
+    example: "let p = malloc(100);\ndefer free(p);",
   },
   return: {
     title: "Leave the function",
@@ -260,7 +296,6 @@ const HELP: Record<string, KeywordHelp> = {
   },
 
   // Reserved, unused
-  for: reserved("Use while to count, or loop."),
   do: reserved("Use loop with a break at the end instead."),
   global: reserved("Variables in <define> are already global."),
 };
@@ -275,7 +310,29 @@ export interface KeywordAt {
   help: KeywordHelp;
 }
 
-const NOT_CODE = new Set(["String", "TestName", "Character", "LineComment", "BlockComment"]);
+const NOT_CODE = new Set(["String", "InterpolatedString", "StringText", "StringEscape", "FormatSpec", "TestName", "Character", "LineComment", "BlockComment"]);
+
+/** Some keywords are ordinary names except in one place: whether this is it (as in the compiler's Lsp/Keywords.cpp). */
+function isKeywordHere(state: EditorState, word: string, from: number, to: number): boolean {
+  const after = state.sliceDoc(to, to + 200).trimStart().slice(0, 1);
+  const before = state.sliceDoc(Math.max(0, from - 200), from).trimEnd();
+  const value = /["'$!@&~\w]/.test(after);
+  switch (word) {
+    case "test":
+      return after === '"';
+    case "example":
+      return value || after === "(";
+    case "defer":
+      return value || after === "{";
+    case "in":
+    case "where":
+      return (value || /[([]/.test(after)) && /[\w)\]>]$/.test(before);
+    case "operator":
+      return /\b(public|private)$/.test(before);
+    default:
+      return true;
+  }
+}
 
 /**
  * The keyword or block tag at `pos` (`side`: which side of `pos` is meant when
@@ -291,9 +348,8 @@ export function keywordAt(state: EditorState, pos: number, side: -1 | 0 | 1 = 0)
     if (to < pos || (to === pos && side > 0) || (from === pos && side < 0)) continue;
     const help = KEYWORD_HELP.get(m[1] ? `<${m[1]}>` : m[0]);
     if (!help) return null;
-    // `test` is an ordinary name except before a name in quotes.
-    if (m[0] === "test" && !/^\s*"/.test(state.sliceDoc(to, to + 200))) return null;
     if (NOT_CODE.has(syntaxTree(state).resolveInner(from, 1).name)) return null;
+    if (!isKeywordHere(state, m[0], from, to)) return null;
     return { from, to, word: m[0], help };
   }
   return null;

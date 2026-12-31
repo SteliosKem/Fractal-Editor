@@ -26,10 +26,18 @@ export interface ExploreResult {
   elsewhere?: string | null;
 }
 
+/** What the compiler does with the code: each can be turned off in the bar. */
+export interface ExploreOptions {
+  optimize: boolean;
+  regalloc: boolean;
+  boundsChecks: boolean;
+  contracts: boolean;
+}
+
 export interface ExplorerDeps {
   /** The main editor's file. */
   active(): Buffer | null;
-  explore(text: string, path: string | null, regalloc: boolean, boundsChecks: boolean): Promise<ExploreResult>;
+  explore(text: string, path: string | null, options: ExploreOptions): Promise<ExploreResult>;
   /** Put the main editor's cursor at `pos` in `buffer` (clicking a function in the output). */
   reveal(buffer: Buffer, pos: number): void;
   /** The function a file's top-level code compiles to: `main` (main file) or one named after the file. */
@@ -43,8 +51,13 @@ type View = "asm" | "ir";
 /** Pause after typing before compiling again. */
 const DELAY_MS = 700;
 const VIEW_KEY = "explorerView";
-const REGALLOC_KEY = "explorerRegalloc";
-const BOUNDS_KEY = "explorerBounds";
+/** Where each option is remembered, and its button. */
+const OPTIONS: Record<keyof ExploreOptions, { key: string; button: string }> = {
+  optimize: { key: "explorerOptimize", button: "explorer-optimize" },
+  regalloc: { key: "explorerRegalloc", button: "explorer-regalloc" },
+  boundsChecks: { key: "explorerBounds", button: "explorer-bounds" },
+  contracts: { key: "explorerContracts", button: "explorer-contracts" },
+};
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -96,8 +109,7 @@ export class CompilerExplorer {
   /** The read-only output view, made the first time there's output to show. */
   private outputView: EditorView | null = null;
   private view: View = localStorage.getItem(VIEW_KEY) === "ir" ? "ir" : "asm";
-  private regalloc = localStorage.getItem(REGALLOC_KEY) !== "off";
-  private bounds = localStorage.getItem(BOUNDS_KEY) !== "off";
+  private readonly options: ExploreOptions = { optimize: true, regalloc: true, boundsChecks: true, contracts: true };
   /** The last result that compiled, for the buffer it came from. */
   private last: { buffer: Buffer; result: ExploreResult } | null = null;
   /** The doc the shown (or pending) result is for. */
@@ -121,18 +133,17 @@ export class CompilerExplorer {
         this.render();
       });
     }
-    const toggle = (id: string, key: string, get: () => boolean, set: (on: boolean) => void) => {
+    for (const [name, { key, button: id }] of Object.entries(OPTIONS) as [keyof ExploreOptions, { key: string; button: string }][]) {
       const button = $(id);
-      button.classList.toggle("on", get());
+      this.options[name] = localStorage.getItem(key) !== "off";
+      button.classList.toggle("on", this.options[name]);
       button.addEventListener("click", () => {
-        set(!get());
-        localStorage.setItem(key, get() ? "on" : "off");
-        button.classList.toggle("on", get());
+        this.options[name] = !this.options[name];
+        localStorage.setItem(key, this.options[name] ? "on" : "off");
+        button.classList.toggle("on", this.options[name]);
         this.compileSoon(0);
       });
-    };
-    toggle("explorer-regalloc", REGALLOC_KEY, () => this.regalloc, (on) => (this.regalloc = on));
-    toggle("explorer-bounds", BOUNDS_KEY, () => this.bounds, (on) => (this.bounds = on));
+    }
     $("explorer-close").innerHTML = icons.close;
     $("explorer-close").addEventListener("click", () => this.toggle(false));
   }
@@ -195,7 +206,7 @@ export class CompilerExplorer {
     const doc = buffer.state.doc;
     let result: ExploreResult;
     try {
-      result = await this.deps.explore(doc.toString(), buffer.path, this.regalloc, this.bounds);
+      result = await this.deps.explore(doc.toString(), buffer.path, { ...this.options });
     } catch (e) {
       result = { compiler: null, problem: null, failure: String(e), success: false, asm: null, ir: null, registers: null, diagnostics: [] };
     }

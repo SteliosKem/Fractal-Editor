@@ -49,6 +49,9 @@ const NAME_NODES: Record<string, string> = {
   EnumVariant: "VariantName",
 };
 
+/** Names that are a definition by themselves: a loop's variables, the value a match arm names. */
+const BINDINGS = new Set(["LoopVariableName", "BindingName"]);
+
 /** Blocks whose entries are definitions. */
 const DEFINITION_BLOCKS = new Set(["DefineBlock", "ExternalBlock"]);
 
@@ -71,6 +74,7 @@ function unwrap(node: SyntaxNode): SyntaxNode | null {
 }
 
 function symbolFor(state: EditorState, def: SyntaxNode, inClass = false): FractalSymbol | null {
+  if (BINDINGS.has(def.name)) return { name: state.sliceDoc(def.from, def.to), kind: "variable", from: def.from, to: def.to, node: def };
   const nameNode = def.getChild(NAME_NODES[def.name] ?? "");
   if (!nameNode) return null;
   let kind: SymbolKind;
@@ -191,6 +195,20 @@ export function visibleSymbols(state: EditorState, pos: number): FractalSymbol[]
         }
         break;
       }
+      case "ForStatement":
+      case "MatchArm": {
+        // `for i, x in values => …`, `Num(n) => …`: known after the `=>`.
+        const arrow = node.getChild("=>");
+        if (!arrow || pos < arrow.to) break;
+        const names = node.name === "ForStatement" ? node.getChildren("LoopVariableName") : (node.getChild("VariantPattern")?.getChildren("BindingName") ?? []);
+        for (const name of names) {
+          const symbol = symbolFor(state, name);
+          if (symbol) out.push(symbol);
+        }
+        break;
+      }
+      case "ExpectsClause": // in a `where`; the code after it gets them from globals()
+      case "LambdaExpression":
       case "FunctionDefinition":
       case "MethodDefinition":
         for (const param of node.getChild("ParamList")?.getChildren("Param") ?? []) {
@@ -228,7 +246,7 @@ function nameNodeAt(state: EditorState, pos: number): SyntaxNode | null {
   const tree = syntaxTree(state);
   for (const side of [1, -1] as const) {
     const node = tree.resolveInner(pos, side);
-    if (/Name$/.test(node.name) && node.name !== "DecoratorName") return node;
+    if (/Name$/.test(node.name) && node.name !== "DecoratorName" && node.name !== "UnitName") return node;
   }
   return null;
 }
@@ -247,6 +265,7 @@ export function symbolAt(state: EditorState, pos: number): { symbol: FractalSymb
 
   // On a definition's own name: that definition.
   const parent = nameNode.parent;
+  if (BINDINGS.has(nameNode.name)) return { symbol: symbolFor(state, nameNode)!, ...at };
   if (parent && NAME_NODES[parent.name] === nameNode.name) {
     const inClass = parent.parent?.name === "Member";
     const symbol = symbolFor(state, parent, inClass);
@@ -257,6 +276,9 @@ export function symbolAt(state: EditorState, pos: number): { symbol: FractalSymb
   switch (nameNode.name) {
     case "VariableName":
       symbol = visibleSymbols(state, nameNode.from).find((s) => s.name === name) ?? variantAt(state, nameNode)?.local;
+      break;
+    case "ArgumentName":
+      symbol = parameterNamed(state, nameNode, name);
       break;
     case "TypeName":
       symbol = typeParameter(nameNode, state, name) ?? classSymbol(state, name) ?? enumSymbol(state, name) ?? undefined;
@@ -280,6 +302,29 @@ export function symbolAt(state: EditorState, pos: number): { symbol: FractalSymb
     }
   }
   return symbol ? { symbol, ...at } : null;
+}
+
+/** The function, method or init() that a call runs, when it's in this file. */
+function calledHere(state: EditorState, call: SyntaxNode): SyntaxNode | null {
+  let callee = call.firstChild;
+  if (callee?.name === "GenericExpression") callee = callee.firstChild;
+  if (callee?.name === "MemberExpression") return memberOf(state, callee)?.local?.node ?? null;
+  if (callee?.name !== "VariableName") return null;
+  const name = state.sliceDoc(callee.from, callee.to);
+  const symbol = visibleSymbols(state, callee.from).find((s) => s.name === name);
+  if (symbol?.kind !== "class") return symbol?.node ?? null;
+  return membersOf(state, name).find((m) => m.name === "init")?.local?.node ?? null;
+}
+
+/** The parameter that `height: 2` in a call gives a value. */
+function parameterNamed(state: EditorState, argument: SyntaxNode, name: string): FractalSymbol | undefined {
+  const call = argument.parent?.parent?.parent; // NamedArgument, ArgList, CallExpression
+  const called = call?.name === "CallExpression" ? calledHere(state, call) : null;
+  for (const param of called?.getChild("ParamList")?.getChildren("Param") ?? []) {
+    const symbol = symbolFor(state, param);
+    if (symbol?.name === name) return symbol;
+  }
+  return undefined;
 }
 
 /** `T` inside a generic definition: its type parameter (innermost first). */
@@ -393,9 +438,11 @@ export type TypeInfo =
   | { kind: "class"; name: string }
   | { kind: "pointer"; to: TypeInfo }
   | { kind: "array"; of: TypeInfo; size?: number }
+  /** A function value's type, `fn(i32): bool`. */
+  | { kind: "function"; returns: TypeInfo | null; text: string }
   | { kind: "other"; text: string };
 
-const TYPE_NODES = ["PrimitiveType", "GenericType", "TypeName", "PointerType", "ArrayType"];
+const TYPE_NODES = ["PrimitiveType", "UnitType", "GenericType", "TypeName", "PointerType", "ArrayType", "FunctionType"];
 
 /** The type node directly inside `node` (e.g. a definition's declared type). */
 function typeChild(node: SyntaxNode): SyntaxNode | null {
@@ -426,15 +473,33 @@ function typeFromNode(state: EditorState, node: SyntaxNode): TypeInfo {
         ? { kind: "array", of: typeFromNode(state, inner), ...(size ? { size: Number(state.sliceDoc(size.from, size.to)) } : {}) }
         : { kind: "other", text: "" };
     }
+    case "FunctionType":
+      return parseType(state.sliceDoc(node.from, node.to)) ?? { kind: "other", text: "" };
     default:
       return { kind: "other", text: state.sliceDoc(node.from, node.to) };
   }
+}
+
+/** Where the bracket opened at `open` closes in `text` (-1 if it doesn't). */
+function closing(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if ("([<".includes(text[i])) depth++;
+    else if (")]>".includes(text[i]) && --depth === 0) return i;
+  }
+  return -1;
 }
 
 /** Read a type written as text, e.g. `(Vec)`, `[Body, 4]`, `i32`. */
 export function parseType(text: string): TypeInfo | null {
   const t = text.trim();
   if (!t) return null;
+  if (/^fn\s*\(/.test(t)) {
+    const close = closing(t, t.indexOf("("));
+    const rest = /^\s*:\s*([\s\S]+)$/.exec(t.slice(close + 1));
+    return close < 0 ? null : { kind: "function", returns: rest && parseType(rest[1]), text: t };
+  }
+  if (/^[iuf]\d+\s*</.test(t)) return { kind: "other", text: t }; // `f64<m/s>`
   if (t.startsWith("(") && t.endsWith(")")) {
     const to = parseType(t.slice(1, -1));
     return to && { kind: "pointer", to };
@@ -566,6 +631,8 @@ function variantAt(state: EditorState, nameNode: SyntaxNode): VariantInfo | null
     enumName = enumNamedBy(state, parent.firstChild);
   } else if (nameNode.name === "VariableName" && parent?.name === "MatchArm" && parent.parent?.parent) {
     enumName = matchedEnum(state, parent.parent.parent);
+  } else if (nameNode.name === "VariableName" && parent?.name === "VariantPattern" && parent.parent?.parent?.parent) {
+    enumName = matchedEnum(state, parent.parent.parent.parent);
   } else if (nameNode.name === "VariableName" && parent?.name === "ArgList") {
     const callee = parent.parent?.firstChild;
     const property = callee?.name === "MemberExpression" ? callee.getChild("PropertyName") : null;
@@ -628,7 +695,7 @@ export function unhandledVariantsAt(state: EditorState, pos: number): VariantInf
   for (const arm of body.getChildren("MatchArm")) {
     for (let c = arm.firstChild; c && c.name !== "=>"; c = c.nextSibling) {
       if (c.from <= pos && pos <= c.to) continue; // the value being typed
-      const name = c.name === "MemberExpression" ? c.getChild("PropertyName") : c.name === "VariableName" ? c : null;
+      const name = c.name === "MemberExpression" ? c.getChild("PropertyName") : c.name === "VariantPattern" ? c.getChild("VariableName") : c.name === "VariableName" ? c : null;
       if (name) handled.add(state.sliceDoc(name.from, name.to));
     }
   }
@@ -789,7 +856,35 @@ function typeOfSymbol(state: EditorState, symbol: FractalSymbol, depth: number):
     const value = def.lastChild?.name === ";" ? def.lastChild.prevSibling : def.lastChild;
     if (value && value.name !== "VariableDefinitionName") return typeOf(state, value, depth + 1);
   }
+  if (def.name === "LoopVariableName") {
+    // The index (`for i, x in values`) and a range's numbers are i64s.
+    const loop = def.parent!;
+    const last = loop.getChildren("LoopVariableName").pop()!;
+    const over = loop.getChild("in")?.nextSibling;
+    if (last.from !== def.from || !over || over.name === "RangeExpression") return { kind: "other", text: "i64" };
+    return elementOf(state, typeOf(state, over, depth + 1));
+  }
+  if (def.name === "BindingName") {
+    const variant = def.parent?.getChild("VariableName");
+    const carries = variant && variantAt(state, variant)?.carries;
+    return carries ? parseType(carries) : null;
+  }
   return null;
+}
+
+/** What `x[i]` or a loop over `x` gives. */
+function elementOf(state: EditorState, type: TypeInfo | null): TypeInfo | null {
+  if (type?.kind === "array") return type.of;
+  if (type?.kind === "pointer") return type.to;
+  if (type?.kind === "other" && type.text === "str") return { kind: "other", text: "u8" };
+  if (type?.kind === "class") return operatorOf(state, type, "[]");
+  return null;
+}
+
+/** What a class's `operator +` (or another) returns. */
+function operatorOf(state: EditorState, type: TypeInfo | null, symbol: string): TypeInfo | null {
+  if (type?.kind !== "class") return null;
+  return membersOf(state, type.name).find((m) => m.name.replace(/\s/g, "") === `operator${symbol}`)?.type ?? null;
 }
 
 /** The type of an expression, as far as the syntax tells (null if unknown). */
@@ -828,11 +923,22 @@ export function typeOf(state: EditorState, node: SyntaxNode, depth = 0): TypeInf
       if (node.firstChild?.name === "AddressOp") return inner && { kind: "pointer", to: inner };
       return inner;
     }
-    case "IndexExpression": {
+    case "IndexExpression":
+      return elementOf(state, sub(node.firstChild));
+    case "SliceExpression": {
       const inner = sub(node.firstChild);
-      if (inner?.kind === "array") return inner.of;
-      if (inner?.kind === "pointer") return inner.to;
-      return null;
+      const of = inner?.kind === "array" || inner?.kind === "pointer" || inner?.kind === "other" ? elementOf(state, inner) : null;
+      return of && { kind: "array", of };
+    }
+    case "BinaryExpression": {
+      const op = node.firstChild?.nextSibling;
+      return op ? operatorOf(state, sub(node.firstChild), state.sliceDoc(op.from, op.to)) : null;
+    }
+    case "InterpolatedString":
+      return { kind: "other", text: "str" };
+    case "LambdaExpression": {
+      const returns = typeChild(node);
+      return { kind: "function", returns: returns && typeFromNode(state, returns), text: "fn" };
     }
     case "MemberExpression": {
       // `Color.Red`: a value of the enum.
@@ -842,11 +948,12 @@ export function typeOf(state: EditorState, node: SyntaxNode, depth = 0): TypeInf
       return memberOf(state, node, depth)?.type ?? null;
     }
     case "CastExpression": {
-      const type = node.getChild("PrimitiveType");
+      const type = node.getChild("PrimitiveType") ?? node.getChild("UnitType");
       return type ? { kind: "other", text: state.sliceDoc(type.from, type.to) } : null;
     }
     case "CallExpression": {
-      const callee = node.firstChild;
+      let callee = node.firstChild;
+      if (callee?.name === "GenericExpression") callee = callee.firstChild; // `largest::<i64>(…)`
       if (!callee) return null;
       if (callee.name === "MemberExpression") {
         const object = callee.firstChild;
@@ -863,12 +970,15 @@ export function typeOf(state: EditorState, node: SyntaxNode, depth = 0): TypeInf
         }
         return memberOf(state, callee, depth)?.type ?? null;
       }
-      const named = callee.name === "GenericExpression" ? callee.getChild("VariableName") : callee; // `largest::<i64>(…)`
-      if (named?.name === "VariableName") {
-        const name = state.sliceDoc(named.from, named.to);
-        const symbol = visibleSymbols(state, named.from).find((s) => s.name === name);
+      if (callee.name === "VariableName") {
+        const name = state.sliceDoc(callee.from, callee.to);
+        const symbol = visibleSymbols(state, callee.from).find((s) => s.name === name);
         if (symbol?.kind === "enum" || symbol?.kind === "class") return { kind: "class", name }; // `Color(2)`, `Point(1, 2)`
-        if (symbol) return typeOfSymbol(state, symbol, depth);
+        if (symbol) {
+          const type = typeOfSymbol(state, symbol, depth);
+          // Calling a variable that holds a function gives what the function returns.
+          return symbol.kind === "function" || symbol.kind === "method" ? type : type?.kind === "function" ? type.returns : null;
+        }
         if (projectType(name)) return { kind: "class", name };
         const other = projectGlobal(name);
         return other?.type ? parseType(other.type) : null;
@@ -937,7 +1047,7 @@ export function memberClassAt(state: EditorState, pos: number): { className: str
 
 const EXPRESSIONS = new Set([
   "VariableName", "This", "Super", "ObjectLiteral", "ParenthesizedExpression", "UnaryExpression",
-  "IndexExpression", "MemberExpression", "CallExpression",
+  "IndexExpression", "MemberExpression", "CallExpression", "TryExpression", "SliceExpression",
 ]);
 
 const MAX_SIGNATURE = 120;
@@ -945,7 +1055,7 @@ const MAX_SIGNATURE = 120;
 /** Node names that can be a function body. */
 const STATEMENTS = new Set([
   "Block", "EmptyStatement", "ReturnStatement", "IfStatement", "WhileStatement", "LoopStatement",
-  "BreakStatement", "ContinueStatement", "ExpressionStatement", "VariableDefinition",
+  "ForStatement", "DeferStatement", "MatchStatement", "BreakStatement", "ContinueStatement", "ExpressionStatement", "VariableDefinition",
 ]);
 
 /** One-line summary of a definition, e.g. `fn add(a: i32, b: i32): i32`. */
@@ -963,7 +1073,7 @@ export function signature(state: EditorState, symbol: FractalSymbol): string {
     }
     case "VariableDefinition": {
       // `let x: T`, or `let x = <value>` when there's no type.
-      const type = def.getChild("PrimitiveType") ?? def.getChild("TypeName") ?? def.getChild("PointerType") ?? def.getChild("ArrayType");
+      const type = typeChild(def);
       const keyword = def.getChild("const") ? "const" : "let";
       if (type) sig = `${keyword} ${symbol.name}: ${text(type.from, type.to)}`;
       else sig = text(def.from, def.to).replace(/;$/, "");
@@ -978,6 +1088,14 @@ export function signature(state: EditorState, symbol: FractalSymbol): string {
       break;
     case "EnumDefinition":
       sig = `enum ${symbol.name}`;
+      break;
+    case "LoopVariableName": {
+      const loop = def.parent!;
+      sig = text(loop.from, loop.getChild("=>")?.from ?? def.to);
+      break;
+    }
+    case "BindingName":
+      sig = text(def.parent!.from, def.parent!.to);
       break;
     case "EnumVariant": {
       const owner = def.parent?.parent?.getChild("EnumName");
@@ -1026,7 +1144,7 @@ export interface Reference {
 }
 
 /** Name nodes that can refer to a symbol (or define one). */
-const REFERENCE_NODES = new Set(["VariableName", "TypeName", "PropertyName", "TypeParamName", ...Object.values(NAME_NODES)]);
+const REFERENCE_NODES = new Set(["VariableName", "TypeName", "PropertyName", "TypeParamName", "ArgumentName", ...BINDINGS, ...Object.values(NAME_NODES)]);
 
 /** Is `a` the same definition as `b`? (Symbols are rebuilt on each lookup.) */
 const same = (a: FractalSymbol, b: FractalSymbol) => a.from === b.from && a.to === b.to;
@@ -1186,7 +1304,7 @@ export function outlinePath(items: OutlineItem[], pos: number): OutlineItem[] {
 /** Fractal's reserved words (the compiler's KEYWORD_MAP): not usable as names. */
 export const KEYWORDS = new Set(
   ("fn let const class enum match public private return if else while loop break continue and or true false null this expects " +
-    "inherits virtual override super for do global " + // the last three do nothing yet
+    "inherits virtual override super for do global " + // the last two do nothing yet
     "i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str external internal").split(" "),
 );
 

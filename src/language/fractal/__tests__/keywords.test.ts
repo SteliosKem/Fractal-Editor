@@ -50,6 +50,14 @@ describe("keyword explanations", () => {
     expect(at("let test = 1;", "test")).toBeNull();
   });
 
+  it("explain words that are only sometimes keywords", () => {
+    const doc = '<define>\nfn f(n: i32 where n > 0): i32 { defer g(); for i in 0..n => g(); return n; }\nclass V { public operator +(o: V): V { return o; } }\nexample f(1) == 1;\n<!define>\n';
+    for (const word of ["where", "defer", "for", "in ", "operator", "example"]) expect(at(doc, word)?.word).toBe(word.trim());
+    for (const word of ["where", "defer", "in", "operator", "example"]) expect(at(`let ${word} = 1;`, word)).toBeNull();
+    expect(at('let s = $"for {x}";', "for")).toBeNull();
+    expect(at('let s = $"{x and y}";', "and")?.word).toBe("and");
+  });
+
   it("belong to the side of an edge that is hovered", () => {
     const state = EditorState.create({ doc: "(i32)", extensions: [fractal()] });
     expect(keywordAt(state, 1, -1)).toBeNull();
@@ -74,7 +82,7 @@ describe.skipIf(!compiler)("keyword examples, with the real compiler", () => {
           // Only valid in a file that isn't the main one: checked as a function instead.
           code = `<define>\n${example.replace(/^expects(.*);\n(.*)$/, "fn file$1 { $2 }")}\n<!define>\nlet done = 1;\n`;
         } else if (/^(fn|class|enum|test|@)/.test(example)) code = `<define>\n${example}\n<!define>\nlet done = 1;\n`;
-        else if (!example.startsWith("<")) code = `let n: i32 = 3;\n${example}\n`;
+        else if (!example.startsWith("<")) code = `let n: i32 = 3;\nlet names = ["Ada", "Bo"];\n${example}\n`;
         writeFileSync(main, code);
         try {
           execFileSync(compiler, ["-f", main, ...args], { encoding: "utf8", stdio: "pipe" });
